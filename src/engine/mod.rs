@@ -3,6 +3,8 @@ pub mod config;
 pub mod context;
 pub mod data_source;
 pub mod grpc;
+mod kafka_client;
+pub mod kafka_observe;
 pub mod ldap;
 pub mod manager;
 pub mod pool;

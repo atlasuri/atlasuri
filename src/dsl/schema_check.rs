@@ -143,6 +143,17 @@ const DATA_SOURCE_KEYS: &[&str] = &[
 
 const FUNCTION_KEYS: &[&str] = &["name", "language", "source"];
 
+const OBSERVE_KEYS: &[&str] = &[
+    "partitions",
+    "format",
+    "match",
+    "min_count",
+    "max_count",
+    "absent",
+    "fetch_max_wait",
+    "max_scan_records",
+    "max_record_bytes",
+];
 const STEP_KEYS: &[&str] = &[
     "name",
     "description",
@@ -161,6 +172,7 @@ const STEP_KEYS: &[&str] = &[
     "topic",
     "message",
     "mode",
+    "observe",
     "expect",
     "within",
     "service",
@@ -431,6 +443,7 @@ fn validate_step(value: &Value, path: &str, out: &mut Vec<UnknownKeyDiagnostic>)
         STEP_KEYS,
         out,
         |key, v, child_path, o| match key {
+            "observe" => validate_flat_mapping(v, child_path, OBSERVE_KEYS, o),
             "within" if v.is_mapping() => {
                 validate_flat_mapping(v, child_path, WITHIN_STRUCTURED_KEYS, o);
             }

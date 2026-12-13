@@ -376,6 +376,7 @@ impl ProtocolExecutor for LdapExecutor {
                     headers: HashMap::new(),
                     body_json: Some(body_json),
                     body_text,
+                    meta: serde_json::Value::Null,
                     body_bytes: None,
                 })
             }
@@ -430,6 +431,7 @@ fn execute_noop(
         headers: HashMap::new(),
         body_json: Some(body_json),
         body_text,
+        meta: serde_json::Value::Null,
         body_bytes: None,
     })
 }
@@ -774,6 +776,7 @@ async fn run_search(
                 headers: HashMap::new(),
                 body_json: Some(body_json),
                 body_text,
+                meta: serde_json::Value::Null,
                 body_bytes: None,
             })
         }
@@ -835,6 +838,7 @@ async fn authenticate_isolated(
                 headers: HashMap::new(),
                 body_json: Some(body_json),
                 body_text,
+                meta: serde_json::Value::Null,
                 body_bytes: None,
             })
         }
@@ -867,6 +871,7 @@ fn auth_failure_response(
         headers: HashMap::new(),
         body_json: Some(body_json),
         body_text: Some(message.to_string()),
+        meta: serde_json::Value::Null,
         body_bytes: None,
     }
 }
@@ -888,6 +893,7 @@ fn ldap_error_response(
         headers: HashMap::new(),
         body_json: Some(body_json),
         body_text: Some(message.to_string()),
+        meta: serde_json::Value::Null,
         body_bytes: None,
     }
 }

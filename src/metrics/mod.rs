@@ -29,6 +29,10 @@ pub struct FailureDetail {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunSummary {
     pub total_steps: usize,
+    #[serde(default)]
+    pub skipped_steps: usize,
+    #[serde(default)]
+    pub skip_reasons: BTreeMap<String, usize>,
     pub passed_steps: usize,
     pub failed_steps: usize,
     pub unrecovered_failures: usize,
@@ -78,7 +82,14 @@ pub fn summarize_results_with_meta(
     results: &[StepResult],
     meta: Option<&RunOperationalStats>,
 ) -> RunSummary {
-    let total_steps = results.len();
+    let mut skip_reasons = BTreeMap::new();
+    for result in results {
+        if let StepStatus::Skipped(reason) = &result.status {
+            *skip_reasons.entry(reason.clone()).or_insert(0usize) += 1;
+        }
+    }
+    let skipped_steps = skip_reasons.values().sum::<usize>();
+    let total_steps = results.len() - skipped_steps;
     let started_at = meta.map(|m| m.started_at);
     let completed_at = meta.and_then(|m| m.completed_at);
     let elapsed_ms = meta.map(|m| m.elapsed_ms);
@@ -101,8 +112,10 @@ pub fn summarize_results_with_meta(
         }
     });
 
-    if results.is_empty() {
+    if total_steps == 0 {
         return RunSummary {
+            skipped_steps,
+            skip_reasons,
             total_steps: 0,
             passed_steps: 0,
             failed_steps: 0,
@@ -139,9 +152,8 @@ pub fn summarize_results_with_meta(
     let mut metric_accumulators: BTreeMap<String, MetricAcc> = BTreeMap::new();
 
     for res in results {
-        latencies.push(res.latency_ms);
-        sum_latency += u128::from(res.latency_ms);
         let is_failed = match &res.status {
+            StepStatus::Skipped(_) => continue,
             StepStatus::Success => {
                 passed_steps += 1;
                 false
@@ -165,6 +177,8 @@ pub fn summarize_results_with_meta(
             }
         };
 
+        latencies.push(res.latency_ms);
+        sum_latency += u128::from(res.latency_ms);
         let key = (res.vu_id, res.iteration, res.task_id.clone());
         match latest_attempts.get_mut(&key) {
             Some(entry) if res.retry_attempt >= entry.0 => {
@@ -200,6 +214,8 @@ pub fn summarize_results_with_meta(
         .collect();
 
     RunSummary {
+        skipped_steps,
+        skip_reasons,
         total_steps,
         passed_steps,
         failed_steps,

@@ -1791,3 +1791,202 @@ scenario:
     assert_eq!(payload["state"], "Completed");
     assert_eq!(payload["results"].as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn kafka_observe_compiler_guards_and_scope() {
+    let valid = "test: orders\nscenario:\n  - name: send\n    protocol: http\n  - name: watch\n    protocol: kafka\n    mode: observe\n    topic: orders\n    within: {duration: 1s, since: send}\n    observe: {partitions: [0]}";
+    let compile =
+        |yaml: &str| TestPlan::from_yaml_str(yaml).and_then(|plan| Compiler::compile(&plan));
+    for (key, bad) in [
+        ("partitions", "partitons"),
+        ("mode: observe", "mode: obsevre"),
+        ("protocol: kafka", "protocol: http"),
+        ("topic: orders", "topic: ''"),
+        ("within: {duration: 1s, since: send}", "within: null"),
+        ("1s", "0s"),
+        ("1s", "901s"),
+        ("since: send", "since: unknown"),
+        ("since: send", "since: watch"),
+        ("partitions: [0]", "partitions: []"),
+        ("partitions: [0]", "partitions: [-1]"),
+        ("partitions: [0]", "absent: true, min_count: 1"),
+        ("partitions: [0]", "absent: true, max_count: 0"),
+        ("partitions: [0]", "min_count: 2, max_count: 1"),
+        ("partitions: [0]", "match: ['message.id ==']"),
+        ("partitions: [0]", "match: ['message.id =~ /[/']"),
+        ("partitions: [0]", "max_scan_records: 0"),
+        ("partitions: [0]", "max_record_bytes: 0MB"),
+        ("partitions: [0]", "format: avro"),
+        ("topic: orders", "topic: orders\n    body: {}"),
+        ("topic: orders", "topic: orders\n    message: {}"),
+        (
+            "topic: orders",
+            "topic: orders\n    retry: {max_attempts: 2}",
+        ),
+    ] {
+        assert!(compile(&valid.replace(key, bad)).is_err(), "accepted {bad}");
+    }
+    let watch = "  - name: watch\n    protocol: eventhub\n    mode: observe\n    topic: orders\n    within: {duration: 1s, since: send}\n    observe: {partitions: [1]}";
+    let merged = compile(&format!("{valid}\n{}", watch.replace("watch", "again"))).unwrap();
+    assert_eq!(merged.arm_actions["send"].len(), 1);
+    assert_eq!(merged.arm_actions["send"][0].partitions, Some(vec![0, 1]));
+    for prefix in [
+        "  - name: other\n    protocol: http",
+        "  - name: loop\n    loop: {count: 1}\n    do:\n      - name: send\n        protocol: http",
+    ] {
+        assert!(
+            compile(&format!(
+                "test: orders\nscenario:\n{prefix}\n{watch}\n  - name: send\n    protocol: http"
+            ))
+            .is_err()
+        );
+    }
+    let par = format!(
+        "test: orders\nscenario:\n  - name: fork\n    parallel:\n      - - name: send\n          protocol: http\n{watch}"
+    );
+    assert!(compile(&par).unwrap().arm_actions.contains_key("send"));
+    let nested = watch
+        .lines()
+        .map(|line| format!("    {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for (outer, inner) in [
+        ("  - name: send\n    protocol: http\n", ""),
+        ("", "      - name: send\n        protocol: http\n"),
+    ] {
+        let case = format!(
+            "test: orders\nscenario:\n{outer}  - name: repeat\n    loop: {{count: 2}}\n    do:\n{inner}{nested}"
+        );
+        assert!(compile(&case).unwrap().arm_actions.contains_key("send"));
+    }
+}
+
+#[tokio::test]
+async fn kafka_observe_mock_counts_skip_and_wait_for() {
+    let source = r#"test: kafka.mock
+config: {mock_strategy: required, strict_variables: true}
+scenario:
+  - name: event
+    protocol: kafka
+    topic: orders
+    mode: observe
+    within: 1s
+    expect: {message.id: "00123"}
+    observe:
+      match:
+        - message.label == "café-日本語" && message.id != 123
+        - header['source'] == "orders"
+    mock:
+      response:
+        headers: {source: orders, authorization: sensitive-header}
+        message: {id: "00123", label: "café-日本語", password: sensitive-password}
+    extract: {id: message.id, count: kafka.match_count}
+"#;
+    for (yaml, code) in [
+        (source.to_owned(), 200),
+        (
+            source.replace("message.id: \"00123\"", "message.id: 123"),
+            408,
+        ),
+        (
+            source.replace("message.id != 123", "message.id == 123"),
+            408,
+        ),
+        (
+            source.replace("      match:", "      absent: true\n      match:"),
+            409,
+        ),
+        (
+            source
+                .replace("      match:", "      absent: true\n      match:")
+                .replace("message.id != 123", "message.id == 123"),
+            204,
+        ),
+    ] {
+        let (store, _dir) = make_temp_store();
+        let (_, state, results) = execute_yaml(&yaml, store).await;
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            results[0].response.as_ref().unwrap().status_code,
+            code,
+            "{results:?}"
+        );
+        assert_eq!(matches!(state, RunState::Completed), code < 400);
+        assert!(
+            !serde_json::to_string(&results)
+                .unwrap()
+                .contains("sensitive-")
+        );
+    }
+    let barrier = r#"  - name: verify
+    wait_for: [event]
+    protocol: script
+    script: |
+      if context.id != "00123" || context.count != "1" { throw "missing extraction"; }
+"#;
+    let (store, _dir) = make_temp_store();
+    let (_, state, results) = execute_yaml(
+        &(source.replace("    within:", "    async: true\n    within:") + barrier),
+        store,
+    )
+    .await;
+    assert_eq!(state, RunState::Completed, "{results:?}");
+    for option in ["virtual_users: 2", "duration: 30ms"] {
+        let (store, _dir) = make_temp_store();
+        let yaml = source.replace(
+            "mock_strategy: required",
+            &format!("mock_strategy: disabled, trace_mode: full, {option}"),
+        );
+        let (id, state, results) = execute_yaml(&yaml, store.clone()).await;
+        assert_eq!(state, RunState::Completed);
+        assert!(!results.is_empty());
+        assert!(
+            results
+                .iter()
+                .all(|r| matches!(r.status, StepStatus::Skipped(_))
+                    && r.request.is_none()
+                    && !r.context_after.contains_key("id"))
+        );
+        let summary: evento::metrics::RunSummary =
+            serde_json::from_str(&store.get_run_summary(&id).unwrap().unwrap()).unwrap();
+        assert_eq!(summary.total_steps, 0);
+        assert_eq!(summary.skipped_steps, results.len());
+        assert_eq!(summary.skip_reasons.len(), 1);
+        assert_eq!(
+            evento::metrics::summarize_results(&results).skipped_steps,
+            summary.skipped_steps
+        );
+    }
+}
+
+#[test]
+fn kafka_profile_secrets_are_masked_and_encrypted() {
+    use evento::profiles::{
+        Aes256GcmCipher, ConnectionProfile,
+        secrets::{decrypt_connection_profile, encrypt_connection_profile},
+    };
+    let cipher = Aes256GcmCipher::from_key_bytes([37; 32]);
+    for yaml in [
+        "protocol: kafka\nbrokers: [localhost:9092]\nsecurity_protocol: SASL_SSL\nsasl: {mechanism: SCRAM-SHA-512, username: reader, password: private-value}",
+        "protocol: kafka\nbrokers: [localhost:9092]\nsecurity_protocol: SASL_SSL\nsasl: {mechanism: OAUTHBEARER, token_provider: {kind: oidc_client_credentials, client_secret: private-value, client_id: evento, token_url: 'https://issuer.example/token'}}",
+        "protocol: eventhub\nnamespace: orders\nconnection_string: private-value",
+        "protocol: eventhub\nnamespace: orders\nazure_entra: {credential: client_secret, client_secret: private-value}",
+    ] {
+        let p: ConnectionProfile = serde_yaml::from_str(yaml).unwrap();
+        p.validate().unwrap();
+        let enc = encrypt_connection_profile(&cipher, &p).unwrap();
+        let (mut masked, present) = p.masked();
+        assert!(present);
+        assert!(!format!("{p:?}").contains("private-value"));
+        for safe in [&enc, &masked] {
+            assert!(
+                !serde_json::to_string(safe)
+                    .unwrap()
+                    .contains("private-value")
+            );
+        }
+        masked.preserve_secrets_from(&p);
+        assert_eq!(masked, p);
+        assert_eq!(decrypt_connection_profile(&cipher, &enc).unwrap(), p);
+    }
+}

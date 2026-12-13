@@ -116,6 +116,7 @@ impl PendingBucketAcc {
     fn record(&mut self, result: &StepResult) {
         let _ = self.histogram.record(result.latency_ms);
         match &result.status {
+            StepStatus::Skipped(_) => return,
             StepStatus::Success => self.passed_count += 1,
             StepStatus::Failed(_) => self.failed_count += 1,
         }
@@ -137,6 +138,7 @@ impl PendingBucketAcc {
 }
 
 struct CollectorInner {
+    skip_reasons: BTreeMap<String, usize>,
     trace_mode: TraceMode,
     max_stored_traces: usize,
     max_failure_samples_per_sig: usize,
@@ -171,6 +173,7 @@ impl StepTelemetryCollector {
     pub fn new(trace_mode: &str) -> Self {
         Self {
             inner: Mutex::new(CollectorInner {
+                skip_reasons: BTreeMap::new(),
                 trace_mode: TraceMode::parse(trace_mode),
                 max_stored_traces: MAX_STORED_TRACES_PER_RUN,
                 max_failure_samples_per_sig: MAX_FAILURE_SAMPLES_PER_SIGNATURE,
@@ -225,9 +228,19 @@ impl StepTelemetryCollector {
             protocol.trim().to_string()
         };
 
-        let _ = inner.overall_histogram.record(result.latency_ms);
-        inner.total_steps += 1;
         let is_failed = match &result.status {
+            StepStatus::Skipped(reason) => {
+                *inner.skip_reasons.entry(reason.clone()).or_default() += 1;
+                if !matches!(inner.trace_mode, TraceMode::Full) {
+                    return None;
+                }
+                if inner.stored_trace_count >= inner.max_stored_traces {
+                    inner.step_traces_truncated = true;
+                    return None;
+                }
+                inner.stored_trace_count += 1;
+                return Some(result);
+            }
             StepStatus::Success => {
                 inner.passed_steps += 1;
                 false
@@ -237,6 +250,8 @@ impl StepTelemetryCollector {
                 true
             }
         };
+        let _ = inner.overall_histogram.record(result.latency_ms);
+        inner.total_steps += 1;
         inner.min_latency_ms = Some(
             inner
                 .min_latency_ms
@@ -388,6 +403,21 @@ impl StepTelemetryCollector {
 
     /// Returns `true` if the per-run trace cap caused `StepResult` rows to be dropped.
     #[must_use]
+    pub(crate) fn skip_reasons(&self) -> BTreeMap<String, u64> {
+        self.lock_inner()
+            .skip_reasons
+            .iter()
+            .map(|(k, v)| (k.clone(), *v as u64))
+            .collect()
+    }
+
+    pub(crate) fn merge_skips(&self, counts: BTreeMap<String, u64>) {
+        let mut inner = self.lock_inner();
+        for (reason, count) in counts {
+            *inner.skip_reasons.entry(reason).or_default() += count as usize;
+        }
+    }
+
     pub fn is_truncated(&self) -> bool {
         self.lock_inner().step_traces_truncated
     }
@@ -572,6 +602,8 @@ impl StepTelemetryCollector {
 
         if total_steps == 0 {
             return RunSummary {
+                skipped_steps: inner.skip_reasons.values().sum(),
+                skip_reasons: inner.skip_reasons.clone(),
                 total_steps: 0,
                 passed_steps: 0,
                 failed_steps: 0,
@@ -604,6 +636,8 @@ impl StepTelemetryCollector {
         let error_rate = inner.failed_steps as f64 / total_steps as f64;
 
         RunSummary {
+            skipped_steps: inner.skip_reasons.values().sum(),
+            skip_reasons: inner.skip_reasons.clone(),
             total_steps,
             passed_steps: inner.passed_steps,
             failed_steps: inner.failed_steps,

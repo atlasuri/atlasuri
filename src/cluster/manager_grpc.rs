@@ -57,6 +57,8 @@ pub struct RunScopedBundle {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct ShardMetaArtifact {
     #[serde(default)]
+    skip_reasons: std::collections::BTreeMap<String, u64>,
+    #[serde(default)]
     vu_stats: Vec<VuStats>,
     #[serde(default)]
     resources: ResourceUsageStats,
@@ -385,6 +387,7 @@ impl ManagerGrpcService {
                 continue;
             }
             if let Ok(meta) = serde_json::from_slice::<ShardMetaArtifact>(&art.bytes) {
+                collector.merge_skips(meta.skip_reasons);
                 merged_vu_stats.extend(meta.vu_stats);
                 step_traces_truncated |= meta.step_traces_truncated;
                 if let Some(h) = meta.hard_error_message
@@ -902,6 +905,7 @@ impl ClusterService for ManagerGrpcService {
             serde_json::from_str(&req.resource_stats_json).unwrap_or_default()
         };
         let shard_meta = ShardMetaArtifact {
+            skip_reasons: req.skip_reasons,
             vu_stats,
             resources,
             step_traces_truncated: req.step_traces_truncated,

@@ -284,6 +284,44 @@ pub struct DataSource {
 // Step — The Core Execution Node (§5, §6, §7, §8, §9)
 // =============================================================================
 
+#[derive(Debug, Deserialize, Serialize, Clone, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct ObserveConfig {
+    pub partitions: Option<ObservePartitions>,
+    pub format: ObserveFormat,
+    #[serde(rename = "match")]
+    pub rules: Vec<String>,
+    pub min_count: Option<usize>,
+    pub max_count: Option<usize>,
+    pub absent: bool,
+    pub fetch_max_wait: Option<String>,
+    pub max_scan_records: Option<usize>,
+    pub max_record_bytes: Option<ByteLimit>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone)]
+#[serde(untagged)]
+pub enum ByteLimit {
+    Bytes(usize),
+    Size(String),
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum ObservePartitions {
+    All(String),
+    Selected(Vec<i32>),
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ObserveFormat {
+    #[default]
+    Json,
+    Text,
+    Bytes,
+}
+
 /// A single unit of work within a scenario.
 ///
 /// Steps can represent protocol calls, parallel branches, loops,
@@ -344,7 +382,8 @@ pub struct Step {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fail_on_http_error: Option<bool>,
 
-    // --- Kafka Fields (§7.2) — deferred for detailed impl ---
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observe: Option<ObserveConfig>,
     /// Kafka topic name (§7.2).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub topic: Option<String>,

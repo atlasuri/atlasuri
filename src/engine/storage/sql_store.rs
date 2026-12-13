@@ -380,6 +380,7 @@ impl ParsedStepTraceFields {
     fn from_value(value: &str) -> Self {
         if let Ok(sr) = serde_json::from_str::<StepResult>(value) {
             let status = match sr.status {
+                StepStatus::Skipped(_) => "Skipped".to_string(),
                 StepStatus::Success => "Success".to_string(),
                 StepStatus::Failed(_) => "Failed".to_string(),
             };

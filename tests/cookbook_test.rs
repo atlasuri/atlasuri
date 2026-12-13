@@ -4512,6 +4512,7 @@ async fn cookbook_chapter_10_profiles_recipes_execute_and_assert() {
         database: None,
         bind_dn: None,
         base_dn: None,
+        kafka: Default::default(),
         brokers: None,
         topic: None,
         nodes: None,
@@ -4975,6 +4976,7 @@ scenario:
                 database: None,
                 bind_dn: None,
                 base_dn: None,
+                kafka: Default::default(),
                 brokers: None,
                 topic: None,
                 nodes: None,
@@ -5405,4 +5407,25 @@ scenario:
     assert!(ast["config"].get("injected_key").is_none());
     let plan = TestPlan::from_yaml_str_with_globals(inj_yaml, &vars, None).unwrap();
     assert_eq!(plan.config.unwrap().timeout.as_deref(), Some(injected));
+}
+
+#[tokio::test]
+async fn cookbook_chapter_12_verify_order_event() {
+    let path = "cookbook/recipes/12_kafka_observe/01_order_created.yaml";
+    let (state, results, _) = run_recipe(path, None).await;
+    assert_all_steps_succeeded(path, &state, &results);
+    assert_eq!(results.len(), 4);
+    let event = results
+        .iter()
+        .find(|r| r.step_name == "order_created")
+        .unwrap();
+    assert_eq!(event.context_after["matches"], "1");
+    assert_eq!(event.context_after["eventId"], "evt-123");
+    assert_eq!(event.context_after["eventOffset"], "0");
+    for doc in [
+        include_str!("../COOKBOOK.md"),
+        include_str!("../docs/cookbook/12_kafka_observe.md"),
+    ] {
+        assert!(doc.contains("01_order_created.yaml"));
+    }
 }

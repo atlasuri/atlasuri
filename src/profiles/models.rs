@@ -1000,6 +1000,8 @@ pub enum ConnectionProtocol {
     Postgres,
     Ldap,
     Kafka,
+    #[serde(rename = "eventhub")]
+    EventHub,
     Cassandra,
 }
 
@@ -1013,6 +1015,7 @@ impl ConnectionProtocol {
             Self::Postgres => "postgres",
             Self::Ldap => "ldap",
             Self::Kafka => "kafka",
+            Self::EventHub => "eventhub",
             Self::Cassandra => "cassandra",
         }
     }
@@ -1069,7 +1072,8 @@ pub struct ConnectionProfile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_dn: Option<String>,
 
-    // Kafka fields
+    #[serde(flatten)]
+    pub kafka: super::kafka::KafkaSecurity,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brokers: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1166,7 +1170,9 @@ impl ConnectionProfile {
                     ));
                 }
             }
+            ConnectionProtocol::EventHub => self.kafka.validate(true)?,
             ConnectionProtocol::Kafka => {
+                self.kafka.validate(false)?;
                 let has_brokers = self
                     .brokers
                     .as_ref()
@@ -1197,7 +1203,7 @@ impl ConnectionProfile {
     #[must_use]
     pub fn masked(&self) -> (Self, bool) {
         let mut copy = self.clone();
-        let mut has_secret = false;
+        let mut has_secret = copy.kafka.mask();
 
         if let Some(auth) = &self.auth {
             let (masked_auth, auth_secret) = auth.masked();
@@ -1239,6 +1245,7 @@ impl ConnectionProfile {
 
     /// Restores omitted or `"[REDACTED]"` inline secrets from `existing`.
     pub fn preserve_secrets_from(&mut self, existing: &Self) {
+        self.kafka.preserve(&existing.kafka);
         if let (Some(in_auth), Some(ex_auth)) = (&mut self.auth, &existing.auth) {
             in_auth.preserve_secrets_from(ex_auth);
         }

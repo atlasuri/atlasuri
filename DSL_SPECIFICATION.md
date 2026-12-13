@@ -51,7 +51,7 @@ The evento Domain-Specific Language (eDSL) provides a declarative, extensible, a
   - [6.3 Type System and Expression Interpolation](#63-type-system-and-expression-interpolation)
 - [7. Protocol Integrations](#7-protocol-integrations) *(Partial)*
   - [7.1 HTTP/HTTPS](#71-httphttps) *(Implemented)*
-  - [7.2 Kafka (Publishing and Observing)](#72-kafka-publishing-and-observing) *(Partial: publish implemented; live `mode: observe` planned)*
+  - [7.2 Kafka (Publishing and Observing)](#72-kafka-publishing-and-observing) *(Implemented: publish & live `mode: observe`; Avro/Protobuf Schema Registry planned)*
   - [7.3 gRPC (Dynamic Unary & Server-Streaming Protobuf Client)](#73-grpc-dynamic-unary--server-streaming-protobuf-client) *(Implemented; client/bidi streaming planned)*
   - [7.4 Databases (SQL/NoSQL)](#74-databases-sqlnosql) *(Implemented: Postgres, Cassandra)*
   - [7.5 Generic and Custom Protocols](#75-generic-and-custom-protocols) *(Planned)*
@@ -310,6 +310,7 @@ Reusable credentials, TLS/mTLS certificates, and protocol connection pools MAY b
 *   **Override Precedence:** `Step inline > Step profile ref > Connection inline/ref > Plan config default`.
 *   **Mutual Exclusion:** A `connection` MUST NOT specify both `auth_profile` and inline `auth`, nor both `tls_profile` and inline `tls`. A `tls_profile` MUST NOT specify both `*_path` and `*_pem` for the same certificate/key slot, nor partial mTLS (`client_cert` without `client_key`).
 *   **Auth Profile Types (`auth_profiles`):** `bearer`, `basic`, `api_key` (`header` XOR `query_param`, optional `prefix`), `credentials`, `oauth2_client_credentials` (`client_secret_basic` | `client_secret_post`, proactive refresh, optional `tls_profile`, `retry_on_401`), and generic `token_endpoint` (custom HTTP login + `token_json_path`). Dynamic token issuers share a worker-wide single-flight `OAuthTokenCache` across all VUs.
+*   **Kafka & Azure Event Hubs Security Profiles:** `kafka` / `eventhub` connections support `security_protocol` (`PLAINTEXT`, `SSL`, `SASL_PLAINTEXT`, `SASL_SSL`), `tls_profile` or `pkcs12_path`/`pkcs12_password`, `sasl` (`PLAIN`, `SCRAM-SHA-256`, `SCRAM-SHA-512`, `OAUTHBEARER`, and optional `GSSAPI` with the `kafka-gssapi` Cargo feature) with `token_provider` (`static`, `oidc_client_credentials`, `azure_entra`, `aws_msk_iam`), and AEH shortcuts (`namespace`, `connection_string`, `azure_entra`).
 *   **Worker-Shared Pooling (`PoolManager`):** Protocol clients share run-scoped pools (`max_connections`, `acquire_timeout`, `idle_timeout`, `max_idle_per_host`, HTTP `cookie_mode: per_vu | none`, gRPC `channels`) keyed by `(env, connection_name, profile_version)`.
 *   **Strict Pre-Run Validation:** Unknown `connection`, `auth_profile`, or `tls_profile` references fail loudly before launching VUs.
 
@@ -614,23 +615,37 @@ For event-driven architectures, eDSL supports producing messages (`protocol: kaf
 protocol: kafka
 topic: orders.new
 message:
-  format: avro
-  schema: order_schema.avsc
-  template: |
-    { "orderId": "${$context.orderId}" }
+  orderId: "${$context.orderId}"
 ```
 
-**Observing (Consumer/CDC) `[PLANNED / NOT YET IMPLEMENTED for live Kafka; supported with step mocks]`:**
-When `mode: observe` is set, the step acts as a consumer that scans the topic for a message matching a specified expectation within a timeout window.
+`[PLANNED / NOT YET IMPLEMENTED]`: Avro and Protobuf payload serialization/deserialization with Schema Registry (`format: avro`, `schema: *.avsc`).
+
+**Observing (`mode: observe`, Read-Only Partition Scanner):**
+When `mode: observe` is set on `protocol: kafka` or `eventhub`, the step reads partition records directly without joining a consumer group or committing offsets, and fails if the expected match count is not met within `within` (max `15m`). When `within.since: <trigger_step>` is set, the engine records `Latest` partition offsets before the trigger step runs (failing the trigger step if the broker is unreachable at arm time), and starts the `within.duration` timer when the trigger step completes. In load tests (`virtual_users > 1` or `config.duration` set), `mode: observe` steps are skipped (`StepStatus::Skipped`) and not armed.
+
+*   `observe.partitions`: `"all"` (default) or list of partition IDs (`[0, 3]`).
+*   `observe.format`: `json` (default), `text`, or `bytes`.
+*   `observe.match`: List of full `validate` boolean expressions evaluated per record against `message.*`, `json.*`, `header.*`, and `kafka.*`. `expect:` (`{ path: value }`) is supported as shorthand for `path == value`.
+*   `observe.min_count` / `observe.max_count`: Minimum (default `1`) and maximum (default `min_count`) matches; exceeding `max_count` fails with `response.status == 409`.
+*   `observe.absent` (boolean, default `false`): Asserts no matching record arrives (`response.status == 204` on success).
+*   `observe.fetch_max_wait` (default `"250ms"`), `observe.max_scan_records` (optional scan cap), `observe.max_record_bytes` (default `1MB`).
+*   `extract` / `validate` fields: `message.*`, `json.*`, `response.body`, `header.<name>`, `kafka.key`, `kafka.partition`, `kafka.offset`, `kafka.timestamp`, `kafka.topic`, `kafka.latency_ms`, `kafka.broker_latency_ms`, `kafka.match_count`, `kafka.scanned_count`, `kafka.decode_errors`, `kafka.match_errors`, and `response.status` (`200` matched, `204` absent, `408` timeout, `409` duplicate/over `max_count`, `503` broker error).
 
 ```yaml
 protocol: kafka
-topic: orders.cdc
+topic: orders.events
 mode: observe
-expect:
-  message.operation: INSERT
-  message.data.id: "${$context.orderId}"
-within: 5s
+within:
+  duration: 5s
+  since: place_order
+observe:
+  partitions: all
+  format: json
+  match:
+    - message.eventType == "ORDER_CREATED"
+    - message.data.orderId == "${$context.orderId}"
+  min_count: 1
+  max_count: 1
 ```
 
 ### 7.3 gRPC (Dynamic Unary & Server-Streaming Protobuf Client)
@@ -1067,7 +1082,7 @@ within:
   duration: 5s
   since: place_order # Timer starts precisely when 'place_order' completes
 ```
-If the expectation is not met before the `within` timer expires, the assertion fails with a timeout error.
+For `mode: observe` steps, `within.since` also causes the engine to snapshot Kafka partition offsets before the referenced trigger step executes, and `within.duration` must be `> 0` and `<= 15m`. If the expectation is not met before the `within` timer expires, the assertion fails with a timeout error.
 
 ---
 

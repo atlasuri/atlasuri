@@ -543,6 +543,7 @@ pub fn interpolate_connection_profile(
     interpolate_opt_string(&mut out.topic, vars, strict)?;
     interpolate_opt_string(&mut out.keyspace, vars, strict)?;
 
+    out.kafka.transform(|v| vars.interpolate_str(v, strict))?;
     if let Some(brokers) = &mut out.brokers {
         for broker in brokers.iter_mut() {
             *broker = vars.interpolate_str(broker, strict)?;

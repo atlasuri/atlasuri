@@ -235,6 +235,8 @@ pub struct CompleteShardRequest {
     pub final_metric_buckets: Vec<MetricBucketProto>,
     #[prost(message, repeated, tag = "11")]
     pub final_step_traces: Vec<StepTraceProto>,
+    #[prost(btree_map = "string, uint64", tag = "12")]
+    pub skip_reasons: std::collections::BTreeMap<String, u64>,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]

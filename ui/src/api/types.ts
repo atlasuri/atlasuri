@@ -151,6 +151,8 @@ export interface FailureDetail {
 export interface RunSummary {
   total_steps: number;
   passed_steps: number;
+  skipped_steps?: number;
+  skip_reasons?: Record<string, number>;
   failed_steps: number;
   unrecovered_failures: number;
   error_rate: number;
@@ -175,7 +177,7 @@ export interface RunSummary {
   step_traces_truncated?: boolean;
 }
 
-export type StepStatus = 'Success' | { Failed: string };
+export type StepStatus = 'Success' | { Failed: string } | { Skipped: string };
 
 export interface StepRequestTrace {
   protocol: string;
@@ -408,6 +410,7 @@ export type ConnectionProtocol =
   | 'postgres'
   | 'ldap'
   | 'kafka'
+  | 'eventhub'
   | 'cassandra';
 
 export interface PoolConfig {
@@ -444,6 +447,13 @@ export interface ConnectionProfileView {
   bind_dn?: string | null;
   base_dn?: string | null;
   brokers?: string[] | null;
+  security_protocol?: string;
+  sasl?: Record<string, unknown>;
+  namespace?: string;
+  connection_string?: string;
+  azure_entra?: Record<string, unknown>;
+  pkcs12_path?: string;
+  pkcs12_password?: string;
   topic?: string | null;
   nodes?: string[] | null;
   keyspace?: string | null;

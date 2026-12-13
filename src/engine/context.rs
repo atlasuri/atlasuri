@@ -43,8 +43,6 @@ pub struct ProtocolClients {
     pub http_by_profile: HashMap<String, (reqwest::Client, Arc<ResettableCookieJar>)>,
     // Postgres pool is Clone (internally Arc)
     pub postgres: Option<sqlx::PgPool>,
-    // Kafka client is Clone (internally Arc)
-    pub kafka: Option<Arc<rskafka::client::Client>>,
     // Cassandra session is Clone (internally Arc)
     pub cassandra: Option<Arc<scylla::Session>>,
     // gRPC channels cached per endpoint (tonic Channel is Clone & multiplexed over HTTP/2)
@@ -75,6 +73,8 @@ pub struct VuContext {
     pub secret_values: Vec<String>,
     #[serde(skip)]
     pub clients: ProtocolClients,
+    #[serde(skip)]
+    pub observe_anchors: HashMap<String, super::kafka_observe::ObserveAnchor>,
 }
 
 /// Replaces all non-empty secret substrings in `input` with `"[REDACTED]"`.
@@ -288,11 +288,13 @@ impl VuContext {
             secret_variable_names: HashSet::new(),
             secret_values: Vec::new(),
             clients: ProtocolClients::default(),
+            observe_anchors: HashMap::new(),
         }
     }
 
     /// Clears per-iteration variables and HTTP cookies while keeping protocol connection pools warm.
     pub fn reset_for_next_iteration(&mut self) {
+        self.observe_anchors.clear();
         self.variables.clear();
         self.typed_values.clear();
         if let Some(jar) = &self.clients.http_cookies {
@@ -329,19 +331,6 @@ impl VuContext {
             self.clients.postgres = Some(pool);
         }
         Ok(self.clients.postgres.as_ref().unwrap())
-    }
-
-    pub async fn get_kafka_client(
-        &mut self,
-        endpoint: &str,
-    ) -> Result<std::sync::Arc<rskafka::client::Client>, anyhow::Error> {
-        if self.clients.kafka.is_none() {
-            let connection = rskafka::client::ClientBuilder::new(vec![endpoint.to_string()])
-                .build()
-                .await?;
-            self.clients.kafka = Some(std::sync::Arc::new(connection));
-        }
-        Ok(self.clients.kafka.as_ref().unwrap().clone())
     }
 
     pub async fn get_cassandra_client(
@@ -507,7 +496,7 @@ impl VuContext {
             .unwrap_or(false)
     }
 
-    fn resolve_rule_lhs_typed(
+    pub(crate) fn resolve_rule_lhs_typed(
         &self,
         left_path: &str,
         response: &crate::engine::protocol::ProtocolResponse,
@@ -524,7 +513,9 @@ impl VuContext {
                 None => ResolvedLhs::Missing,
             };
         }
-        if left_path == "response.body"
+        if matches!(left_path, "message" | "json")
+            || left_path.starts_with("kafka.")
+            || left_path == "response.body"
             || left_path.starts_with("response.body.")
             || left_path.starts_with("json.")
             || left_path.starts_with("result.")
@@ -1156,6 +1147,7 @@ mod tests {
                 "amount": 150
             })),
             body_text: None,
+            meta: serde_json::Value::Null,
             body_bytes: None,
         };
 
@@ -1176,6 +1168,7 @@ mod tests {
                 "message": "account missing"
             })),
             body_text: None,
+            meta: serde_json::Value::Null,
             body_bytes: None,
         };
         assert!(ctx.evaluate_boolean_rule("response.status == 404", &resp_404));

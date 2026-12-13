@@ -1,6 +1,6 @@
 [package]
 name = "evento"
-version = "0.4.5"
+version = "0.4.6"
 edition = "2024"
 description = "AI-first, multi-protocol integration, chaos, and load testing platform with an embedded MCP server"
 license = "Apache-2.0"
@@ -46,7 +46,12 @@ sysinfo = "0.30"
 
 reqwest = { version = "0.11", features = ["json", "rustls-tls", "cookies", "stream"] }
 rand = "0.10.2"
-rskafka = "0.5.0"
+rdkafka = { version = "0.40", features = ["cmake-build", "ssl", "zstd"] }
+azure_identity = { version = "1.0", features = ["client_certificate"] }
+azure_core = "1.0"
+aws-msk-iam-sasl-signer = "1"
+aws-types = "1"
+sha2 = "0.10"
 scylla = "0.14"
 rhai = "1.25.1"
 tonic = { version = "0.12", features = ["tls-roots"] }
@@ -72,7 +77,12 @@ hdrhistogram = "7.5"
 tokio-util = { version = "0.7", features = ["rt"] }
 flate2 = "1.1"
 
+[features]
+kafka-gssapi = ["rdkafka/gssapi"]
+
 [dev-dependencies]
+testcontainers = "0.27"
+testcontainers-modules = { version = "0.15", features = ["kafka"] }
 tempfile = "3.8"
 scraper = "0.18"
 rsa = { version = "0.9", features = ["pem"] }

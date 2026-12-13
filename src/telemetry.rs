@@ -101,7 +101,7 @@ impl Drop for TelemetryGuard {
 
 fn default_env_filter() -> EnvFilter {
     EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-        EnvFilter::new("info,hyper=warn,tonic=warn,h2=warn,reqwest=warn,scylla=warn,rskafka=warn")
+        EnvFilter::new("info,hyper=warn,tonic=warn,h2=warn,reqwest=warn,scylla=warn,rdkafka=warn")
     })
 }
 
@@ -217,9 +217,9 @@ pub fn init_test_telemetry() {
     });
     let tracer = provider.tracer("evento-test");
     let otel_layer = tracing_opentelemetry::layer().with_tracer(tracer);
-    let test_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-        EnvFilter::new("debug,hyper=warn,tonic=warn,h2=warn,reqwest=warn,scylla=warn,rskafka=warn")
-    });
+    // The test span must stay enabled even when the invoking shell sets RUST_LOG=warn.
+    let test_filter =
+        EnvFilter::new("debug,hyper=warn,tonic=warn,h2=warn,reqwest=warn,scylla=warn,rdkafka=warn");
     let _ = tracing_subscriber::registry()
         .with(test_filter)
         .with(otel_layer)

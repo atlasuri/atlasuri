@@ -92,6 +92,7 @@ function StepCard({
   const showSnapshot = showAllContexts || localExpanded;
 
   const isFailed = typeof result.status === 'object' && result.status !== null && 'Failed' in result.status;
+  const skipped = typeof result.status === 'object' && result.status && 'Skipped' in result.status ? result.status.Skipped : null;
   const failReason = isFailed ? (result.status as { Failed: string }).Failed : null;
   const reqLine = result.request
     ? [result.request.method, result.request.target].filter(Boolean).join(' ')
@@ -104,7 +105,7 @@ function StepCard({
       <span
         className={cn(
           'absolute -left-[7px] top-1 size-3 rounded-full border-2 bg-background',
-          isFailed ? 'border-rose-500 bg-rose-500' : 'border-emerald-500 bg-emerald-500',
+          skipped ? 'border-muted-foreground bg-muted' : isFailed ? 'border-rose-500 bg-rose-500' : 'border-emerald-500 bg-emerald-500',
         )}
       />
 
@@ -135,8 +136,8 @@ function StepCard({
                 {result.request.mocked ? 'MOCK' : 'REAL'}
               </Badge>
             )}
-            <Badge variant={isFailed ? 'destructive' : 'success'}>
-              {isFailed ? 'Failed' : 'Success'}
+            <Badge variant={skipped ? 'secondary' : isFailed ? 'destructive' : 'success'}>
+              {skipped ? 'Skipped' : isFailed ? 'Failed' : 'Success'}
             </Badge>
             {result.retry_attempt > 1 && (
               <Badge variant="outline">Attempt #{result.retry_attempt}</Badge>
@@ -149,6 +150,7 @@ function StepCard({
           </div>
         </div>
 
+        {skipped && <p className="text-sm text-muted-foreground">{skipped}</p>}
         {failReason && (
           <div className="rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-600 dark:text-rose-300 font-mono break-words">
             Error: {failReason}

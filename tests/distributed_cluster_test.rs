@@ -575,6 +575,7 @@ scenario:
     // Complete probe failure or re-enqueue a second clean run executed end-to-end by WorkerAgent without local CSV
     probe_client
         .complete_shard(evento::cluster::proto::CompleteShardRequest {
+            skip_reasons: Default::default(),
             worker_id: "w-probe".to_string(),
             shard_id: claimed.shard_id,
             run_id: claimed.run_id,

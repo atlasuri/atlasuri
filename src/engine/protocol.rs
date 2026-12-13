@@ -18,6 +18,7 @@ pub struct ProtocolResponse {
     pub headers: HashMap<String, String>,
     pub body_json: Option<serde_json::Value>,
     pub body_text: Option<String>,
+    pub meta: serde_json::Value,
     pub body_bytes: Option<Vec<u8>>,
 }
 
@@ -29,7 +30,10 @@ impl ProtocolResponse {
             return Some(serde_json::Value::Number(self.status_code.into()));
         }
 
-        if path == "response.body" || path == "json" || path == "body" {
+        if let Some(key) = path.strip_prefix("kafka.") {
+            return self.meta.get(key).cloned();
+        }
+        if path == "message" || path == "response.body" || path == "json" || path == "body" {
             return self
                 .body_json
                 .clone()
@@ -499,6 +503,7 @@ impl ProtocolExecutor for HttpExecutor {
             headers: header_map,
             body_json,
             body_text,
+            meta: serde_json::Value::Null,
             body_bytes: Some(bytes),
         })
     }
@@ -600,6 +605,7 @@ impl ProtocolExecutor for PostgresExecutor {
             headers: HashMap::new(),
             body_json: Some(serde_json::Value::Object(result_obj)),
             body_text: None,
+            meta: serde_json::Value::Null,
             body_bytes: None,
         })
     }
@@ -611,31 +617,20 @@ pub struct KafkaExecutor;
 impl ProtocolExecutor for KafkaExecutor {
     #[tracing::instrument(level = "debug", name = "evento.protocol.kafka", skip_all, fields(step_name = %step.name))]
     async fn execute(&self, step: &Step, ctx: &mut VuContext) -> Result<ProtocolResponse> {
-        let pm_opt = ctx.pool_manager.clone();
-        let eff_opt = match &pm_opt {
-            Some(pm) => Some(pm.resolve_step_profiles(step, &ctx.profile_defaults)?),
-            None => None,
-        };
-
-        let conn_prof = eff_opt.as_ref().and_then(|e| e.connection.as_ref());
-        let client = if let (Some(pm), Some(cp)) = (&pm_opt, conn_prof)
-            && let Some(brokers) = &cp.spec.brokers
-        {
-            pm.get_kafka_client(brokers).await?
-        } else {
-            let endpoint_str = step
-                .connection
-                .as_deref()
-                .or(step.endpoint.as_deref())
-                .ok_or_else(|| anyhow::anyhow!("Kafka protocol requires an endpoint (brokers)"))?;
-            let url = ctx.interpolate(endpoint_str);
-            if let Some(pm) = &pm_opt {
-                pm.get_kafka_client(&[url]).await?
-            } else {
-                ctx.get_kafka_client(&url).await?
+        match step.mode.as_deref() {
+            None | Some("produce") => {}
+            Some("observe") => anyhow::bail!("observe requires the read-only observer"),
+            Some(mode) => {
+                anyhow::bail!("unknown Kafka mode '{mode}', expected 'produce' or 'observe'")
             }
-        };
-
+        }
+        let (client, default_topic) = super::kafka_client::resolve(
+            ctx,
+            step.connection.as_deref(),
+            step.endpoint.as_deref(),
+            step.tls_profile.as_deref(),
+        )
+        .await?;
         let topic_name = step
             .topic
             .as_deref()
@@ -644,19 +639,11 @@ impl ProtocolExecutor for KafkaExecutor {
                     .as_ref()
                     .and_then(|h| h.get("topic").map(String::as_str))
             })
-            .or_else(|| conn_prof.and_then(|c| c.spec.topic.as_deref()))
+            .or(default_topic.as_deref())
             .ok_or_else(|| {
                 anyhow::anyhow!("Kafka protocol requires a 'topic' field or 'headers.topic'")
             })?;
         let topic_name = ctx.interpolate(topic_name);
-
-        let partition_client = client
-            .partition_client(
-                topic_name.clone(),
-                0,
-                rskafka::client::partition::UnknownTopicHandling::Retry,
-            )
-            .await?;
 
         let body_str = if let Some(v) = &step.body {
             if let Some(s) = v.as_str() {
@@ -679,24 +666,7 @@ impl ProtocolExecutor for KafkaExecutor {
         };
 
         let start = std::time::Instant::now();
-        use rskafka::record::Record;
-        let mut kafka_headers = std::collections::BTreeMap::new();
-        for (k, v) in crate::telemetry::current_trace_headers() {
-            kafka_headers.insert(k, v.into_bytes());
-        }
-        let record = Record {
-            key: None,
-            value: Some(body_str.into_bytes()),
-            headers: kafka_headers,
-            timestamp: chrono::Utc::now(),
-        };
-
-        partition_client
-            .produce(
-                vec![record],
-                rskafka::client::partition::Compression::NoCompression,
-            )
-            .await?;
+        client.produce(&topic_name, &body_str).await?;
         let latency_ms = start.elapsed().as_millis() as u64;
 
         Ok(ProtocolResponse {
@@ -705,6 +675,7 @@ impl ProtocolExecutor for KafkaExecutor {
             headers: HashMap::new(),
             body_json: None,
             body_text: Some("Message produced".to_string()),
+            meta: serde_json::Value::Null,
             body_bytes: None,
         })
     }
@@ -791,6 +762,7 @@ impl ProtocolExecutor for CassandraExecutor {
             headers: HashMap::new(),
             body_json: Some(serde_json::Value::Object(result_obj)),
             body_text: None,
+            meta: serde_json::Value::Null,
             body_bytes: None,
         })
     }
@@ -911,6 +883,7 @@ impl ProtocolExecutor for ScriptExecutor {
             headers: HashMap::new(),
             body_json: None,
             body_text: Some("Script executed successfully".to_string()),
+            meta: serde_json::Value::Null,
             body_bytes: None,
         })
     }
@@ -1166,6 +1139,7 @@ mod tests {
             topic: None,
             message: None,
             mode: None,
+            observe: None,
             expect: None,
             within: None,
             service: None,

@@ -246,6 +246,7 @@ impl ProtocolExecutor for GrpcExecutor {
                         headers,
                         body_json: Some(body_json),
                         body_text,
+                        meta: serde_json::Value::Null,
                         body_bytes: None,
                     })
                 }
@@ -271,6 +272,7 @@ impl ProtocolExecutor for GrpcExecutor {
                         headers,
                         body_json: Some(body_json),
                         body_text,
+                        meta: serde_json::Value::Null,
                         body_bytes: None,
                     })
                 }
@@ -314,6 +316,7 @@ fn grpc_error_response(
         headers,
         body_json: Some(serde_json::Value::Object(body_obj)),
         body_text: Some(msg),
+        meta: serde_json::Value::Null,
         body_bytes: None,
     }
 }

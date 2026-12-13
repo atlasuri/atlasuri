@@ -1,0 +1,64 @@
+test: cookbook.kafka.order_created
+config:
+  mock_strategy: required
+  strict_variables: true
+  timeout: 20s
+scenario:
+  - name: place_order
+    protocol: http
+    endpoint: http://127.0.0.1:8082/orders
+    method: POST
+    body: { orderId: "00123" }
+    mock:
+      response:
+        status: 201
+        body: { orderId: "00123" }
+    extract:
+      orderId: json.orderId
+    validate:
+      - response.status == 201
+
+  - name: prepare_check
+    protocol: script
+    script: |
+      if context.orderId != "00123" { throw "Unexpected order ID"; }
+
+  - name: order_created
+    protocol: kafka
+    endpoint: 127.0.0.1:9092
+    topic: orders.events
+    mode: observe
+    within: { since: place_order, duration: 2s }
+    observe:
+      partitions: all
+      format: json
+      match:
+        - message.eventType == "ORDER_CREATED"
+        - message.data.orderId == "${$context.orderId}"
+        - header['source'] in ["orders-service", "orders-service-v2"]
+        - message.data.total > 0 && message.data.currency =~ /^[A-Z]{3}$/
+      min_count: 1
+      max_count: 1
+    mock:
+      response:
+        delay: 20ms
+        headers: { source: orders-service }
+        message:
+          eventId: evt-123
+          eventType: ORDER_CREATED
+          data: { orderId: "00123", total: 42, currency: USD }
+    extract:
+      eventId: message.eventId
+      eventOffset: kafka.offset
+      eventPartition: kafka.partition
+      matches: kafka.match_count
+    validate:
+      - response.status == 200
+      - kafka.match_count == 1
+      - kafka.latency_ms < 2000
+      - message.data.orderId != 123
+
+  - name: verify_event
+    protocol: script
+    script: |
+      if context.eventId != "evt-123" { throw "Unexpected event ID"; }

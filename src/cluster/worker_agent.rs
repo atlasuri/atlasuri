@@ -427,7 +427,7 @@ impl WorkerAgent {
                                     .collect();
 
                                 let complete_req = match exec_res {
-                                    Ok(out) => CompleteShardRequest {
+                                    Ok(out) => CompleteShardRequest { skip_reasons:collector.skip_reasons(),
                                         worker_id: worker_id_clone.clone(),
                                         shard_id: shard_id.clone(),
                                         run_id: run_id.clone(),
@@ -440,7 +440,7 @@ impl WorkerAgent {
                                         final_metric_buckets,
                                         final_step_traces,
                                     },
-                                    Err(e) => CompleteShardRequest {
+                                    Err(e) => CompleteShardRequest { skip_reasons:collector.skip_reasons(),
                                         worker_id: worker_id_clone.clone(),
                                         shard_id: shard_id.clone(),
                                         run_id: run_id.clone(),
@@ -587,6 +587,7 @@ async fn complete_shard_failure(
 ) -> Result<()> {
     let _ = client
         .complete_shard(CompleteShardRequest {
+            skip_reasons: Default::default(),
             worker_id: worker_id.to_string(),
             shard_id: shard_id.to_string(),
             run_id: run_id.to_string(),
@@ -629,6 +630,7 @@ fn to_metric_bucket_proto(
 
 fn to_step_trace_proto(run_id: &str, trace_key: String, sr: StepResult) -> StepTraceProto {
     let status = match &sr.status {
+        StepStatus::Skipped(reason) => format!("Skipped:{reason}"),
         StepStatus::Success => "Success".to_string(),
         StepStatus::Failed(msg) => format!("Failed:{msg}"),
     };

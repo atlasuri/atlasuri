@@ -158,7 +158,7 @@ pub struct PoolManager {
     postgres_pools: SlotMap<sqlx::PgPool>,
     grpc_channels: SlotMap<GrpcChannelRing>,
     ldap_pools: SlotMap<LdapPool>,
-    kafka_clients: SlotMap<Arc<rskafka::client::Client>>,
+    kafka_clients: SlotMap<Arc<super::kafka_client::KafkaClient>>,
     cassandra_sessions: SlotMap<Arc<scylla::Session>>,
 }
 
@@ -238,6 +238,21 @@ impl PoolManager {
         step: &Step,
         defaults: &PlanProfileDefaults,
     ) -> Result<ResolvedEffectiveProfiles, ProfileError> {
+        self.resolve_profiles(
+            step.connection.as_deref(),
+            step.auth_profile.as_deref(),
+            step.tls_profile.as_deref(),
+            defaults,
+        )
+    }
+
+    pub(crate) fn resolve_profiles(
+        &self,
+        connection_name: Option<&str>,
+        auth_name: Option<&str>,
+        tls_name: Option<&str>,
+        defaults: &PlanProfileDefaults,
+    ) -> Result<ResolvedEffectiveProfiles, ProfileError> {
         let env = if defaults.env.trim().is_empty() {
             self.env.as_str()
         } else {
@@ -245,7 +260,7 @@ impl PoolManager {
         };
         let vars_ref = Some(self.resolved_variables.as_ref());
 
-        let connection = if let Some(conn_raw) = step.connection.as_deref() {
+        let connection = if let Some(conn_raw) = connection_name {
             if let Some(found) = self.registry.resolve_connection_with_vars(
                 env,
                 conn_raw,
@@ -276,7 +291,7 @@ impl PoolManager {
             None
         };
 
-        let auth = if let Some(auth_name) = step.auth_profile.as_deref() {
+        let auth = if let Some(auth_name) = auth_name {
             let found = self
                 .registry
                 .resolve_auth_with_vars(env, auth_name, vars_ref, self.strict_variables)?
@@ -321,7 +336,7 @@ impl PoolManager {
             None
         };
 
-        let tls = if let Some(tls_name) = step.tls_profile.as_deref() {
+        let tls = if let Some(tls_name) = tls_name {
             let found = self.registry.resolve_tls(env, tls_name)?.ok_or_else(|| {
                 ProfileError::NotFound {
                     env: env.to_string(),
@@ -858,25 +873,13 @@ impl PoolManager {
         Ok(pool)
     }
 
-    /// Acquires a worker-shared `rskafka` client for `brokers`.
-    pub async fn get_kafka_client(
+    pub(crate) async fn kafka_client(
         &self,
-        brokers: &[String],
-    ) -> Result<Arc<rskafka::client::Client>> {
-        let mut sorted = brokers.to_vec();
-        sorted.sort();
-        let cache_key = sorted.join(",");
-        let slot = slot_for(&self.kafka_clients, &cache_key);
+        client: super::kafka_client::KafkaClient,
+    ) -> Arc<super::kafka_client::KafkaClient> {
+        let slot = slot_for(&self.kafka_clients, &client.cache_key);
         let mut guard = slot.lock().await;
-        if let Some(client) = guard.as_ref() {
-            return Ok(Arc::clone(client));
-        }
-        let client = rskafka::client::ClientBuilder::new(brokers.to_vec())
-            .build()
-            .await?;
-        let arc = Arc::new(client);
-        *guard = Some(Arc::clone(&arc));
-        Ok(arc)
+        Arc::clone(guard.get_or_insert_with(|| Arc::new(client)))
     }
 
     /// Acquires a worker-shared `scylla::Session` for Cassandra nodes/keyspace/credentials.

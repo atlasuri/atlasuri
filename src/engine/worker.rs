@@ -1,3 +1,4 @@
+use super::kafka_observe;
 use crate::dsl::dsl_parser::{
     DelayConfig, DoBlock, MockLatency, MockResponse, PollConfig, Step, TrackMetric,
 };
@@ -113,6 +114,11 @@ impl BoundedTraceBuffer {
     }
 }
 
+struct AsyncResult {
+    status: StepStatus,
+    values: HashMap<String, serde_json::Value>,
+    anchors: HashMap<String, kafka_observe::ObserveAnchor>,
+}
 pub struct VuWorker {
     pub vu_id: u32,
     pub iteration: u64,
@@ -126,7 +132,7 @@ pub struct VuWorker {
     pub prometheus: Option<Arc<crate::admin::metrics::PrometheusMetrics>>,
     pub collector: Option<Arc<StepTelemetryCollector>>,
     pub cancellation: CancellationToken,
-    pub async_tasks: HashMap<String, tokio::task::JoinHandle<()>>,
+    async_tasks: HashMap<String, tokio::task::JoinHandle<Result<AsyncResult>>>,
     pub mock_call_counts: HashMap<String, usize>,
 }
 
@@ -322,7 +328,18 @@ impl VuWorker {
         ctx: &VuContext,
         reason: String,
     ) -> Result<StepStatus> {
-        let mut status = StepStatus::Failed(ctx.scrub_secrets_in_str(&reason));
+        self.record_synthetic(
+            task,
+            ctx,
+            StepStatus::Failed(ctx.scrub_secrets_in_str(&reason)),
+        )
+    }
+    fn record_synthetic(
+        &self,
+        task: &ExecutionTask,
+        ctx: &VuContext,
+        mut status: StepStatus,
+    ) -> Result<StepStatus> {
         let mut req_none = None;
         let mut resp_none = None;
         sanitize_trace_and_status(ctx, &mut status, &mut req_none, &mut resp_none);
@@ -345,7 +362,9 @@ impl VuWorker {
             context_before: vars.clone(),
             context_after: vars,
         };
-        self.observe_step_metric(task, None, &status, 0);
+        if !matches!(status, StepStatus::Skipped(_)) {
+            self.observe_step_metric(task, None, &status, 0);
+        }
         let key = self.result_storage_key(&task.task_id, 1);
         let protocol = infer_step_protocol(task, None);
         self.store_step_result(protocol, &key, result)?;
@@ -488,7 +507,7 @@ impl VuWorker {
                 if let Some(wait_list) = &task.step_definition.wait_for {
                     for wait_step in wait_list {
                         if let Some(mut handle) = self.async_tasks.remove(wait_step) {
-                            if let Some(deadline) = self.run_deadline {
+                            let result = if let Some(deadline) = self.run_deadline {
                                 tokio::select! {
                                     biased;
                                     _ = tokio::time::sleep_until(deadline) => {
@@ -496,11 +515,19 @@ impl VuWorker {
                                         deadline_hit = true;
                                         break;
                                     }
-                                    _ = &mut handle => {}
+                                    result = &mut handle => result??,
                                 }
                             } else {
-                                let _ = handle.await;
+                                handle.await??
+                            };
+                            if let StepStatus::Failed(reason) = result.status {
+                                self.abort_async_tasks();
+                                return Ok(Some(reason));
                             }
+                            for (key, value) in result.values {
+                                context.set_typed(key, value);
+                            }
+                            context.observe_anchors.extend(result.anchors);
                         }
                     }
                     if deadline_hit {
@@ -514,7 +541,29 @@ impl VuWorker {
                     let mut worker_clone = self.clone_for_subtask();
 
                     let handle = tokio::spawn(async move {
-                        let _ = worker_clone.execute_task(&task, &mut ctx_clone).await;
+                        let status = worker_clone.execute_task(&task, &mut ctx_clone).await?;
+                        let mut values = HashMap::new();
+                        if matches!(status, StepStatus::Success)
+                            && let Some(extract) = &task.step_definition.extract
+                        {
+                            for key in extract.keys() {
+                                if let Some(value) = ctx_clone.typed_values.remove(key) {
+                                    values.insert(key.clone(), value);
+                                }
+                            }
+                        }
+                        ctx_clone.observe_anchors.retain(|key, _| {
+                            worker_clone
+                                .plan
+                                .arm_actions
+                                .get(&task.step_name)
+                                .is_some_and(|list| list.iter().any(|a| a.observers.contains(key)))
+                        });
+                        Ok(AsyncResult {
+                            status,
+                            values,
+                            anchors: ctx_clone.observe_anchors,
+                        })
                     });
 
                     self.async_tasks
@@ -633,6 +682,68 @@ impl VuWorker {
     ) -> Result<StepStatus> {
         let step_def = &task.step_definition;
 
+        if self.plan.skip_observe && kafka_observe::is_observe(step_def) {
+            return self.record_synthetic(
+                task,
+                ctx,
+                StepStatus::Skipped(format!(
+                    "observe step '{}' skipped: observe runs in functional tests only",
+                    task.step_name
+                )),
+            );
+        }
+        let actions = self
+            .plan
+            .arm_actions
+            .get(&task.step_name)
+            .cloned()
+            .unwrap_or_default();
+        for action in &actions {
+            let timeout = Duration::from_millis(self.plan.config.step_timeout_ms);
+            let result = tokio::select! {
+                _=self.cancellation.cancelled()=>return self.record_synthetic_step_failure(task,ctx,"Kafka arm cancelled".into()),
+                result=tokio::time::timeout(timeout,kafka_observe::arm(ctx,action))=>result.unwrap_or_else(|_|Err(anyhow!("Kafka arm timed out"))),
+            };
+            match result {
+                Ok(anchor) => {
+                    for name in &action.observers {
+                        ctx.observe_anchors.insert(name.clone(), anchor.clone());
+                    }
+                }
+                Err(e) => {
+                    return self.record_synthetic_step_failure(
+                        task,
+                        ctx,
+                        format!(
+                            "arm failed for observe step '{}': {e}",
+                            action.observers.join(", ")
+                        ),
+                    );
+                }
+            }
+        }
+        let started = tokio::time::Instant::now();
+        let wall_ms = Utc::now().timestamp_millis();
+        let status = self.execute_armed(task, ctx).await;
+        let ended = tokio::time::Instant::now();
+        for action in actions {
+            for name in action.observers {
+                if let Some(anchor) = ctx.observe_anchors.get_mut(&name) {
+                    anchor.started = started;
+                    anchor.wall_ms = wall_ms;
+                    anchor.ended = ended;
+                }
+            }
+        }
+        status
+    }
+
+    async fn execute_armed(
+        &mut self,
+        task: &ExecutionTask,
+        ctx: &mut VuContext,
+    ) -> Result<StepStatus> {
+        let step_def = &task.step_definition;
         // Handle Parallel Block Execution (§5.3)
         if let Some(branches) = &step_def.parallel {
             let branches = branches.clone();
@@ -741,14 +852,18 @@ impl VuWorker {
 
         // Handle Retry and Within Logic
         let max_attempts = step_def.retry.as_ref().map(|r| r.max_attempts).unwrap_or(1);
-        let within_duration = step_def
-            .within
-            .as_ref()
-            .map(|w| match w {
-                crate::dsl::dsl_parser::WithinConfig::Duration(d) => d,
-                crate::dsl::dsl_parser::WithinConfig::Structured(s) => &s.duration,
-            })
-            .and_then(|d| parse_duration(d));
+        let within_duration = if kafka_observe::is_observe(step_def) {
+            None
+        } else {
+            step_def
+                .within
+                .as_ref()
+                .map(|w| match w {
+                    crate::dsl::dsl_parser::WithinConfig::Duration(d) => d,
+                    crate::dsl::dsl_parser::WithinConfig::Structured(s) => &s.duration,
+                })
+                .and_then(|d| parse_duration(d))
+        };
 
         let default_step_timeout = Duration::from_millis(self.plan.config.step_timeout_ms);
         let step_timeout = step_def
@@ -964,6 +1079,24 @@ impl VuWorker {
             }));
         }
 
+        if kafka_observe::is_observe(step_def) {
+            let res = if use_mock {
+                async {
+                    let (duration, _) = kafka_observe::window(step_def)?;
+                    let response = tokio::time::timeout(duration, self.execute_mock(step_def, ctx))
+                        .await
+                        .map_err(|_| anyhow!("observe window expired"))??;
+                    kafka_observe::mock(step_def, ctx, response)
+                }
+                .await
+            } else {
+                tokio::select! {
+                    _=self.cancellation.cancelled()=>Err(anyhow!("observe cancelled")),
+                    result=kafka_observe::execute(step_def,ctx,&self.cancellation)=>result,
+                }
+            };
+            return Ok((resolved_protocol, use_mock, res));
+        }
         if use_mock {
             let res =
                 match tokio::time::timeout(step_timeout, self.execute_mock(step_def, ctx)).await {
@@ -1452,15 +1585,18 @@ impl VuWorker {
                 );
 
                 let mut non_retryable = rule_eval.first_fatal_error.is_some();
-                let mut status = if let Some(err) = rule_eval.first_fatal_error {
-                    StepStatus::Failed(err)
-                } else if let Some(err) = status_error {
-                    StepStatus::Failed(err)
-                } else if let Some(rule) = rule_eval.first_failed_rule {
-                    StepStatus::Failed(format!("Validation failed: {}", rule))
-                } else {
-                    StepStatus::Success
-                };
+                let mut status =
+                    if let Some(reason) = response.meta.get("failure").and_then(|v| v.as_str()) {
+                        StepStatus::Failed(reason.to_owned())
+                    } else if let Some(err) = rule_eval.first_fatal_error {
+                        StepStatus::Failed(err)
+                    } else if let Some(err) = status_error {
+                        StepStatus::Failed(err)
+                    } else if let Some(rule) = rule_eval.first_failed_rule {
+                        StepStatus::Failed(format!("Validation failed: {}", rule))
+                    } else {
+                        StepStatus::Success
+                    };
 
                 let tracked_metric = if let Some(tm) = &step_def.track_metric {
                     let step_ok = matches!(status, StepStatus::Success);
@@ -1613,6 +1749,7 @@ impl VuWorker {
                     headers: HashMap::new(),
                     body_json: Some(serde_json::json!({ "error": "Chaos Error Injected" })),
                     body_text: Some("Chaos Error Injected".to_string()),
+                    meta: serde_json::Value::Null,
                     body_bytes: None,
                 });
             }
@@ -1651,6 +1788,7 @@ impl VuWorker {
                 headers: HashMap::new(),
                 body_json: None,
                 body_text: None,
+                meta: serde_json::Value::Null,
                 body_bytes: None,
             });
         };
@@ -1684,6 +1822,7 @@ impl VuWorker {
         for (branch_idx, branch_steps) in branches.iter().enumerate() {
             let mut branch_worker = self.clone_for_subtask();
             let mut branch_ctx = ctx.clone();
+            let previous_anchors = branch_ctx.observe_anchors.clone();
             let steps_owned = branch_steps.clone();
             let parent_id = task.task_id.clone();
 
@@ -1703,13 +1842,20 @@ impl VuWorker {
                             StepStatus::Failed(reason),
                             branch_ctx.variables,
                             branch_ctx.typed_values,
+                            HashMap::new(),
                         ));
                     }
                 }
+                branch_ctx.observe_anchors.retain(|key, v| {
+                    previous_anchors
+                        .get(key)
+                        .is_none_or(|old| old.started != v.started)
+                });
                 Ok::<_, anyhow::Error>((
                     StepStatus::Success,
                     branch_ctx.variables,
                     branch_ctx.typed_values,
+                    branch_ctx.observe_anchors,
                 ))
             });
         }
@@ -1717,7 +1863,8 @@ impl VuWorker {
         let mut overall_status = StepStatus::Success;
         while let Some(res) = join_set.join_next().await {
             match res {
-                Ok(Ok((status, branch_vars, branch_typed))) => {
+                Ok(Ok((status, branch_vars, branch_typed, anchors))) => {
+                    ctx.observe_anchors.extend(anchors);
                     for (k, v) in branch_vars {
                         if !branch_typed.contains_key(&k) {
                             ctx.set(k, v);
@@ -1822,6 +1969,7 @@ impl VuWorker {
                     topic: None,
                     message: inline.message.clone(),
                     mode: None,
+                    observe: None,
                     expect: None,
                     within: None,
                     service: inline.service.clone(),
@@ -1929,6 +2077,11 @@ fn validate_step_strict_variables(
 ) -> std::result::Result<(), String> {
     let empty_extras = HashMap::new();
     let mut findings = Vec::new();
+    if kafka_observe::is_observe(step_def) {
+        for rule in kafka_observe::rules(step_def).map_err(|e| e.to_string())? {
+            push_str_findings(ctx, "observe.match", &rule, &empty_extras, &mut findings);
+        }
+    }
 
     for (field, opt) in [
         ("endpoint", step_def.endpoint.as_deref()),
@@ -2775,6 +2928,7 @@ fn build_mock_protocol_response(
         headers,
         body_json,
         body_text,
+        meta: serde_json::Value::Null,
         body_bytes: None,
     })
 }

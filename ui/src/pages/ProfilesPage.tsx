@@ -111,6 +111,7 @@ export function ProfilesPage() {
   const [connDatabase, setConnDatabase] = React.useState('');
   const [connBindDn, setConnBindDn] = React.useState('');
   const [connBaseDn, setConnBaseDn] = React.useState('');
+  const [kafkaSettings, setKafkaSettings] = React.useState('');
   const [connBrokers, setConnBrokers] = React.useState('');
   const [connTopic, setConnTopic] = React.useState('');
   const [connNodes, setConnNodes] = React.useState('');
@@ -277,6 +278,7 @@ export function ProfilesPage() {
     setConnDatabase('');
     setConnBindDn('');
     setConnBaseDn('');
+    setKafkaSettings('');
     setConnBrokers('');
     setConnTopic('');
     setConnNodes('');
@@ -306,6 +308,8 @@ export function ProfilesPage() {
     setConnDatabase(item.database ?? '');
     setConnBindDn(item.bind_dn ?? '');
     setConnBaseDn(item.base_dn ?? '');
+    const { security_protocol, sasl, namespace, connection_string, azure_entra, pkcs12_path, pkcs12_password } = item;
+    setKafkaSettings(JSON.stringify({ security_protocol, sasl, namespace, connection_string, azure_entra, pkcs12_path, pkcs12_password }, null, 2));
     setConnBrokers((item.brokers ?? []).join(', '));
     setConnTopic(item.topic ?? '');
     setConnNodes((item.nodes ?? []).join(', '));
@@ -381,8 +385,12 @@ export function ProfilesPage() {
         payload.endpoint = connEndpoint.trim();
         if (connBindDn.trim()) payload.bind_dn = connBindDn.trim();
         if (connBaseDn.trim()) payload.base_dn = connBaseDn.trim();
-      } else if (connProtocol === 'kafka') {
-        payload.brokers = connBrokers
+      } else if (connProtocol === 'kafka' || connProtocol === 'eventhub') {
+        const security = JSON.parse(kafkaSettings.trim() || '{}');
+        for (const key of ['security_protocol','sasl','namespace','connection_string','azure_entra','pkcs12_path','pkcs12_password']) {
+          if (security[key] != null) payload[key] = security[key];
+        }
+        if (connProtocol === 'kafka') payload.brokers = connBrokers
           .split(',')
           .map((s) => s.trim())
           .filter(Boolean);
@@ -1276,6 +1284,7 @@ export function ProfilesPage() {
                     <SelectItem value="postgres">postgres</SelectItem>
                     <SelectItem value="ldap">ldap</SelectItem>
                     <SelectItem value="kafka">kafka</SelectItem>
+                    <SelectItem value="eventhub">eventhub</SelectItem>
                     <SelectItem value="cassandra">cassandra</SelectItem>
                   </SelectContent>
                 </Select>
@@ -1387,6 +1396,16 @@ export function ProfilesPage() {
                   onChange={(e) => setConnTopic(e.target.value)}
                 />
               </div>
+            )}
+
+            {(connProtocol === 'kafka' || connProtocol === 'eventhub') && (
+              <label className="block space-y-1 text-xs font-medium">
+                {connProtocol === 'kafka' ? 'Kafka security (JSON)' : 'Event Hubs namespace and credentials (JSON)'}
+                <textarea className="block w-full rounded-md border bg-background p-2 font-mono" rows={5}
+                  value={kafkaSettings} onChange={(e) => setKafkaSettings(e.target.value)}
+                  placeholder={connProtocol === 'kafka' ? '{"security_protocol":"SSL"}' : '{"namespace":"orders","connection_string":"env://EVENT_HUB_SAS"}'} />
+                Use env:// references for secrets.
+              </label>
             )}
 
             {connProtocol === 'cassandra' && (

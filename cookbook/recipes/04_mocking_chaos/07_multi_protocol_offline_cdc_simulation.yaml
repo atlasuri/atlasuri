@@ -51,6 +51,8 @@ scenario:
     protocol: kafka
     topic: orders.cdc
     mode: observe
+    within: { duration: 2s, since: create_order_http }
+    expect: { message.op: INSERT }
     mock:
       response:
         delay: 20ms

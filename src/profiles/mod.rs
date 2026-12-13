@@ -1,3 +1,4 @@
+pub mod kafka;
 pub mod models;
 pub mod oauth;
 pub mod secrets;
@@ -391,6 +392,7 @@ mod tests {
             database: None,
             bind_dn: None,
             base_dn: None,
+            kafka: Default::default(),
             brokers: None,
             topic: None,
             nodes: None,
@@ -423,6 +425,7 @@ mod tests {
             database: None,
             bind_dn: None,
             base_dn: None,
+            kafka: Default::default(),
             brokers: None,
             topic: None,
             nodes: None,

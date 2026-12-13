@@ -1,7 +1,7 @@
 # <img src="./evento-asset-library/assets/icons/adaptive/yaml-dsl.svg" width="26" height="26" alt="eDSL Cookbook" /> evento eDSL Cookbook
 
 > **Audience:** Autonomous AI Agents (via MCP / CLI / REST) and Software / QA / SRE Engineers.  
-> **Status:** Complete Verified Library — **All 11 Chapters Verified (Iterations 1–12)** (`91` Verified Runnable Recipes + `1` Module Schema Fixture + `9` Negative Compile/Schema/Guardrail Fixtures + `2` Profiles References across Chapters 1–11).  
+> **Status:** Complete Verified Library — **12 Chapters** (`92` Runnable Recipes + `1` Module Schema Fixture + `9` Negative Compile/Schema/Guardrail Fixtures + `2` Profiles References across Chapters 1–12).  
 > **Companion Reference:** [DSL_SPECIFICATION.md](./DSL_SPECIFICATION.md)  
 > **Automated Harness:** [`tests/cookbook_test.rs`](./tests/cookbook_test.rs)
 
@@ -41,7 +41,7 @@ Before authoring or modifying any eDSL plan, verify these high-impact rules:
 | # | Rule | Why It Matters |
 |---|------|----------------|
 | 1 | **No invented keys** | `TestPlan::from_yaml_str` enforces strict schema keys. Unknown keys fail compilation with Levenshtein suggestions (custom metadata must use `x-*` prefix). |
-| 2 | **Distinguish Implemented vs Planned** | Check the status tags in [DSL_SPECIFICATION.md](./DSL_SPECIFICATION.md#table-of-contents). Do not generate `runtime: python`, `runtime: wasm`, live Kafka `mode: observe`, or `mode: replay`/`scheduled` when targeting immediate execution. |
+| 2 | **Distinguish Implemented vs Planned** | Check the status tags in [DSL_SPECIFICATION.md](./DSL_SPECIFICATION.md#table-of-contents). Do not generate `runtime: python`, `runtime: wasm`, or `mode: replay`/`scheduled` when targeting immediate execution. |
 | 3 | **Non-2xx HTTP fails by default** | `fail_on_http_error` defaults to `true`. To test 4xx/5xx responses (and extract/validate their bodies), set `expected_status: [404]` (or `fail_on_http_error: false`, or include a `response.status` rule in `validate`). |
 | 4 | **Use `json.<path>`, not `json.parse(...)`** | In `extract` and `validate`, access parsed JSON fields directly via `json.user.id` or `json.items.0.sku`. `json.parse(response.body)` is not supported. |
 | 5 | **Use `typed` in Rhai for numbers/booleans/arrays** | In `protocol: script` (Rhai), `context` stores stringified values for backward compatibility, whereas `typed` exposes lossless native JSON types (`int`, `float`, `bool`, `array`, `map`). Helpers `as_int`, `as_float`, `as_bool`, `as_str`, `as_json`, `parse_int`, `parse_float` are built in. |
@@ -215,6 +215,11 @@ Before authoring or modifying any eDSL plan, verify these high-impact rules:
 | `11.A4` | Strict Unresolved Global Variable Guardrail | `strict_variables: true` rejects missing `{{nonexistent_global}}` pre-dispatch | [`09_global_var_strict_missing.yaml`](./cookbook/negative_fixtures/09_global_var_strict_missing.yaml) | `Verified-Reject` |
 
 ---
+
+### [Chapter 12 — Verify that an API call publishes a Kafka event](./docs/cookbook/12_kafka_observe.md)
+
+[01_order_created.yaml](./cookbook/recipes/12_kafka_observe/01_order_created.yaml) checks one event after an HTTP POST.
+The recipe uses a mock by default. The chapter also gives live test instructions.
 
 ## How to Validate & Execute Recipes
 

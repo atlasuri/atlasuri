@@ -495,6 +495,9 @@ export function RunInspector({
               {summary ? (
                 <>
                   <div>
+                    {!!summary.skipped_steps && <div>Skipped {summary.skipped_steps}
+                      {Object.entries(summary.skip_reasons ?? {}).map(([reason, count]) => <div key={reason}>{reason} ({count})</div>)}
+                    </div>}
                     Total: {summary.total_steps} | Pass:{' '}
                     <span className="text-emerald-600 dark:text-emerald-400 font-medium">
                       {summary.passed_steps}

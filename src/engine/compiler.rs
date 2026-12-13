@@ -310,7 +310,12 @@ impl Compiler {
             })
             .unwrap_or_default();
 
+        let skip_observe = virtual_users > 1 || run_duration_ms.is_some();
+        let arm_actions =
+            super::kafka_observe::compile(&plan.scenario, skip_observe, &config.mock_strategy)?;
         Ok(ExecutionPlan {
+            skip_observe,
+            arm_actions,
             run_id,
             namespace,
             config,
@@ -1084,6 +1089,7 @@ mod tests {
             topic: None,
             message: None,
             mode: None,
+            observe: None,
             expect: None,
             within: None,
             service: None,

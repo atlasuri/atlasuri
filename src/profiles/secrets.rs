@@ -311,6 +311,7 @@ pub fn encrypt_connection_profile(
     conn: &ConnectionProfile,
 ) -> Result<ConnectionProfile, ProfileError> {
     let mut out = conn.clone();
+    out.kafka.transform(|v| cipher.encrypt(v))?;
     if let Some(auth) = &out.auth {
         out.auth = Some(encrypt_auth_profile(cipher, auth)?);
     }
@@ -345,6 +346,7 @@ pub fn decrypt_connection_profile(
     conn: &ConnectionProfile,
 ) -> Result<ConnectionProfile, ProfileError> {
     let mut out = conn.clone();
+    out.kafka.transform(|v| cipher.decrypt(v))?;
     if let Some(auth) = &out.auth {
         out.auth = Some(decrypt_auth_profile(cipher, auth)?);
     }

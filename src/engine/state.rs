@@ -53,6 +53,10 @@ pub struct ExecutionPlan {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub plan_variables: HashMap<String, serde_json::Value>,
     pub tasks: Vec<ExecutionTask>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub arm_actions: HashMap<String, Vec<ArmAction>>,
+    #[serde(default)]
+    pub skip_observe: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub validation: Option<crate::dsl::dsl_parser::ValidationBlock>,
     pub metadata: PlanMetadata,
@@ -104,6 +108,17 @@ pub struct PlanMetadata {
     pub suite_run_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule_id: Option<String>,
+}
+
+/// Indexed by trigger name so nested loop and parallel tasks use the same actions.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct ArmAction {
+    pub observers: Vec<String>,
+    pub connection: Option<String>,
+    pub endpoint: Option<String>,
+    pub tls_profile: Option<String>,
+    pub topic: String,
+    pub partitions: Option<Vec<i32>>,
 }
 
 /// A single execution unit within the plan (a flattened DAG node)
@@ -216,6 +231,7 @@ pub struct TrackedMetricSample {
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub enum StepStatus {
+    Skipped(String),
     Success,
     Failed(String),
 }
