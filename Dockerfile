@@ -8,6 +8,11 @@ RUN npm run build
 
 FROM rust:bookworm AS builder
 
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    clang \
+    libclang-dev \
+    && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src

@@ -316,6 +316,14 @@ fn certificates(dir: &std::path::Path) {
         "-passout",
         "pass:testpass",
     ]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for file in ["cert.pem", "broker.p12"] {
+            std::fs::set_permissions(dir.join(file), std::fs::Permissions::from_mode(0o644))
+                .unwrap();
+        }
+    }
 }
 
 async fn issuer() -> (String, tokio::task::JoinHandle<()>) {
