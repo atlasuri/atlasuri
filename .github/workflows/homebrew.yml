@@ -1,0 +1,39 @@
+name: Homebrew Formula Update
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  update-homebrew:
+    name: Update Homebrew Formula
+    runs-on: macos-latest
+    
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Update Homebrew Formula
+        run: |
+          VERSION="${GITHUB_REF#refs/tags/v}"
+          # Update version in formula
+          sed -i '' "s|version \"[0-9.]*\"|version \"$VERSION\"|g" Formula/evento.rb
+          # Update URLs
+          sed -i '' "s|url \"https://github.com/gratluri/evento/releases/download/v[0-9.]*|url \"https://github.com/gratluri/evento/releases/download/v$VERSION|g" Formula/evento.rb
+          # Update sha256 checksums (placeholder - actual checksums need to be calculated)
+          sed -i '' "s|sha256 \"[a-f0-9]*\"|sha256 \"<CALCULATED_CHANGESHA256\">"|g" Formula/evento.rb
+          echo "Updated Homebrew formula for version $VERSION"
+          cat Formula/evento.rb
+          
+      - name: Commit and push formula update
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add Formula/evento.rb
+          git commit -m "chore: update Homebrew formula for v${VERSION}"
+          git push origin master
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
