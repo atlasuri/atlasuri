@@ -81,6 +81,7 @@ The evento Domain-Specific Language (eDSL) provides a declarative, extensible, a
 - [12. AI Agent Integration](#12-ai-agent-integration) *(Implemented)*
   - [12.1 Machine-Readable Outputs and Formats](#121-machine-readable-outputs-and-formats)
   - [12.2 Structure of Failure Analysis and Insights](#122-structure-of-failure-analysis-and-insights)
+  - [12.3 MCP Server Tools](#123-mcp-server-tools) *(Implemented)*
 - [13. Security Considerations](#13-security-considerations)
   - [13.1 Secrets Management](#131-secrets-management)
   - [13.2 Injection and Execution Risks](#132-injection-and-execution-risks)
@@ -359,24 +360,31 @@ eDSL integrates deeply with a faker library for generating synthetic data. In an
 
 ### 4.2 Database and External File Feeds
 
-eDSL supports loading data feeds from Postgres databases, RFC-4180 CSV files, and JSON files (arrays of objects, single objects, or NDJSON) prior to VU launch. If any file is missing/empty or a database is unreachable, the run fails loudly (`RunState::Failed`) before spawning VUs.
+eDSL supports loading data feeds from Postgres databases, RFC-4180 CSV files, and JSON files (JSON arrays of objects, single objects, or NDJSON) prior to VU launch. File-backed feeds (`csv`, `json`) are indexed via memory-mapped `MappedDataSource` byte-offset spans without loading the dataset into heap RAM, and can reference either a local file path or a registered dataset URI (`path: "dataset://<id_or_name>"`) uploaded via `POST /api/v1/data-sources`. If any file/dataset is missing/empty or a database is unreachable, the run fails loudly (`RunState::Failed`) before spawning VUs.
 
 ```yaml
 data_sources:
   - name: customers
-    source: database
-    connection: postgres://prod-readonly/main
-    query: "SELECT id, email, tier FROM customers WHERE active = true"
-    sampling: random # Can be 'sequential', 'random', or 'shuffle'
-    cache: true
+    source: csv
+    path: "dataset://users_prod" # Local filesystem path or registered dataset://<id_or_name>
+    sampling: shuffle            # 'sequential' (default), 'random', or 'shuffle'
+    sample_size: 1000000         # Optional deterministic unique subset size (>= 1)
+    max_uses: 3                  # Optional max global dispatches per sampled row (>= 1)
+    lease_batch_size: 5000       # Distributed DB lease batch size (default: 5000)
+    on_exhausted: stop_vu        # 'stop_vu' (default for duration runs) or 'fail' (default for single-iteration runs)
 ```
 
 *   `source` (enum): Specifies the feed type (`database`, `csv`, `json`).
 *   `connection`: URI string pointing to the Postgres data source (supports `${ENV_VAR}` interpolation) OR the name of a `postgres` connection profile in the active environment (§3.8).
-*   `query` or `path`: SQL query string or file path (supports `${ENV_VAR}` interpolation).
-*   `sampling`: Determines how records are handed out per VU iteration (`sequential` default, `random`, or `shuffle`; `sequential` and `shuffle` wrap around cleanly on dataset exhaustion, re-shuffling each cycle).
+*   `query` or `path`: SQL query string, local file path (supports `${ENV_VAR}` interpolation), or `dataset://<id_or_name>` URI pointing to a dataset registered in `data_sources`.
+*   `sampling`: Determines how records are handed out per VU iteration (`sequential` default, `random`, or `shuffle`). Deterministic `ChaCha8Rng` schedules ensure identical sampling and permutations across Primary and Secondary Managers during HA failover.
+*   `sample_size` (optional integer >= `1`): Deterministically samples `sample_size` unique rows before building the dispatch schedule (clamped to total rows when `sample_size > total_rows`).
+*   `max_uses` (optional integer >= `1`): Caps total global dispatches per sampled row across all VUs and distributed workers. When `max_uses` is combined with `random`, the engine uses a seeded permutation of `max_uses` copies so persisted `next_cursor` alone guarantees zero-duplicate HA failover.
+*   `lease_batch_size` (optional integer >= `1`, default `5000`): Number of row spans leased atomically per Manager `LeaseDataBatch` gRPC call in distributed runs.
+*   `on_exhausted` (optional enum: `stop_vu` | `fail`): Action when `max_uses` is reached (`stop_vu` finishes the VU cleanly; `fail` marks the run failed). Defaults to `stop_vu` when `config.duration` is set, and `fail` otherwise.
+*   `seed` (optional `u64`): Explicit deterministic `ChaCha8Rng` seed override for reproducible sampling and shuffling.
 *   **Namespaced Variable Seeding & Redaction:** Each VU draws a fresh row on iteration `0` and at every subsequent iteration boundary into namespaced context variables `<name>.<column>` and `<name>` (full JSON row string). Both namespaced sensitive keys (e.g., `customers.password`) and nested sensitive JSON keys inside `<name>` are automatically redacted as `"[REDACTED]"` in traces and `context_before`/`context_after` snapshots (which power the Admin UI `Initial VU Variables` panel).
-*   **Full-Dataset Access (`$data_sources.<name>` / Rhai Helpers):** Tabular data sources (`csv`, `json`, `database`) can also be accessed as a JSON array lazily via `${$data_sources.<name>}` (e.g. inside `loop.from`) or inside Rhai scripts via `data_source_rows("<name>")` and `data_source_len("<name>")` without storing duplicate row arrays in telemetry until assigned to `context`/`typed`.
+*   **Full-Dataset Access (`$data_sources.<name>` / Rhai Helpers):** Tabular data sources (`csv`, `json`, `database`) can also be accessed via `${$data_sources.<name>}` or inside Rhai scripts via `data_source_len("<name>")` (O(1)) and `data_source_rows("<name>")` (capped at `10,000` rows on `MappedDataSource` feeds, failing loudly above that cap).
 
 ### 4.3 Referential Integrity across Data Sources
 
@@ -1174,6 +1182,7 @@ When running `evento server`, `GET /metrics` exposes live Prometheus `0.0.4` tex
 *   **Admin HTTP, Storage & Process Telemetry:** `evento_http_requests_total{route,status}`, `evento_sled_runs_stored` (stored runs gauge retained for dashboard compatibility), `evento_retention_pruned_runs_total`, `evento_process_cpu_percent`, `evento_process_memory_used_bytes` (process RSS), and `evento_process_memory_total_bytes` (host RAM).
 *   **Distributed Cluster & Queue Telemetry:** `evento_managers_online`, `evento_workers_online`, `evento_cluster_vu_capacity`, `evento_cluster_active_vus`, `evento_queued_runs`, `evento_queued_vus`, and `evento_lost_shards_total`.
 *   **Managed Test Cases, Suites & Scheduler Telemetry:** `evento_test_cases_total{status}`, `evento_suites_total`, `evento_schedules_enabled`, `evento_scheduled_runs_total{target_type,outcome}`, and `evento_suite_runs_total{suite,state}`.
+*   **Data Feed Leasing & Worker Cache Telemetry:** `evento_data_feed_rows_leased_total{namespace,source}`, `evento_data_feed_cache_requests_total{result}` (`hit_shared`, `hit_local`, `miss`), `evento_data_feed_lease_duration_seconds{backend}` (`sqlite`, `postgres` histogram), and `evento_data_feed_stream_bytes_total{direction}` (`tx`, `rx`).
 
 ### 10.2 Custom Business Metrics (`track_metric`)
 
@@ -1291,6 +1300,14 @@ A JSON response from the test execution looks like:
 }
 ```
 This structured format allows agents to immediately digest the feedback loop, modify either the system under test or the eDSL file, and re-execute.
+
+### 12.3 MCP Server Tools
+
+The embedded MCP server (`evento mcp` and Manager `--mcp-port`) exposes discovery, validation, execution, profile, test case, and data feed tools:
+*   **DSL & Execution:** `get_dsl_specification`, `get_test_templates`, `validate_dsl`, `run_test`, `get_run_results`, `list_runs`, `cancel_run`, `get_cluster_status`.
+*   **Data Source Discovery & Sizing:** `list_data_sources(namespace?, tag?)`, `inspect_data_source(id_or_name, sample_rows?)` (default `5`, hard-capped at `20` using zero-copy `MappedDataSource` slicing and schema inference), and `suggest_data_feed_config(id_or_name, target_vus, expected_rps?)` (computes `sample_size`, `max_uses`, `lease_batch_size`, `on_exhausted`, and a compilable `dataset://` YAML snippet).
+*   **Profiles & Variables:** `list_profiles`, `create_profile`, `update_profile`, `delete_profile`, `list_variables`, `set_variable`, `bulk_set_variables`, `delete_variable`, `validate_tls_profile`.
+*   **Test Cases, Suites & Schedules:** `create_test_case`, `update_test_case`, `get_test_case`, `list_test_cases`, `delete_test_case`, `run_test_case`, `create_suite`, `list_suites`, `run_suite`, `create_schedule`, `list_schedules`, `update_schedule`, `toggle_schedule`, `delete_schedule`.
 
 ---
 

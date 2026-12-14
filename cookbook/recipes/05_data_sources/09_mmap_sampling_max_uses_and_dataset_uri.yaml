@@ -1,0 +1,37 @@
+test: cookbook.data.mmap_sampling_max_uses
+description: "Layer 9: Memory-mapped CSV deterministic sampling (sample_size + max_uses + lease_batch_size + on_exhausted: stop_vu)"
+config:
+  mode: realtime
+  virtual_users: 2
+  duration: 10s
+  timeout: 15s
+  strict_variables: true
+  trace_mode: full
+
+data_sources:
+  - name: accounts
+    source: csv
+    path: cookbook/data/rfc4180_accounts.csv
+    sampling: shuffle
+    sample_size: 2
+    max_uses: 2
+    lease_batch_size: 2
+    on_exhausted: stop_vu
+    seed: 20261213
+
+scenario:
+  - name: post_sampled_account
+    description: Dispatch sampled row up to max_uses=2 globally (4 total iterations) and stop VUs cleanly
+    protocol: http
+    endpoint: http://localhost:8082/post
+    method: POST
+    headers:
+      Content-Type: application/json
+    body:
+      account_code: "${accounts.account_code}"
+      company_name: "${accounts.company_name}"
+    extract:
+      echo_code: json.json.account_code
+    validate:
+      - response.status == 200
+      - json.json.account_code == "${accounts.account_code}"

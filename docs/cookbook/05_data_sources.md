@@ -181,6 +181,18 @@ evento run --plan cookbook/recipes/05_data_sources/08_postgres_database_data_sou
 
 ---
 
+## Layer 9 — Memory-Mapped Deterministic Sampling, `max_uses` & `dataset://`
+
+### Recipe 5.9: `sample_size` + `max_uses` + `lease_batch_size` + `on_exhausted: stop_vu`
+- **Status:** `Verified`
+- **Recipe File:** [`09_mmap_sampling_max_uses_and_dataset_uri.yaml`](../../cookbook/recipes/05_data_sources/09_mmap_sampling_max_uses_and_dataset_uri.yaml)
+
+Demonstrates zero-copy `MappedDataSource` execution with deterministic `ChaCha8Rng` sampling (`sample_size: 2`), bounded global reuse (`max_uses: 2` → 4 total dispatches across 2 VUs), distributed batch sizing (`lease_batch_size: 2`), and clean VU shutdown (`on_exhausted: stop_vu`).
+
+For uploaded datasets managed via `POST /api/v1/data-sources` or the Admin UI **Data Sources** tab, AI agents follow the MCP discovery workflow (`list_data_sources` → `inspect_data_source` → `suggest_data_feed_config`) and bind directly with `path: "dataset://<name>"`.
+
+---
+
 ## Fail-Loud Guardrails & Common Pitfalls
 
 Verified by `cookbook_chapter_05_fail_loud_guardrails` in [`tests/cookbook_test.rs`](../../tests/cookbook_test.rs):

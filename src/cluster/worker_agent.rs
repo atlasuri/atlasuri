@@ -1,22 +1,33 @@
 use crate::cluster::manager_grpc::RunScopedBundle;
 use crate::cluster::proto::{
-    ClaimShardRequest, ClusterServiceClient, CompleteShardRequest, DeregisterWorkerRequest,
-    HeartbeatAndReportRequest, MetricBucketProto, RegisterWorkerRequest, StepTraceProto,
+    ClaimShardRequest, ClusterServiceClient, CompleteShardRequest, DataChunk,
+    DataSourceStreamRequest, DeregisterWorkerRequest, HeartbeatAndReportRequest,
+    LeaseDataBatchRequest, MetricBucketProto, RegisterWorkerRequest, StepTraceProto,
+    WorkerFeedMetricsDelta,
 };
 use crate::cluster::{HEARTBEAT_INTERVAL_SECS, WORKER_OVERLOAD_THRESHOLD_PCT, local_hostname};
+use crate::engine::data_source::{
+    DataFeedLeaseClient, DistributedFeedSpec, LeasedSpanBatch, OnExhausted,
+};
+use crate::engine::feed_store::validate_sha256;
 use crate::engine::manager::{ShardExecutionSpec, execute_shard_stateless};
+use crate::engine::mapped_data_source::RowSpan;
 use crate::engine::state::{ExecutionPlan, StepResult, StepStatus};
 use crate::engine::worker::{BoundedTraceBuffer, DEFAULT_WORKER_TRACE_BUFFER_BYTES};
 use crate::metrics::StepTelemetryCollector;
 use crate::profiles::{FileProfileLoader, ProfileRegistry};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
+use async_trait::async_trait;
 use chrono::Utc;
 use flate2::read::GzDecoder;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::Read;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+use tokio::io::AsyncWriteExt as _;
 use tokio::time::{Duration, sleep};
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
@@ -87,6 +98,381 @@ struct ActiveShardEntry {
     cancel_token: CancellationToken,
 }
 
+/// Failover-capable gRPC client cycling across configured Manager endpoints on transport errors.
+#[derive(Clone, Debug)]
+pub struct FailoverClusterClient {
+    urls: Vec<String>,
+    worker_token: Option<String>,
+    active_idx: Arc<std::sync::atomic::AtomicUsize>,
+    clients: Arc<tokio::sync::RwLock<HashMap<String, ClusterServiceClient>>>,
+}
+
+impl FailoverClusterClient {
+    #[must_use]
+    pub fn new(raw_manager_urls: &str, worker_token: Option<String>) -> Self {
+        let urls: Vec<String> = raw_manager_urls
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        Self {
+            urls,
+            worker_token,
+            active_idx: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            clients: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+        }
+    }
+
+    async fn client_for(&self, url: &str) -> Result<ClusterServiceClient> {
+        if let Some(c) = self.clients.read().await.get(url).cloned() {
+            return Ok(c);
+        }
+        let endpoint = tonic::transport::Endpoint::from_shared(url.to_string())
+            .with_context(|| format!("invalid manager URL '{}'", url))?
+            .connect_timeout(Duration::from_secs(3))
+            .timeout(Duration::from_secs(15))
+            .tcp_keepalive(Some(Duration::from_secs(5)))
+            .http2_keep_alive_interval(Duration::from_secs(5))
+            .keep_alive_timeout(Duration::from_secs(3))
+            .keep_alive_while_idle(true);
+        let channel = endpoint.connect().await?;
+        let client =
+            ClusterServiceClient::new(channel).with_worker_token(self.worker_token.clone());
+        let mut guard = self.clients.write().await;
+        let entry = guard
+            .entry(url.to_string())
+            .or_insert_with(|| client.clone());
+        Ok(entry.clone())
+    }
+
+    async fn invalidate_client(&self, url: &str) {
+        self.clients.write().await.remove(url);
+    }
+
+    /// Streams a content-addressed data feed from an available Manager.
+    pub async fn stream_data_source(&self, sha256: &str) -> Result<tonic::Streaming<DataChunk>> {
+        if self.urls.is_empty() {
+            bail!("no manager URLs configured");
+        }
+        let start = self.active_idx.load(Ordering::Relaxed) % self.urls.len();
+        let mut last_err: Option<anyhow::Error> = None;
+
+        for offset in 0..self.urls.len() {
+            let idx = (start + offset) % self.urls.len();
+            let url = &self.urls[idx];
+            let client = match self.client_for(url).await {
+                Ok(c) => c,
+                Err(e) => {
+                    last_err = Some(e);
+                    continue;
+                }
+            };
+            match client
+                .stream_data_source(DataSourceStreamRequest {
+                    sha256: sha256.to_string(),
+                    offset_bytes: 0,
+                })
+                .await
+            {
+                Ok(resp) => {
+                    self.active_idx.store(idx, Ordering::Relaxed);
+                    return Ok(resp.into_inner());
+                }
+                Err(status) => {
+                    let retryable = matches!(
+                        status.code(),
+                        tonic::Code::Unavailable
+                            | tonic::Code::DeadlineExceeded
+                            | tonic::Code::Unknown
+                            | tonic::Code::Aborted
+                    );
+                    self.invalidate_client(url).await;
+                    last_err = Some(anyhow!(
+                        "StreamDataSource from '{}' failed: {}",
+                        url,
+                        status
+                    ));
+                    if !retryable {
+                        break;
+                    }
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| anyhow!("StreamDataSource failed across all managers")))
+    }
+}
+
+#[async_trait]
+impl DataFeedLeaseClient for FailoverClusterClient {
+    async fn lease_batch(
+        &self,
+        run_id: &str,
+        source_name: &str,
+        batch_size: u64,
+    ) -> Result<LeasedSpanBatch> {
+        if self.urls.is_empty() {
+            bail!("no manager URLs configured");
+        }
+        let start = self.active_idx.load(Ordering::Relaxed) % self.urls.len();
+        let mut last_err: Option<anyhow::Error> = None;
+
+        for offset in 0..self.urls.len() {
+            let idx = (start + offset) % self.urls.len();
+            let url = &self.urls[idx];
+            let client = match self.client_for(url).await {
+                Ok(c) => c,
+                Err(e) => {
+                    last_err = Some(e);
+                    continue;
+                }
+            };
+            match client
+                .lease_data_batch(LeaseDataBatchRequest {
+                    run_id: run_id.to_string(),
+                    source_name: source_name.to_string(),
+                    batch_size,
+                })
+                .await
+            {
+                Ok(resp) => {
+                    self.active_idx.store(idx, Ordering::Relaxed);
+                    let inner = resp.into_inner();
+                    let spans = inner
+                        .spans
+                        .into_iter()
+                        .map(|s| RowSpan {
+                            start: s.start_byte,
+                            len: s.byte_len,
+                        })
+                        .collect();
+                    return Ok(LeasedSpanBatch {
+                        spans,
+                        exhausted: inner.exhausted,
+                        remaining: inner.remaining,
+                    });
+                }
+                Err(status) => {
+                    let retryable = matches!(
+                        status.code(),
+                        tonic::Code::Unavailable
+                            | tonic::Code::DeadlineExceeded
+                            | tonic::Code::Unknown
+                            | tonic::Code::Aborted
+                    );
+                    self.invalidate_client(url).await;
+                    last_err = Some(anyhow!("LeaseDataBatch from '{}' failed: {}", url, status));
+                    if !retryable {
+                        break;
+                    }
+                }
+            }
+        }
+
+        Err(last_err.unwrap_or_else(|| anyhow!("LeaseDataBatch failed across all managers")))
+    }
+}
+
+/// Worker-side shared/local content-addressed feed cache with refcounted cleanup and metric deltas.
+#[derive(Debug)]
+pub struct WorkerFeedCache {
+    shared_dir: Option<PathBuf>,
+    local_dir: PathBuf,
+    active_refs: Mutex<HashMap<String, usize>>,
+    cache_hit_shared: AtomicU64,
+    cache_hit_local: AtomicU64,
+    cache_miss: AtomicU64,
+    stream_rx_bytes: AtomicU64,
+}
+
+impl WorkerFeedCache {
+    #[must_use]
+    pub fn from_env(worker_id: &str) -> Self {
+        let shared_dir = std::env::var("EVENTO_SHARED_FEEDS_DIR")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let local_dir = std::env::var("EVENTO_WORKER_FEEDS_DIR")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                let sanitized: String = worker_id
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                            c
+                        } else {
+                            '_'
+                        }
+                    })
+                    .collect();
+                std::env::temp_dir().join("evento-feeds").join(sanitized)
+            });
+        Self::new(shared_dir, local_dir)
+    }
+
+    #[must_use]
+    pub fn new(shared_dir: Option<PathBuf>, local_dir: PathBuf) -> Self {
+        Self {
+            shared_dir,
+            local_dir,
+            active_refs: Mutex::new(HashMap::new()),
+            cache_hit_shared: AtomicU64::new(0),
+            cache_hit_local: AtomicU64::new(0),
+            cache_miss: AtomicU64::new(0),
+            stream_rx_bytes: AtomicU64::new(0),
+        }
+    }
+
+    fn acquire_ref(&self, sha256: &str) {
+        let mut guard = self.active_refs.lock().unwrap_or_else(|e| e.into_inner());
+        *guard.entry(sha256.to_string()).or_insert(0) += 1;
+    }
+
+    /// Ensures `sha256` is readable on local/shared disk, streaming from Manager on miss.
+    /// Returns `(local_path, is_local_owned)`.
+    pub async fn ensure_feed(
+        &self,
+        sha256: &str,
+        client: &FailoverClusterClient,
+    ) -> Result<(PathBuf, bool)> {
+        validate_sha256(sha256)?;
+
+        if let Some(shared) = &self.shared_dir {
+            let shared_path = shared.join(format!("{sha256}.data"));
+            if let Ok(meta) = tokio::fs::metadata(&shared_path).await
+                && meta.len() > 0
+            {
+                self.cache_hit_shared.fetch_add(1, Ordering::Relaxed);
+                return Ok((shared_path, false));
+            }
+        }
+
+        let local_path = self.local_dir.join(format!("{sha256}.data"));
+        if let Ok(meta) = tokio::fs::metadata(&local_path).await
+            && meta.len() > 0
+        {
+            self.cache_hit_local.fetch_add(1, Ordering::Relaxed);
+            self.acquire_ref(sha256);
+            return Ok((local_path, true));
+        }
+
+        self.cache_miss.fetch_add(1, Ordering::Relaxed);
+        tokio::fs::create_dir_all(&self.local_dir).await?;
+        let tmp_path = self.local_dir.join(format!(".tmp-{}", Uuid::new_v4()));
+        let mut file = tokio::fs::File::create(&tmp_path).await?;
+        let mut hasher = Sha256::new();
+
+        let mut stream = match client.stream_data_source(sha256).await {
+            Ok(s) => s,
+            Err(e) => {
+                drop(file);
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+                return Err(e);
+            }
+        };
+
+        while let Some(chunk_res) = stream.message().await.transpose() {
+            let chunk = match chunk_res {
+                Ok(c) => c,
+                Err(e) => {
+                    drop(file);
+                    let _ = tokio::fs::remove_file(&tmp_path).await;
+                    return Err(anyhow!("StreamDataSource chunk error: {e}"));
+                }
+            };
+            self.stream_rx_bytes.fetch_add(
+                u64::try_from(chunk.data.len()).unwrap_or(0),
+                Ordering::Relaxed,
+            );
+            hasher.update(&chunk.data);
+            if let Err(e) = file.write_all(&chunk.data).await {
+                drop(file);
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+                return Err(e.into());
+            }
+        }
+
+        if let Err(e) = file.flush().await.and(file.sync_all().await) {
+            drop(file);
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return Err(e.into());
+        }
+        drop(file);
+
+        let actual_sha = hex::encode(hasher.finalize());
+        if actual_sha != sha256 {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            bail!(
+                "Streamed feed checksum mismatch: expected {}, got {}",
+                sha256,
+                actual_sha
+            );
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            if let Ok(meta) = tokio::fs::metadata(&tmp_path).await {
+                let mut perms = meta.permissions();
+                perms.set_mode(0o444);
+                let _ = tokio::fs::set_permissions(&tmp_path, perms).await;
+            }
+        }
+
+        if let Err(e) = tokio::fs::rename(&tmp_path, &local_path).await {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return Err(e.into());
+        }
+
+        self.acquire_ref(sha256);
+        Ok((local_path, true))
+    }
+
+    /// Releases active shard references and removes unreferenced local cache files.
+    pub async fn release_local_feeds(&self, local_shas: &[String]) {
+        let mut to_remove = Vec::new();
+        {
+            let mut guard = self.active_refs.lock().unwrap_or_else(|e| e.into_inner());
+            for sha in local_shas {
+                if let Some(cnt) = guard.get_mut(sha) {
+                    *cnt = cnt.saturating_sub(1);
+                    if *cnt == 0 {
+                        guard.remove(sha);
+                        to_remove.push(sha.clone());
+                    }
+                }
+            }
+        }
+        for sha in to_remove {
+            let path = self.local_dir.join(format!("{sha}.data"));
+            let _ = tokio::fs::remove_file(&path).await;
+        }
+    }
+
+    /// Drains accumulated cache and RX byte metric deltas for gRPC reporting.
+    #[must_use]
+    pub fn drain_metrics_delta(&self) -> Option<WorkerFeedMetricsDelta> {
+        let hit_shared = self.cache_hit_shared.swap(0, Ordering::Relaxed);
+        let hit_local = self.cache_hit_local.swap(0, Ordering::Relaxed);
+        let miss = self.cache_miss.swap(0, Ordering::Relaxed);
+        let rx = self.stream_rx_bytes.swap(0, Ordering::Relaxed);
+        if hit_shared == 0 && hit_local == 0 && miss == 0 && rx == 0 {
+            None
+        } else {
+            Some(WorkerFeedMetricsDelta {
+                cache_hit_shared: hit_shared,
+                cache_hit_local: hit_local,
+                cache_miss: miss,
+                stream_rx_bytes: rx,
+            })
+        }
+    }
+}
+
 /// Stateless remote or embedded VU worker agent driven purely by Manager gRPC RPCs.
 pub struct WorkerAgent {
     config: WorkerAgentConfig,
@@ -140,6 +526,11 @@ impl WorkerAgent {
         let active_vus = Arc::new(AtomicU32::new(0));
         let draining = Arc::new(AtomicBool::new(false));
         let last_manager_contact = Arc::new(Mutex::new(Instant::now()));
+        let feed_cache = Arc::new(WorkerFeedCache::from_env(&self.config.worker_id));
+        let failover_client = Arc::new(FailoverClusterClient::new(
+            &self.config.manager_url,
+            self.config.worker_token.clone(),
+        ));
 
         let hostname = local_hostname();
         let version = env!("CARGO_PKG_VERSION").to_string();
@@ -152,6 +543,7 @@ impl WorkerAgent {
         let hb_active_vus = Arc::clone(&active_vus);
         let hb_draining = Arc::clone(&draining);
         let hb_last_contact = Arc::clone(&last_manager_contact);
+        let hb_feed_cache = Arc::clone(&feed_cache);
         let hb_cancel = cancel.clone();
         let hb_agent = WorkerAgent::new(self.config.clone());
         let hb_handle = tokio::spawn(async move {
@@ -218,6 +610,7 @@ impl WorkerAgent {
                             active_shard_ids,
                             metric_buckets,
                             step_traces,
+                            feed_metrics: hb_feed_cache.drain_metrics_delta(),
                         };
 
                         let hb_rpc_timeout = hb_cfg
@@ -394,24 +787,83 @@ impl WorkerAgent {
                             let worker_id_clone = self.config.worker_id.clone();
                             let active_shards_clone = Arc::clone(&active_shards);
                             let active_vus_clone = Arc::clone(&active_vus);
+                            let shard_feed_cache = Arc::clone(&feed_cache);
+                            let shard_failover_client = Arc::clone(&failover_client);
+                            let data_feeds_manifest = claim.data_feeds;
                             let shard_id = claim.shard_id;
                             let run_id = claim.run_id;
 
                             tokio::spawn(async move {
-                                let spec = ShardExecutionSpec {
-                                    plan: Arc::new(plan),
-                                    vu_start: claim.vu_start,
-                                    vu_end: claim.vu_end,
-                                    total_vus: claim.total_vus,
-                                    run_start_epoch_ms: claim.run_start_epoch_ms,
-                                    profiles: Arc::new(ProfileRegistry::new(None, Some(overlay))),
-                                    resolved_variables: Arc::new(bundle.resolved_variables),
-                                    artifacts,
-                                    collector: Arc::clone(&collector),
-                                    trace_sink: Arc::clone(&trace_sink),
-                                    cancellation: shard_cancel,
+                                let mut distributed_feeds = HashMap::with_capacity(data_feeds_manifest.len());
+                                let mut local_owned_shas = Vec::new();
+                                let mut feed_prep_err: Option<String> = None;
+
+                                for manifest in data_feeds_manifest {
+                                    match shard_feed_cache
+                                        .ensure_feed(&manifest.sha256, &shard_failover_client)
+                                        .await
+                                    {
+                                        Ok((local_path, is_local_owned)) => {
+                                            if is_local_owned {
+                                                local_owned_shas.push(manifest.sha256.clone());
+                                            }
+                                            let on_exhausted = OnExhausted::parse(
+                                                Some(manifest.on_exhausted.as_str()),
+                                                plan.config.run_duration_ms.is_some(),
+                                            )
+                                            .unwrap_or(OnExhausted::StopVu);
+                                            distributed_feeds.insert(
+                                                manifest.source_name.clone(),
+                                                DistributedFeedSpec {
+                                                    source_name: manifest.source_name,
+                                                    local_path,
+                                                    format: manifest.format,
+                                                    lease_batch_size: usize::try_from(
+                                                        manifest.lease_batch_size.max(1),
+                                                    )
+                                                    .unwrap_or(5_000),
+                                                    on_exhausted,
+                                                },
+                                            );
+                                        }
+                                        Err(e) => {
+                                            feed_prep_err = Some(format!(
+                                                "Failed hydrating data feed '{}': {e:#}",
+                                                manifest.source_name
+                                            ));
+                                            break;
+                                        }
+                                    }
+                                }
+
+                                let exec_res = if let Some(err_msg) = feed_prep_err {
+                                    Err(anyhow!(err_msg))
+                                } else {
+                                    let lease_client: Option<Arc<dyn DataFeedLeaseClient>> =
+                                        if distributed_feeds.is_empty() {
+                                            None
+                                        } else {
+                                            Some(shard_failover_client as Arc<dyn DataFeedLeaseClient>)
+                                        };
+                                    let spec = ShardExecutionSpec {
+                                        plan: Arc::new(plan),
+                                        vu_start: claim.vu_start,
+                                        vu_end: claim.vu_end,
+                                        total_vus: claim.total_vus,
+                                        run_start_epoch_ms: claim.run_start_epoch_ms,
+                                        profiles: Arc::new(ProfileRegistry::new(None, Some(overlay))),
+                                        resolved_variables: Arc::new(bundle.resolved_variables),
+                                        artifacts,
+                                        distributed_feeds,
+                                        lease_client,
+                                        collector: Arc::clone(&collector),
+                                        trace_sink: Arc::clone(&trace_sink),
+                                        cancellation: shard_cancel,
+                                    };
+                                    execute_shard_stateless(spec).await
                                 };
-                                let exec_res = execute_shard_stateless(spec).await;
+
+                                shard_feed_cache.release_local_feeds(&local_owned_shas).await;
 
                                 let now_ms = Utc::now().timestamp_millis();
                                 let final_metric_buckets = collector
@@ -425,6 +877,7 @@ impl WorkerAgent {
                                     .into_iter()
                                     .map(|(k, sr)| to_step_trace_proto(&run_id, k, sr))
                                     .collect();
+                                let feed_metrics = shard_feed_cache.drain_metrics_delta();
 
                                 let complete_req = match exec_res {
                                     Ok(out) => CompleteShardRequest { skip_reasons:collector.skip_reasons(),
@@ -439,6 +892,7 @@ impl WorkerAgent {
                                         step_traces_truncated: out.step_traces_truncated,
                                         final_metric_buckets,
                                         final_step_traces,
+                                        feed_metrics,
                                     },
                                     Err(e) => CompleteShardRequest { skip_reasons:collector.skip_reasons(),
                                         worker_id: worker_id_clone.clone(),
@@ -452,6 +906,7 @@ impl WorkerAgent {
                                         step_traces_truncated: collector.is_truncated(),
                                         final_metric_buckets,
                                         final_step_traces,
+                                        feed_metrics,
                                     },
                                 };
 
@@ -527,12 +982,24 @@ async fn connect_and_register(
 ) -> Result<Option<ClusterServiceClient>> {
     let mut sys = sysinfo::System::new();
     let agent = WorkerAgent::new(config.clone());
+    let urls: Vec<&str> = config
+        .manager_url
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if urls.is_empty() {
+        bail!("invalid manager URL '{}'", config.manager_url);
+    }
+    let mut idx = 0usize;
     loop {
         if cancel.is_cancelled() {
             return Ok(None);
         }
-        let endpoint = tonic::transport::Endpoint::from_shared(config.manager_url.clone())
-            .with_context(|| format!("invalid manager URL '{}'", config.manager_url))?
+        let target_url = urls[idx % urls.len()];
+        idx = idx.wrapping_add(1);
+        let endpoint = tonic::transport::Endpoint::from_shared(target_url.to_string())
+            .with_context(|| format!("invalid manager URL '{}'", target_url))?
             .connect_timeout(Duration::from_secs(3))
             .timeout(Duration::from_secs(15))
             .tcp_keepalive(Some(Duration::from_secs(5)))
@@ -568,7 +1035,7 @@ async fn connect_and_register(
                 }
             }
             Err(e) => {
-                warn!(worker_id = %config.worker_id, manager_url = %config.manager_url, error = %e, "failed to connect to manager gRPC; retrying");
+                warn!(worker_id = %config.worker_id, manager_url = %target_url, error = %e, "failed to connect to manager gRPC; retrying");
             }
         }
         tokio::select! {
@@ -599,6 +1066,7 @@ async fn complete_shard_failure(
             step_traces_truncated: false,
             final_metric_buckets: Vec::new(),
             final_step_traces: Vec::new(),
+            feed_metrics: None,
         })
         .await;
     Ok(())

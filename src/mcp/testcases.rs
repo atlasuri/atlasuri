@@ -630,6 +630,7 @@ async fn handle_run_test_case(
                 testcases: Arc::clone(testcases),
                 limiter: Arc::clone(limiter),
                 prometheus: prometheus.clone(),
+                run_runtime: Some(crate::engine::manager::multi_thread_runtime_handle()),
             };
             let launched = launch_test_case_run(
                 &ctx,
@@ -794,6 +795,7 @@ async fn handle_run_suite(backend: &McpBackend, args: &HashMap<String, Value>) -
                 testcases: Arc::clone(testcases),
                 limiter: Arc::clone(limiter),
                 prometheus: prometheus.clone(),
+                run_runtime: Some(crate::engine::manager::multi_thread_runtime_handle()),
             };
             let (initial, handle) = launch_suite_run(&ctx, &suite, env, None)
                 .await

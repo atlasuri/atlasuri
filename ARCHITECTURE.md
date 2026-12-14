@@ -14,7 +14,8 @@
 | :--- | :---: | :--- |
 | **DSL Parser & Compiler** | <img src="./evento-asset-library/assets/icons/adaptive/execution-compiler.svg" width="20" height="20" alt="Execution Compiler" /> | Parses `eDSL` YAML and compiles dependency-resolved `ExecutionPlan` graphs |
 | **Run Manager & VuWorker** | <img src="./evento-asset-library/assets/icons/adaptive/run-manager.svg" width="20" height="20" alt="Run Manager" /> | Dispatches Tokio virtual user pools and evaluates business rules |
-| **Unified SQL Storage (`SQLite` / `PostgreSQL`)** | <img src="./evento-asset-library/assets/icons/adaptive/sled-storage.svg" width="20" height="20" alt="SQL Storage" /> | Persists plans, YAML, cluster leases/shards, summaries, and bounded step telemetry |
+| **Unified SQL Storage (`SQLite` / `PostgreSQL`)** | <img src="./evento-asset-library/assets/icons/adaptive/sled-storage.svg" width="20" height="20" alt="SQL Storage" /> | Persists plans, YAML, cluster leases/shards, `data_sources` + `data_feed_leases`, summaries, and bounded step telemetry |
+| **Memory-Mapped Feed Store (`FeedStore` / `MappedDataSource`)** | <img src="./evento-asset-library/assets/icons/adaptive/execution-compiler.svg" width="20" height="20" alt="Feed Store" /> | Content-addressed (`<sha256>.data`) local/RWX/S3/Azure Blob storage, zero-copy `mmap` byte-span indexing, and gRPC `StreamDataSource` + `LeaseDataBatch` |
 | **Protocol Executors** | <img src="./evento-asset-library/assets/icons/adaptive/protocol-http.svg" width="20" height="20" alt="Protocol Executors" /> | Executes HTTP/HTTPS, gRPC, LDAP, PostgreSQL, Cassandra, Kafka, and Rhai |
 | **Admin UI, API & MCP** | <img src="./evento-asset-library/assets/icons/adaptive/admin-api.svg" width="20" height="20" alt="Admin API" /> | Serves air-gapped `shadcn/ui` dashboard + Cluster view, Run Replay APIs, gRPC Cluster Service, and MCP SSE/stdio |
 
@@ -35,10 +36,10 @@
 │           ▼                           ▼                              │
 │  ┌─────────────────┐         ┌──────────────────┐                  │
 │  │ Unified Storage │         │   Worker Pool    │                  │
-│  │   (SQLite or    │◀────────│ (gRPC Workers +  │                  │
-│  │   PostgreSQL)   │         │  Resource Aware) │                  │
-│  └─────────────────┘         └──────────────────┘                  │
-│           │                            │                             │
+│  │ (SQLite / PG +  │◀────────│ (gRPC Workers +  │                  │
+│  │  FeedBlobStore) │ Stream/ │  MappedDataSource│                  │
+│  └─────────────────┘ Lease   │  + Local Cache)  │                  │
+│           │          Data    └──────────────────┘                  │
 │           │                            ▼                             │
 │           │                   ┌──────────────────┐                  │
 │           │                   │ Protocol Engines │                  │
@@ -226,8 +227,14 @@ trait ProtocolEngine {
 
 **Control-Plane & Telemetry Tables:**
 - `runs`, `run_summaries`, `step_results`, `run_artifacts`
+- `data_sources`, `data_feed_leases` (atomic `next_cursor` batch leasing + `ChaCha8Rng` seed for HA failover)
 - `profiles`, `variables`, `test_cases`, `test_case_versions`, `suites`, `suite_runs`, `schedules`
 - `cluster_managers`, `cluster_workers`, `cluster_leases`, `run_shards`, `shard_summaries`
+
+**Memory-Mapped Data Feeds, Streaming & Multi-Manager HA Failover (`FeedStore` + `MappedDataSource`):**
+- **Content-Addressed `FeedBlobStore`:** Datasets uploaded via `POST /api/v1/data-sources` (up to `EVENTO_MAX_FEED_BYTES`, default `2 GiB`) or local file paths are streamed once to `<EVENTO_FEEDS_DIR>/<sha256>.data` (`0444` read-only via temp + `fsync` + atomic rename) and replicated to the configured durable backend (`file://` local/RWX PVC, `s3://` AWS S3, or `az://`/`abfs://` Azure Blob Storage via `EVENTO_FEED_STORE_URL`).
+- **Zero-Copy `MappedDataSource`:** Indexes RFC-4180 CSV, JSON arrays, and NDJSON into compact 12-byte `(start, len)` spans over `Arc<Mmap>`, parsing one row slice per VU iteration and dropping immediately without loading multi-million-row files into worker RAM.
+- **Deterministic HA Leasing (`StreamDataSource` + `LeaseDataBatch`):** On `ClaimShard`, Workers check `EVENTO_SHARED_FEEDS_DIR` (`hit_shared`) then local `/tmp/evento-feeds` (`hit_local`), streaming missing blobs in `64 KiB` chunks with SHA-256 verification (`miss`). Workers claim `(start_byte, byte_len)` batches atomically via `LeaseDataBatch` (`ChaCha8Rng::seed_from_u64` + PostgreSQL `data_feed_leases.next_cursor`). If the Primary Manager dies mid-run, any Secondary Manager hydrates `<sha256>.data` from `FeedBlobStore`, reconstructs the identical `MappedSchedule` from the persisted `rng_seed`, and resumes seamlessly from `next_cursor` with zero duplicate dispatches.
 
 **Streaming Collector & Bounded Persistence:**
 - Workers aggregate per-step metrics into a streaming `HDRHistogram` + bounded `BoundedTraceBuffer` inside RAM without holding raw `StepResult` vectors for multi-million-step runs.

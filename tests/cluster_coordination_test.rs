@@ -252,6 +252,7 @@ scenario:
         testcases: Arc::clone(&testcases),
         limiter: Arc::new(RunLimiter::new(10, 100)),
         prometheus: Some(Arc::new(PrometheusMetrics::new())),
+        run_runtime: None,
     };
     let scheduler = TestScheduler::new(ctx).with_retry_backoff_ms(vec![5, 5]);
     let rec_a = AtomicBool::new(true);

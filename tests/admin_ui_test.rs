@@ -45,6 +45,9 @@ fn create_mock_state_with_auth(
             version: env!("CARGO_PKG_VERSION").to_string(),
         })),
         metrics_history: Arc::new(RwLock::new(VecDeque::<SystemMetricSnapshot>::new())),
+        feed_store: Arc::new(
+            evento::engine::feed_store::FeedStore::from_env(store.data_dir()).unwrap(),
+        ),
         store,
         profiles: profile_store,
         testcases: testcase_store,
@@ -54,6 +57,7 @@ fn create_mock_state_with_auth(
         retention_ttl: config.retention_ttl,
         retention_max_runs: config.retention_max_runs,
         distributed_dispatch: false,
+        run_runtime: evento::engine::manager::multi_thread_runtime_handle(),
     });
     (state, temp)
 }

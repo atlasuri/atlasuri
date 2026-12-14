@@ -190,6 +190,29 @@ print("    Summary total_steps:", s["total_steps"], "passed:", s["passed_steps"]
 assert s["passed_steps"] >= 12 and s["failed_steps"] == 0, s
 '
 
+echo "==> Verifying dataset:// upload, HA lease_batch_size execution, and /metrics..."
+CSV_DATA=$'id,tier\n001,gold\n002,silver\n003,bronze\n004,platinum\n'
+curl -fsS -X POST "${BASE_URL}/api/v1/data-sources?name=kind_smoke_users&namespace=smoke&format=csv" \
+  --data-binary "${CSV_DATA}" >/dev/null
+DATASET_YAML=$'test: smoke.kind_dataset_lease\nconfig:\n  virtual_users: 2\n  duration: 10s\n  mock_strategy: disabled\n  trace_mode: failures_only\ndata_sources:\n  - name: customers\n    source: csv\n    path: "dataset://kind_smoke_users"\n    sampling: shuffle\n    sample_size: 3\n    max_uses: 2\n    lease_batch_size: 2\n    on_exhausted: stop_vu\nscenario:\n  - name: hit_sut_with_feed\n    protocol: http\n    method: GET\n    endpoint: http://evento-sut.evento.svc.cluster.local/ok?id=${$customers.id}\n    validate:\n      - response.status == 200'
+DS_RUN_ID="$(submit_yaml_run "${DATASET_YAML}")"
+DS_STATE="$(wait_for_run_terminal "${DS_RUN_ID}")"
+echo "    dataset:// run ${DS_RUN_ID} finished with state: ${DS_STATE}"
+test "${DS_STATE}" = "Completed"
+curl -fsS "${BASE_URL}/metrics" | python3 -c '
+import sys
+body = sys.stdin.read()
+for metric in (
+    "evento_data_feed_rows_leased_total",
+    "evento_data_feed_cache_requests_total",
+    "evento_data_feed_lease_duration_seconds",
+    "evento_data_feed_stream_bytes_total",
+):
+    assert metric in body, f"Missing metric {metric} in /metrics"
+print("    Verified all 4 evento_data_feed_* Prometheus metrics on /metrics")
+'
+curl -fsS -X DELETE "${BASE_URL}/api/v1/data-sources/kind_smoke_users" >/dev/null
+
 if [ "${RUN_CHAOS}" -eq 1 ]; then
   echo "==> Chaos Drill 1: Scale Workers to 5 and verify 5 available pills, then back to 3..."
   kubectl -n evento scale deployment/evento-worker --replicas=5

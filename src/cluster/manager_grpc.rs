@@ -5,10 +5,11 @@ use crate::cluster::coordinator::ClusterCoordinator;
 use crate::cluster::placement::{compute_effective_available_vus, compute_headroom_factor};
 use crate::cluster::proto::{
     ClaimShardRequest, ClaimShardResponse, ClusterService, CompleteShardRequest,
-    CompleteShardResponse, DeregisterWorkerRequest, DeregisterWorkerResponse,
-    HeartbeatAndReportRequest, HeartbeatAndReportResponse, MetricBucketProto,
-    RegisterWorkerRequest, RegisterWorkerResponse, ShardArtifact, ShardCommand, StepTraceProto,
-    verify_worker_token,
+    CompleteShardResponse, DataChunk, DataFeedManifest, DataSourceStreamRequest,
+    DeregisterWorkerRequest, DeregisterWorkerResponse, HeartbeatAndReportRequest,
+    HeartbeatAndReportResponse, LeaseDataBatchRequest, LeaseDataBatchResponse, MetricBucketProto,
+    RegisterWorkerRequest, RegisterWorkerResponse, RowSpanProto, ShardArtifact, ShardCommand,
+    StepTraceProto, WorkerFeedMetricsDelta, verify_worker_token,
 };
 use crate::cluster::{
     HEARTBEAT_INTERVAL_SECS, SHARD_LEASE_TIMEOUT_SECS, SOFT_AFFINITY_RECLAIM_SECS,
@@ -16,13 +17,20 @@ use crate::cluster::{
 };
 use crate::engine::compiler::scrub_plan_for_storage;
 use crate::engine::context::{VuContext, scrub_secret_substrings};
+use crate::engine::data_source::{
+    DEFAULT_LEASE_BATCH_SIZE, OnExhausted, SamplingMode, derive_source_seed,
+};
+use crate::engine::feed_store::{
+    FeedStore, FeedStoreError, validate_dataset_name, validate_sha256,
+};
+use crate::engine::mapped_data_source::{MappedDataSource, MappedSchedule};
 use crate::engine::state::{
     ExecutionPlan, ResourceUsageStats, RunOperationalStats, RunState, StepResult, StepStatus,
     VuStats,
 };
 use crate::engine::storage::{
-    ArtifactStore, ControlPlaneStore, MAX_ARTIFACT_UNCOMPRESSED_BYTES, MetricBucketRecord,
-    MetricsStore, SqlStore, StepTraceRecord, WorkerRecord,
+    ArtifactStore, ControlPlaneStore, DataFeedLeaseRecord, MetricBucketRecord, MetricsStore,
+    SqlStore, StepTraceRecord, WorkerRecord,
 };
 use crate::metrics::{
     FailureDetail, MAX_STORED_TRACES_PER_RUN, StepTelemetryCollector, evaluate_business_rules,
@@ -30,17 +38,20 @@ use crate::metrics::{
 use crate::profiles::{
     CompositeSecretResolver, ProfileRegistry, ProfilesFile, ResolvedVariables, SledProfileStore,
 };
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
+use std::path::Path;
+use std::pin::Pin;
 use std::sync::Arc;
+use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
 use tokio::net::TcpListener;
-use tokio_stream::wrappers::TcpListenerStream;
+use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream};
 use tokio_util::sync::CancellationToken;
 use tonic::{Request, Response, Status};
 use tracing::{info, warn};
@@ -68,7 +79,7 @@ struct ShardMetaArtifact {
     hard_error_message: Option<String>,
 }
 
-/// Validates and uploads CSV/JSON `data_sources` (<= 25 MiB each), persists plan/YAML/meta, and queues the run FIFO.
+/// Prepares CSV/JSON `data_sources` into `FeedStore`, inserts `data_feed_leases`, persists plan/YAML/meta, and queues the run FIFO.
 pub async fn enqueue_distributed_run(
     store: &SqlStore,
     exec_plan: &ExecutionPlan,
@@ -76,9 +87,32 @@ pub async fn enqueue_distributed_run(
     raw_yaml: &str,
     now: DateTime<Utc>,
 ) -> Result<()> {
-    let run_id = &exec_plan.run_id;
+    let feed_store = FeedStore::from_env(store.data_dir())
+        .context("Failed to initialize FeedStore for distributed run")?;
+    enqueue_distributed_run_with_feed_store(
+        store,
+        &feed_store,
+        exec_plan,
+        resolved_vars,
+        raw_yaml,
+        now,
+    )
+    .await
+}
 
-    // Persist any local file-backed CSV/JSON data sources as compressed artifacts before enqueueing.
+/// Prepares CSV/JSON `data_sources` using an explicit [`FeedStore`], persists leases & plan, and queues the run FIFO.
+pub async fn enqueue_distributed_run_with_feed_store(
+    store: &SqlStore,
+    feed_store: &FeedStore,
+    exec_plan: &ExecutionPlan,
+    resolved_vars: &ResolvedVariables,
+    raw_yaml: &str,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    let run_id = &exec_plan.run_id;
+    let is_duration_run = exec_plan.config.run_duration_ms.is_some();
+    let mut pending_leases: Vec<DataFeedLeaseRecord> = Vec::new();
+
     if !exec_plan.data_sources.is_empty() {
         let env_ctx = VuContext::new("artifact-uploader".to_string(), 0);
         for ds in &exec_plan.data_sources {
@@ -109,25 +143,70 @@ pub async fn enqueue_distributed_run(
             } else {
                 env_ctx.interpolate(&after_globals)
             };
-            let bytes = std::fs::read(&path).with_context(|| {
-                format!("Failed to read {kind_lower} data_source '{name}' at '{path}'")
-            })?;
-            if bytes.len() > MAX_ARTIFACT_UNCOMPRESSED_BYTES {
-                bail!(
-                    "Data source '{}' exceeds maximum artifact size of {} bytes (got {} bytes)",
-                    name,
-                    MAX_ARTIFACT_UNCOMPRESSED_BYTES,
-                    bytes.len()
-                );
-            }
-            let content_type = if kind_lower == "csv" {
-                "text/csv"
-            } else {
-                "application/json"
-            };
-            store
-                .put_run_artifact(run_id, &format!("ds:{name}"), content_type, &bytes)
-                .await?;
+
+            let (sha256, local_path, format_hint) =
+                if let Some(dataset_ref) = path.strip_prefix("dataset://") {
+                    let dataset_key = validate_dataset_name(dataset_ref).map_err(|e| {
+                        anyhow::anyhow!("Invalid dataset:// URI on data_source '{}': {}", name, e)
+                    })?;
+                    let rec = store.get_data_source(&dataset_key).await?.ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "Registered dataset '{}' referenced by data_source '{}' was not found",
+                            dataset_key,
+                            name
+                        )
+                    })?;
+                    let local_blob = feed_store.ensure_local(&rec.sha256).await.with_context(|| {
+                    format!(
+                        "Failed to hydrate registered dataset '{}' ({}) for data_source '{}'",
+                        rec.name, rec.sha256, name
+                    )
+                })?;
+                    (rec.sha256, local_blob, rec.format)
+                } else {
+                    let ingested = feed_store
+                        .ingest_local_file(Path::new(&path), &kind_lower)
+                        .await
+                        .with_context(|| {
+                            format!(
+                                "Failed to ingest {kind_lower} data_source '{name}' at '{path}'"
+                            )
+                        })?;
+                    (
+                        ingested.sha256,
+                        ingested.local_path,
+                        ingested.format.as_str().to_string(),
+                    )
+                };
+
+            let sampling = SamplingMode::parse(ds.sampling.as_deref())?;
+            OnExhausted::parse(ds.on_exhausted.as_deref(), is_duration_run)?;
+            let source_seed = derive_source_seed(exec_plan.rng_seed, ds.seed, name);
+            let sample_size = ds.sample_size;
+            let max_uses = ds.max_uses;
+            let total_scheduled = tokio::task::spawn_blocking(move || {
+                let mapped = MappedDataSource::open(&local_path, &format_hint)?;
+                let sched = MappedSchedule::new(
+                    Arc::new(mapped),
+                    sampling,
+                    sample_size,
+                    max_uses,
+                    source_seed,
+                )?;
+                Ok::<u64, anyhow::Error>(sched.total_scheduled())
+            })
+            .await
+            .map_err(|e| anyhow::anyhow!("Data source index task panicked: {e}"))??;
+
+            pending_leases.push(DataFeedLeaseRecord {
+                run_id: run_id.clone(),
+                source_name: name.to_string(),
+                file_sha256: sha256,
+                rng_seed: source_seed,
+                next_cursor: 0,
+                total_scheduled,
+                updated_at: now,
+            });
         }
     }
 
@@ -135,6 +214,10 @@ pub async fn enqueue_distributed_run(
     let plan_json = serde_json::to_string(&storage_plan)?;
     store.store_run_async(run_id, &plan_json).await?;
     store.store_run_yaml(run_id, raw_yaml)?;
+
+    for lease in &pending_leases {
+        store.upsert_data_feed_lease(lease).await?;
+    }
 
     let initial_vu_stats = (0..exec_plan.config.virtual_users)
         .map(|vu_id| VuStats {
@@ -168,6 +251,12 @@ pub async fn enqueue_distributed_run(
     Ok(())
 }
 
+#[derive(Clone)]
+struct CachedScheduleEntry {
+    namespace: String,
+    schedule: Arc<MappedSchedule>,
+}
+
 /// Manager-side gRPC `ClusterService` implementation backing remote and embedded workers.
 #[derive(Clone)]
 pub struct ManagerGrpcService {
@@ -177,6 +266,8 @@ pub struct ManagerGrpcService {
     pub worker_token: Option<String>,
     pub prometheus: Option<Arc<PrometheusMetrics>>,
     pub max_stored_traces: usize,
+    pub feed_store: Arc<FeedStore>,
+    schedule_cache: Arc<tokio::sync::RwLock<HashMap<(String, String), CachedScheduleEntry>>>,
 }
 
 impl ManagerGrpcService {
@@ -192,6 +283,15 @@ impl ManagerGrpcService {
             .ok()
             .and_then(|s| s.trim().parse::<usize>().ok())
             .unwrap_or(MAX_STORED_TRACES_PER_RUN);
+        let feed_store = FeedStore::from_env(store.data_dir()).unwrap_or_else(|e| {
+            warn!("FeedStore env config invalid ({e}); falling back to local feeds dir");
+            FeedStore::new(
+                store.data_dir().join("feeds"),
+                crate::engine::feed_store::DEFAULT_MAX_FEED_BYTES,
+                None,
+            )
+            .expect("local feeds directory must be writable")
+        });
         Self {
             store,
             profiles,
@@ -201,7 +301,110 @@ impl ManagerGrpcService {
                 .filter(|t| !t.is_empty()),
             prometheus,
             max_stored_traces,
+            feed_store: Arc::new(feed_store),
+            schedule_cache: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
         }
+    }
+
+    /// Overrides the [`FeedStore`] used for dataset hydration and gRPC streaming.
+    #[must_use]
+    pub fn with_feed_store(mut self, feed_store: Arc<FeedStore>) -> Self {
+        self.feed_store = feed_store;
+        self
+    }
+
+    fn apply_worker_feed_metrics(&self, delta: Option<WorkerFeedMetricsDelta>) {
+        let Some(prom) = &self.prometheus else {
+            return;
+        };
+        let Some(d) = delta else {
+            return;
+        };
+        prom.record_data_feed_cache_request("hit_shared", d.cache_hit_shared);
+        prom.record_data_feed_cache_request("hit_local", d.cache_hit_local);
+        prom.record_data_feed_cache_request("miss", d.cache_miss);
+        prom.record_data_feed_stream_bytes("rx", d.stream_rx_bytes);
+    }
+
+    async fn get_or_rebuild_schedule(
+        &self,
+        run_id: &str,
+        source_name: &str,
+    ) -> Result<CachedScheduleEntry, Status> {
+        let key = (run_id.to_string(), source_name.to_string());
+        if let Some(entry) = self.schedule_cache.read().await.get(&key).cloned() {
+            return Ok(entry);
+        }
+
+        let lease = self
+            .store
+            .get_data_feed_lease(run_id, source_name)
+            .await
+            .map_err(|e| Status::internal(format!("failed loading data feed lease: {e}")))?
+            .ok_or_else(|| {
+                Status::not_found(format!(
+                    "data feed lease not found for run '{}' source '{}'",
+                    run_id, source_name
+                ))
+            })?;
+
+        let plan_json = self
+            .store
+            .get_run_async(run_id)
+            .await
+            .map_err(|e| Status::internal(format!("failed loading run plan: {e}")))?
+            .ok_or_else(|| Status::not_found(format!("plan for run '{run_id}' not found")))?;
+        let plan: ExecutionPlan = serde_json::from_str(&plan_json)
+            .map_err(|e| Status::internal(format!("corrupt plan JSON: {e}")))?;
+
+        let ds_def = plan
+            .data_sources
+            .iter()
+            .find(|d| d.name.trim() == source_name)
+            .ok_or_else(|| {
+                Status::not_found(format!(
+                    "data source '{}' missing from plan '{}'",
+                    source_name, run_id
+                ))
+            })?;
+
+        let format_hint = ds_def
+            .source
+            .as_deref()
+            .unwrap_or("csv")
+            .trim()
+            .to_ascii_lowercase();
+        let sampling = SamplingMode::parse(ds_def.sampling.as_deref())
+            .map_err(|e| Status::internal(format!("invalid sampling config: {e}")))?;
+        let sample_size = ds_def.sample_size;
+        let max_uses = ds_def.max_uses;
+        let rng_seed = lease.rng_seed;
+
+        let local_path = self
+            .feed_store
+            .ensure_local(&lease.file_sha256)
+            .await
+            .map_err(|e| match e {
+                FeedStoreError::NotFound(m) => Status::not_found(m),
+                FeedStoreError::InvalidInput(m) => Status::invalid_argument(m),
+                other => Status::internal(format!("failed hydrating feed blob: {other}")),
+            })?;
+
+        let schedule = tokio::task::spawn_blocking(move || {
+            let mapped = MappedDataSource::open(&local_path, &format_hint)?;
+            MappedSchedule::new(Arc::new(mapped), sampling, sample_size, max_uses, rng_seed)
+        })
+        .await
+        .map_err(|e| Status::internal(format!("schedule build task panicked: {e}")))?
+        .map_err(|e| Status::internal(format!("failed building feed schedule: {e}")))?;
+
+        let entry = CachedScheduleEntry {
+            namespace: plan.namespace,
+            schedule: Arc::new(schedule),
+        };
+        let mut guard = self.schedule_cache.write().await;
+        let stored = guard.entry(key).or_insert_with(|| entry.clone());
+        Ok(stored.clone())
     }
 
     fn auth<T>(&self, req: &Request<T>) -> Result<(), Status> {
@@ -756,6 +959,50 @@ impl ClusterService for ManagerGrpcService {
             });
         }
 
+        let leases = self
+            .store
+            .list_run_data_feed_leases(&shard.run_id)
+            .await
+            .map_err(|e| Status::internal(format!("failed loading data feed leases: {e}")))?;
+        let lease_by_name: HashMap<String, DataFeedLeaseRecord> = leases
+            .into_iter()
+            .map(|l| (l.source_name.clone(), l))
+            .collect();
+        let is_duration_run = plan.config.run_duration_ms.is_some();
+        let mut data_feeds = Vec::new();
+        for ds in &plan.data_sources {
+            let name = ds.name.trim();
+            let Some(lease) = lease_by_name.get(name) else {
+                continue;
+            };
+            let format = ds
+                .source
+                .as_deref()
+                .unwrap_or("csv")
+                .trim()
+                .to_ascii_lowercase();
+            let byte_size = self
+                .feed_store
+                .blob_path(&lease.file_sha256)
+                .ok()
+                .and_then(|p| std::fs::metadata(p).ok())
+                .map_or(0, |m| m.len());
+            let lease_batch_size =
+                u32::try_from(ds.lease_batch_size.unwrap_or(DEFAULT_LEASE_BATCH_SIZE))
+                    .unwrap_or(u32::MAX);
+            let on_exhausted = OnExhausted::parse(ds.on_exhausted.as_deref(), is_duration_run)
+                .map_or("stop_vu", OnExhausted::as_str)
+                .to_string();
+            data_feeds.push(DataFeedManifest {
+                source_name: name.to_string(),
+                sha256: lease.file_sha256.clone(),
+                format,
+                byte_size,
+                lease_batch_size,
+                on_exhausted,
+            });
+        }
+
         let run_start_epoch_ms = self
             .store
             .get_run_meta(&shard.run_id)
@@ -781,6 +1028,7 @@ impl ClusterService for ManagerGrpcService {
             scoped_bundle_json,
             artifacts,
             max_stored_traces: u32::try_from(self.max_stored_traces).unwrap_or(u32::MAX),
+            data_feeds,
         }))
     }
 
@@ -859,6 +1107,7 @@ impl ClusterService for ManagerGrpcService {
             .await
             .map_err(|e| Status::internal(format!("failed to update worker heartbeat: {e}")))?;
 
+        self.apply_worker_feed_metrics(req.feed_metrics);
         self.persist_telemetry_batch(&req.metric_buckets, &req.step_traces)
             .await?;
 
@@ -891,6 +1140,7 @@ impl ClusterService for ManagerGrpcService {
         let req = request.into_inner();
         let now = Utc::now();
 
+        self.apply_worker_feed_metrics(req.feed_metrics);
         self.persist_telemetry_batch(&req.final_metric_buckets, &req.final_step_traces)
             .await?;
 
@@ -983,6 +1233,142 @@ impl ClusterService for ManagerGrpcService {
         }
         Ok(Response::new(DeregisterWorkerResponse {
             acknowledged: true,
+        }))
+    }
+
+    type StreamDataSourceStream =
+        Pin<Box<dyn tokio_stream::Stream<Item = Result<DataChunk, Status>> + Send + 'static>>;
+
+    async fn stream_data_source(
+        &self,
+        request: Request<DataSourceStreamRequest>,
+    ) -> Result<Response<Self::StreamDataSourceStream>, Status> {
+        self.auth(&request)?;
+        let req = request.into_inner();
+        validate_sha256(&req.sha256).map_err(|e| Status::invalid_argument(e.to_string()))?;
+
+        let local_path = self
+            .feed_store
+            .ensure_local(&req.sha256)
+            .await
+            .map_err(|e| match e {
+                FeedStoreError::NotFound(m) => Status::not_found(m),
+                FeedStoreError::InvalidInput(m) => Status::invalid_argument(m),
+                other => Status::internal(format!("failed hydrating data source: {other}")),
+            })?;
+
+        let mut file = tokio::fs::File::open(&local_path)
+            .await
+            .map_err(|e| Status::internal(format!("failed opening data source blob: {e}")))?;
+        let file_len = file
+            .metadata()
+            .await
+            .map_err(|e| Status::internal(format!("failed stating data source blob: {e}")))?
+            .len();
+        if req.offset_bytes > file_len {
+            return Err(Status::out_of_range(format!(
+                "offset_bytes {} exceeds file length {}",
+                req.offset_bytes, file_len
+            )));
+        }
+        if req.offset_bytes > 0 {
+            file.seek(std::io::SeekFrom::Start(req.offset_bytes))
+                .await
+                .map_err(|e| Status::internal(format!("failed seeking data source blob: {e}")))?;
+        }
+
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<DataChunk, Status>>(8);
+        let prom = self.prometheus.clone();
+        let mut offset = req.offset_bytes;
+        tokio::spawn(async move {
+            const CHUNK_SIZE: usize = 64 * 1024;
+            let mut buf = vec![0u8; CHUNK_SIZE];
+            loop {
+                match file.read(&mut buf).await {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let next_offset = offset.saturating_add(u64::try_from(n).unwrap_or(0));
+                        let eof = next_offset >= file_len;
+                        if let Some(p) = &prom {
+                            p.record_data_feed_stream_bytes("tx", u64::try_from(n).unwrap_or(0));
+                        }
+                        if tx
+                            .send(Ok(DataChunk {
+                                data: buf[..n].to_vec(),
+                                offset_bytes: offset,
+                                eof,
+                            }))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                        offset = next_offset;
+                    }
+                    Err(e) => {
+                        let _ = tx
+                            .send(Err(Status::internal(format!("feed read error: {e}"))))
+                            .await;
+                        break;
+                    }
+                }
+            }
+        });
+
+        let stream: Self::StreamDataSourceStream = Box::pin(ReceiverStream::new(rx));
+        Ok(Response::new(stream))
+    }
+
+    async fn lease_data_batch(
+        &self,
+        request: Request<LeaseDataBatchRequest>,
+    ) -> Result<Response<LeaseDataBatchResponse>, Status> {
+        self.auth(&request)?;
+        let req = request.into_inner();
+        let run_id = req.run_id.trim();
+        let source_name = req.source_name.trim();
+        if run_id.is_empty() || source_name.is_empty() {
+            return Err(Status::invalid_argument(
+                "run_id and source_name must not be empty",
+            ));
+        }
+
+        let entry = self.get_or_rebuild_schedule(run_id, source_name).await?;
+        let batch_size = req.batch_size.max(1);
+        let claim = self
+            .store
+            .claim_data_feed_batch(run_id, source_name, batch_size, self.prometheus.as_deref())
+            .await
+            .map_err(|e| Status::internal(format!("claim_data_feed_batch failed: {e}")))?;
+
+        let row_spans = entry
+            .schedule
+            .slice_spans(claim.start_cursor, claim.end_cursor);
+        if let Some(prom) = &self.prometheus {
+            prom.record_data_feed_rows_leased(
+                &entry.namespace,
+                source_name,
+                u64::try_from(row_spans.len()).unwrap_or(0),
+            );
+        }
+
+        let spans = row_spans
+            .into_iter()
+            .map(|s| RowSpanProto {
+                start_byte: s.start,
+                byte_len: s.len,
+            })
+            .collect();
+        let remaining = if claim.total_scheduled == u64::MAX {
+            u64::MAX
+        } else {
+            claim.total_scheduled.saturating_sub(claim.end_cursor)
+        };
+
+        Ok(Response::new(LeaseDataBatchResponse {
+            spans,
+            exhausted: claim.exhausted,
+            remaining,
         }))
     }
 }

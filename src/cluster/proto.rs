@@ -18,6 +18,8 @@ pub const PATH_CLAIM_SHARD: &str = "/evento.cluster.v1.ClusterService/ClaimShard
 pub const PATH_HEARTBEAT_AND_REPORT: &str = "/evento.cluster.v1.ClusterService/HeartbeatAndReport";
 pub const PATH_COMPLETE_SHARD: &str = "/evento.cluster.v1.ClusterService/CompleteShard";
 pub const PATH_DEREGISTER_WORKER: &str = "/evento.cluster.v1.ClusterService/DeregisterWorker";
+pub const PATH_STREAM_DATA_SOURCE: &str = "/evento.cluster.v1.ClusterService/StreamDataSource";
+pub const PATH_LEASE_DATA_BATCH: &str = "/evento.cluster.v1.ClusterService/LeaseDataBatch";
 
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct RegisterWorkerRequest {
@@ -78,6 +80,80 @@ pub struct ShardArtifact {
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
+pub struct DataFeedManifest {
+    #[prost(string, tag = "1")]
+    pub source_name: String,
+    #[prost(string, tag = "2")]
+    pub sha256: String,
+    #[prost(string, tag = "3")]
+    pub format: String,
+    #[prost(uint64, tag = "4")]
+    pub byte_size: u64,
+    #[prost(uint32, tag = "5")]
+    pub lease_batch_size: u32,
+    #[prost(string, tag = "6")]
+    pub on_exhausted: String,
+}
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct DataSourceStreamRequest {
+    #[prost(string, tag = "1")]
+    pub sha256: String,
+    #[prost(uint64, tag = "2")]
+    pub offset_bytes: u64,
+}
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct DataChunk {
+    #[prost(bytes = "vec", tag = "1")]
+    pub data: Vec<u8>,
+    #[prost(uint64, tag = "2")]
+    pub offset_bytes: u64,
+    #[prost(bool, tag = "3")]
+    pub eof: bool,
+}
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct RowSpanProto {
+    #[prost(uint64, tag = "1")]
+    pub start_byte: u64,
+    #[prost(uint32, tag = "2")]
+    pub byte_len: u32,
+}
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct LeaseDataBatchRequest {
+    #[prost(string, tag = "1")]
+    pub run_id: String,
+    #[prost(string, tag = "2")]
+    pub source_name: String,
+    #[prost(uint64, tag = "3")]
+    pub batch_size: u64,
+}
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct LeaseDataBatchResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub spans: Vec<RowSpanProto>,
+    #[prost(bool, tag = "2")]
+    pub exhausted: bool,
+    #[prost(uint64, tag = "3")]
+    pub remaining: u64,
+}
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct WorkerFeedMetricsDelta {
+    #[prost(uint64, tag = "1")]
+    pub cache_hit_shared: u64,
+    #[prost(uint64, tag = "2")]
+    pub cache_hit_local: u64,
+    #[prost(uint64, tag = "3")]
+    pub cache_miss: u64,
+    #[prost(uint64, tag = "4")]
+    pub stream_rx_bytes: u64,
+}
+
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ClaimShardResponse {
     #[prost(bool, tag = "1")]
     pub has_shard: bool,
@@ -105,6 +181,8 @@ pub struct ClaimShardResponse {
     pub artifacts: Vec<ShardArtifact>,
     #[prost(uint32, tag = "13")]
     pub max_stored_traces: u32,
+    #[prost(message, repeated, tag = "14")]
+    pub data_feeds: Vec<DataFeedManifest>,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -191,6 +269,8 @@ pub struct HeartbeatAndReportRequest {
     pub metric_buckets: Vec<MetricBucketProto>,
     #[prost(message, repeated, tag = "12")]
     pub step_traces: Vec<StepTraceProto>,
+    #[prost(message, optional, tag = "13")]
+    pub feed_metrics: Option<WorkerFeedMetricsDelta>,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -237,6 +317,8 @@ pub struct CompleteShardRequest {
     pub final_step_traces: Vec<StepTraceProto>,
     #[prost(btree_map = "string, uint64", tag = "12")]
     pub skip_reasons: std::collections::BTreeMap<String, u64>,
+    #[prost(message, optional, tag = "13")]
+    pub feed_metrics: Option<WorkerFeedMetricsDelta>,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -314,6 +396,20 @@ pub trait ClusterService: Send + Sync + 'static {
         &self,
         request: Request<DeregisterWorkerRequest>,
     ) -> Result<Response<DeregisterWorkerResponse>, Status>;
+
+    type StreamDataSourceStream: tokio_stream::Stream<Item = Result<DataChunk, Status>>
+        + Send
+        + 'static;
+
+    async fn stream_data_source(
+        &self,
+        request: Request<DataSourceStreamRequest>,
+    ) -> Result<Response<Self::StreamDataSourceStream>, Status>;
+
+    async fn lease_data_batch(
+        &self,
+        request: Request<LeaseDataBatchRequest>,
+    ) -> Result<Response<LeaseDataBatchResponse>, Status>;
 }
 
 /// Tonic gRPC server adapter for [`ClusterService`].
@@ -396,6 +492,34 @@ impl<T: ClusterService> tonic::server::UnaryService<DeregisterWorkerRequest>
     }
 }
 
+struct StreamDataSourceSvc<T: ClusterService>(Arc<T>);
+impl<T: ClusterService> tonic::server::ServerStreamingService<DataSourceStreamRequest>
+    for StreamDataSourceSvc<T>
+{
+    type Response = DataChunk;
+    type ResponseStream = T::StreamDataSourceStream;
+    type Future =
+        Pin<Box<dyn Future<Output = Result<Response<Self::ResponseStream>, Status>> + Send>>;
+
+    fn call(&mut self, request: Request<DataSourceStreamRequest>) -> Self::Future {
+        let inner = Arc::clone(&self.0);
+        Box::pin(async move { inner.stream_data_source(request).await })
+    }
+}
+
+struct LeaseDataBatchSvc<T: ClusterService>(Arc<T>);
+impl<T: ClusterService> tonic::server::UnaryService<LeaseDataBatchRequest>
+    for LeaseDataBatchSvc<T>
+{
+    type Response = LeaseDataBatchResponse;
+    type Future = Pin<Box<dyn Future<Output = Result<Response<Self::Response>, Status>> + Send>>;
+
+    fn call(&mut self, request: Request<LeaseDataBatchRequest>) -> Self::Future {
+        let inner = Arc::clone(&self.0);
+        Box::pin(async move { inner.lease_data_batch(request).await })
+    }
+}
+
 impl<T: ClusterService> tonic::codegen::Service<tonic::codegen::http::Request<BoxBody>>
     for ClusterServiceServer<T>
 {
@@ -444,6 +568,20 @@ impl<T: ClusterService> tonic::codegen::Service<tonic::codegen::http::Request<Bo
                     DeregisterWorkerRequest,
                 >::default());
                 Ok(grpc.unary(DeregisterWorkerSvc(inner), req).await)
+            }),
+            PATH_STREAM_DATA_SOURCE => Box::pin(async move {
+                let mut grpc = tonic::server::Grpc::new(ProstCodec::<
+                    DataChunk,
+                    DataSourceStreamRequest,
+                >::default());
+                Ok(grpc.server_streaming(StreamDataSourceSvc(inner), req).await)
+            }),
+            PATH_LEASE_DATA_BATCH => Box::pin(async move {
+                let mut grpc = tonic::server::Grpc::new(ProstCodec::<
+                    LeaseDataBatchResponse,
+                    LeaseDataBatchRequest,
+                >::default());
+                Ok(grpc.unary(LeaseDataBatchSvc(inner), req).await)
             }),
             _ => Box::pin(async move {
                 Ok(tonic::codegen::http::Response::builder()
@@ -544,6 +682,29 @@ impl ClusterServiceClient {
     ) -> Result<Response<DeregisterWorkerResponse>, Status> {
         self.unary(req, PATH_DEREGISTER_WORKER).await
     }
+
+    pub async fn stream_data_source(
+        &self,
+        req: DataSourceStreamRequest,
+    ) -> Result<Response<tonic::Streaming<DataChunk>>, Status> {
+        let mut grpc = tonic::client::Grpc::new(self.channel.clone());
+        grpc.ready()
+            .await
+            .map_err(|e| Status::unavailable(format!("gRPC channel not ready: {e}")))?;
+        let path_pq: tonic::codegen::http::uri::PathAndQuery = PATH_STREAM_DATA_SOURCE
+            .parse()
+            .map_err(|e| Status::internal(format!("invalid gRPC path: {e}")))?;
+        let codec = ProstCodec::<DataSourceStreamRequest, DataChunk>::default();
+        let req = self.prepare_request(req)?;
+        grpc.server_streaming(req, path_pq, codec).await
+    }
+
+    pub async fn lease_data_batch(
+        &self,
+        req: LeaseDataBatchRequest,
+    ) -> Result<Response<LeaseDataBatchResponse>, Status> {
+        self.unary(req, PATH_LEASE_DATA_BATCH).await
+    }
 }
 
 #[cfg(test)]
@@ -579,7 +740,9 @@ mod tests {
                 "ClaimShard",
                 "HeartbeatAndReport",
                 "CompleteShard",
-                "DeregisterWorker"
+                "DeregisterWorker",
+                "StreamDataSource",
+                "LeaseDataBatch"
             ]
         );
     }

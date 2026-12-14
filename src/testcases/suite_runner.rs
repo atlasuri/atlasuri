@@ -31,6 +31,20 @@ pub struct TestExecutionContext {
     pub testcases: Arc<SledTestCaseStore>,
     pub limiter: Arc<RunLimiter>,
     pub prometheus: Option<Arc<PrometheusMetrics>>,
+    pub run_runtime: Option<tokio::runtime::Handle>,
+}
+
+impl TestExecutionContext {
+    /// Returns a multi-threaded Tokio runtime handle safe for dispatching `RunManager`.
+    #[must_use]
+    pub fn run_runtime_handle(&self) -> tokio::runtime::Handle {
+        if let Some(handle) = &self.run_runtime
+            && handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
+        {
+            return handle.clone();
+        }
+        crate::engine::manager::multi_thread_runtime_handle()
+    }
 }
 
 /// Optional execution parameters for launching a managed test case run.
@@ -244,7 +258,7 @@ pub async fn launch_test_case_run(
     let run_id_clone = run_id.clone();
     let resolved_arc = Arc::new(resolved_vars);
 
-    let handle = tokio::spawn(async move {
+    let handle = ctx.run_runtime_handle().spawn(async move {
         let _permit = permit;
         let mut manager = RunManager::new(exec_plan, Arc::clone(&store_clone))
             .with_profiles(profile_registry)
@@ -347,7 +361,7 @@ pub async fn launch_suite_run(
     let suite_clone = suite.clone();
     let record_shared = Arc::new(tokio::sync::Mutex::new(initial_record.clone()));
 
-    let handle = tokio::spawn(async move {
+    let handle = ctx.run_runtime_handle().spawn(async move {
         let sem = Arc::new(Semaphore::new(suite_clone.concurrency.max(1) as usize));
         let abort_flag = Arc::new(AtomicBool::new(false));
         let mut join_handles = Vec::with_capacity(members.len());
@@ -362,7 +376,7 @@ pub async fn launch_suite_run(
             let sched_m = schedule_id.clone();
             let fail_fast = suite_clone.fail_fast;
 
-            let jh = tokio::spawn(async move {
+            let jh = ctx_m.run_runtime_handle().spawn(async move {
                 let _sem_permit = permit;
                 if fail_fast && abort_m.load(Ordering::Acquire) {
                     let mut guard = rec_m.lock().await;

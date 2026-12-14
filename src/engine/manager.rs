@@ -1,5 +1,6 @@
 use crate::engine::context::scrub_secret_substrings;
-use crate::engine::data_source::DataSourceRegistry;
+use crate::engine::data_source::{DataFeedLeaseClient, DataSourceRegistry, DistributedFeedSpec};
+use crate::engine::feed_store::FeedStore;
 use crate::engine::pool::{PoolManager, PoolScope};
 use crate::engine::state::{
     CompiledRampUp, ExecutionPlan, RampUpStrategy, ResourceUsageStats, RunOperationalStats,
@@ -24,6 +25,7 @@ use tokio::task;
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument as _, info};
 
+#[derive(Clone)]
 pub struct RunManager {
     pub plan: Arc<ExecutionPlan>,
     pub store: Arc<SqlStore>,
@@ -251,6 +253,33 @@ impl Drop for CancellationWatcherHandle {
     }
 }
 
+/// Returns the current multi-threaded Tokio runtime handle, or initializes a
+/// dedicated shared multi-threaded runtime when invoked from a `current_thread`
+/// runtime (such as Actix-web workers) or a synchronous thread.
+#[must_use]
+pub fn multi_thread_runtime_handle() -> tokio::runtime::Handle {
+    if let Ok(handle) = tokio::runtime::Handle::try_current()
+        && handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
+    {
+        return handle;
+    }
+
+    static RT: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+    RT.get_or_init(|| {
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get().clamp(2, 16))
+            .unwrap_or(4);
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(workers)
+            .thread_name("evento-run-mt")
+            .enable_all()
+            .build()
+            .expect("failed to initialize evento multi-threaded run runtime")
+    })
+    .handle()
+    .clone()
+}
+
 impl RunManager {
     pub fn new(plan: ExecutionPlan, store: Arc<SqlStore>) -> Self {
         Self {
@@ -363,7 +392,26 @@ impl RunManager {
         Ok(())
     }
 
-    /// Spawns all virtual users and orchestrates the run
+    /// Spawns all virtual users and orchestrates the run.
+    ///
+    /// Guarantees execution runs on a multi-threaded Tokio runtime even if invoked from
+    /// an Actix `current_thread` worker, preventing `block_in_place` panics inside dependencies
+    /// such as `simple-ldap::stream::StreamDropWrapper::drop`.
+    pub async fn execute(&self) -> Result<()> {
+        let on_multi_thread = tokio::runtime::Handle::try_current()
+            .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
+        if on_multi_thread {
+            return self.execute_inner().await;
+        }
+
+        let cloned = self.clone();
+        let span = tracing::Span::current();
+        multi_thread_runtime_handle()
+            .spawn(async move { cloned.execute_inner().await }.instrument(span))
+            .await
+            .map_err(|e| anyhow::anyhow!("RunManager execution task panicked: {e}"))?
+    }
+
     #[tracing::instrument(
         name = "evento.run",
         skip(self),
@@ -373,7 +421,7 @@ impl RunManager {
             virtual_users = self.plan.config.virtual_users
         )
     )]
-    pub async fn execute(&self) -> Result<()> {
+    async fn execute_inner(&self) -> Result<()> {
         let run_id = self.plan.run_id.clone();
         let run_started_at = Utc::now();
         let run_instant = Instant::now();
@@ -541,11 +589,34 @@ impl RunManager {
         let data_sources = if self.plan.data_sources.is_empty() {
             None
         } else {
-            match DataSourceRegistry::load_all_with_options(
+            let feed_store = match FeedStore::from_env(self.store.data_dir()) {
+                Ok(fs) => fs,
+                Err(e) => {
+                    pool_manager.shutdown().await;
+                    return self
+                        .record_startup_failure(
+                            sampler,
+                            run_started_at,
+                            run_instant,
+                            format!("Failed to initialize FeedStore: {e}"),
+                            Some(resolved_vars.as_ref()),
+                        )
+                        .await;
+                }
+            };
+            let empty_artifacts = std::collections::HashMap::new();
+            match DataSourceRegistry::load_all_for_run(
                 &self.plan.data_sources,
                 self.plan.config.strict_variables,
                 &self.plan.config.env,
                 Some(pool_manager.as_ref()),
+                &empty_artifacts,
+                Some(self.store.as_ref()),
+                Some(&feed_store),
+                self.plan.rng_seed,
+                self.plan.config.run_duration_ms.is_some(),
+                Some(&self.plan.run_id),
+                None,
             )
             .await
             {
@@ -861,6 +932,8 @@ pub struct ShardExecutionSpec {
     pub profiles: Arc<ProfileRegistry>,
     pub resolved_variables: Arc<ResolvedVariables>,
     pub artifacts: std::collections::HashMap<String, Vec<u8>>,
+    pub distributed_feeds: std::collections::HashMap<String, DistributedFeedSpec>,
+    pub lease_client: Option<Arc<dyn DataFeedLeaseClient>>,
     pub collector: Arc<StepTelemetryCollector>,
     pub trace_sink: Arc<BoundedTraceBuffer>,
     pub cancellation: CancellationToken,
@@ -879,6 +952,20 @@ pub struct ShardExecutionOutcome {
 
 /// Executes `[vu_start, vu_end)` in memory with zero SQLite/PostgreSQL credentials or connections.
 pub async fn execute_shard_stateless(spec: ShardExecutionSpec) -> Result<ShardExecutionOutcome> {
+    let on_multi_thread = tokio::runtime::Handle::try_current()
+        .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
+    if on_multi_thread {
+        return execute_shard_stateless_inner(spec).await;
+    }
+
+    let span = tracing::Span::current();
+    multi_thread_runtime_handle()
+        .spawn(async move { execute_shard_stateless_inner(spec).await }.instrument(span))
+        .await
+        .map_err(|e| anyhow::anyhow!("Shard execution task panicked: {e}"))?
+}
+
+async fn execute_shard_stateless_inner(spec: ShardExecutionSpec) -> Result<ShardExecutionOutcome> {
     let run_started_at = Utc::now();
     let run_instant = Instant::now();
     let sampler = ResourceSamplerHandle::start(configured_sample_interval());
@@ -919,12 +1006,23 @@ pub async fn execute_shard_stateless(spec: ShardExecutionSpec) -> Result<ShardEx
     let data_sources = if spec.plan.data_sources.is_empty() {
         None
     } else {
-        match DataSourceRegistry::load_all_with_artifacts(
+        let distributed_feeds = spec
+            .lease_client
+            .as_ref()
+            .filter(|_| !spec.distributed_feeds.is_empty())
+            .map(|client| (&spec.distributed_feeds, Arc::clone(client)));
+        match DataSourceRegistry::load_all_for_run(
             &spec.plan.data_sources,
             spec.plan.config.strict_variables,
             &spec.plan.config.env,
             Some(pool_manager.as_ref()),
             &spec.artifacts,
+            None,
+            None,
+            spec.plan.rng_seed,
+            spec.plan.config.run_duration_ms.is_some(),
+            Some(&spec.plan.run_id),
+            distributed_feeds,
         )
         .await
         {

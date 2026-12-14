@@ -53,6 +53,16 @@ spec:
                 secretKeyRef:
                   name: evento-secrets
                   key: EVENTO_WORKER_TOKEN
+            - name: EVENTO_FEEDS_DIR
+              value: "/var/lib/evento/feeds"
+            - name: EVENTO_MAX_FEED_BYTES
+              value: "2147483648"
+            # Optional multi-Manager HA remote blob store (RWX PVC, Azure Blob, or AWS S3):
+            # - name: EVENTO_FEED_STORE_URL
+            #   value: "az://evento-feeds/prod" # or "s3://my-bucket/evento-feeds" or "file:///shared/feeds"
+          volumeMounts:
+            - name: feeds-cache
+              mountPath: /var/lib/evento/feeds
           ports:
             - name: http
               containerPort: 8080
@@ -89,3 +99,6 @@ spec:
             limits:
               cpu: 1000m
               memory: 512Mi
+      volumes:
+        - name: feeds-cache
+          emptyDir: {}

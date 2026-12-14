@@ -1,5 +1,5 @@
 use crate::admin::server::AppState;
-use crate::cluster::manager_grpc::enqueue_distributed_run;
+use crate::cluster::manager_grpc::enqueue_distributed_run_with_feed_store;
 use crate::dsl::dsl_parser::TestPlan;
 use crate::dsl::globals::inspect_yaml_header;
 use crate::dsl::schema_check::{find_unknown_test_plan_keys_in_value, parse_merged_yaml_value};
@@ -17,7 +17,6 @@ use actix_web::{HttpResponse, Responder, delete, get, http::StatusCode, post, pu
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::task;
 use tracing::error;
 
 #[derive(Deserialize)]
@@ -261,8 +260,9 @@ async fn submit_run(data: web::Data<AppState>, req: web::Json<RunRequest>) -> im
     // 4. Route either to cluster FIFO queue (server mode) or in-process RunManager (unit test mock mode)
     if data.distributed_dispatch {
         drop(permit);
-        if let Err(e) = enqueue_distributed_run(
+        if let Err(e) = enqueue_distributed_run_with_feed_store(
             &data.store,
+            &data.feed_store,
             &exec_plan,
             &resolved_vars,
             &req.yaml_content,
@@ -300,12 +300,12 @@ async fn submit_run(data: web::Data<AppState>, req: web::Json<RunRequest>) -> im
         return HttpResponse::InternalServerError().body(format!("Storage error: {}", e));
     }
 
-    // 5. Spawn background manager holding the RAII RunPermit
+    // 5. Spawn background manager on multi-threaded runtime holding the RAII RunPermit
     let store_clone = data.store.clone();
     let prom_clone = data.prometheus.clone();
     let run_id_clone = run_id.clone();
     let resolved_arc = Arc::new(resolved_vars);
-    task::spawn(async move {
+    data.run_runtime_handle().spawn(async move {
         let _permit = permit;
         let manager = RunManager::new(exec_plan, store_clone)
             .with_profiles(profile_registry)
@@ -875,7 +875,7 @@ async fn execute_replay_one(
     let prom_clone = data.prometheus.clone();
     let run_id_clone = new_run_id.clone();
     let resolved_arc = Arc::new(resolved_vars);
-    task::spawn(async move {
+    data.run_runtime_handle().spawn(async move {
         let _permit = permit;
         let manager = RunManager::new(exec_plan, store_clone)
             .with_profiles(profile_registry)
@@ -1435,4 +1435,5 @@ pub fn configure_api_routes(cfg: &mut web::ServiceConfig) {
         .service(delete_profile_in_env)
         .service(validate_tls_profile_endpoint);
     crate::admin::testcases_api::configure_testcase_routes(cfg);
+    crate::admin::data_sources_api::configure_data_source_routes(cfg);
 }

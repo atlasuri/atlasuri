@@ -184,41 +184,19 @@ impl ProtocolExecutor for LdapExecutor {
                     .unwrap_or_default();
                 let page_size = ldap_cfg.and_then(|l| l.page_size).and_then(NonZeroU16::new);
 
-                let pool = if let Some(pm) = &ctx.pool_manager {
-                    let key = format!(
-                        "{}|dn={}|sz={}|noverify={}|starttls={}",
-                        parsed_url.as_str(),
-                        settings.bind_dn,
-                        settings.pool_size,
-                        settings.no_tls_verify,
-                        settings.starttls
-                    );
-                    pm.get_ldap_pool(
-                        &key,
-                        &parsed_url,
-                        conn_settings.clone(),
-                        &settings.bind_dn,
-                        &settings.bind_password,
-                        settings.pool_size,
-                    )
-                    .await?
-                } else {
-                    get_or_build_pool(&parsed_url, &settings, &conn_settings).await?
-                };
+                let pool = resolve_ldap_pool(ctx, &parsed_url, &settings, &conn_settings).await?;
                 let start = Instant::now();
-                let mut client = borrow_pooled_client(&pool, settings.timeout).await?;
-
-                run_search(
-                    &mut client,
+                let outcome = collect_search_entries_pooled(
+                    &pool,
                     &base_dn,
                     scope,
                     &filter,
                     &attrs,
                     page_size,
                     settings.timeout,
-                    start,
                 )
-                .await
+                .await?;
+                run_search_outcome(outcome, start)
             }
             "authenticate" | "bind" => {
                 let password = ldap_cfg
@@ -261,9 +239,8 @@ impl ProtocolExecutor for LdapExecutor {
                     let lookup_attrs: Vec<String> = dn_attr.iter().cloned().collect();
 
                     let pool = get_or_build_pool(&parsed_url, &settings, &conn_settings).await?;
-                    let mut client = borrow_pooled_client(&pool, settings.timeout).await?;
-                    let matches = collect_search_entries(
-                        &mut client,
+                    let matches = collect_search_entries_pooled(
+                        &pool,
                         &base_dn,
                         scope,
                         &filter,
@@ -271,7 +248,7 @@ impl ProtocolExecutor for LdapExecutor {
                         None,
                         settings.timeout,
                     )
-                    .await;
+                    .await?;
 
                     match matches {
                         Ok(entries) if entries.is_empty() => {
@@ -340,27 +317,7 @@ impl ProtocolExecutor for LdapExecutor {
                 .await
             }
             "ping" => {
-                let pool = if let Some(pm) = &ctx.pool_manager {
-                    let key = format!(
-                        "{}|dn={}|sz={}|noverify={}|starttls={}",
-                        parsed_url.as_str(),
-                        settings.bind_dn,
-                        settings.pool_size,
-                        settings.no_tls_verify,
-                        settings.starttls
-                    );
-                    pm.get_ldap_pool(
-                        &key,
-                        &parsed_url,
-                        conn_settings.clone(),
-                        &settings.bind_dn,
-                        &settings.bind_password,
-                        settings.pool_size,
-                    )
-                    .await?
-                } else {
-                    get_or_build_pool(&parsed_url, &settings, &conn_settings).await?
-                };
+                let pool = resolve_ldap_pool(ctx, &parsed_url, &settings, &conn_settings).await?;
                 let start = Instant::now();
                 let _client = borrow_pooled_client(&pool, settings.timeout).await?;
                 let latency_ms = start.elapsed().as_millis() as u64;
@@ -628,6 +585,35 @@ fn build_conn_settings(settings: &LdapSettings) -> LdapConnSettings {
     conn
 }
 
+async fn resolve_ldap_pool(
+    ctx: &VuContext,
+    parsed_url: &Url,
+    settings: &LdapSettings,
+    conn_settings: &LdapConnSettings,
+) -> Result<Pool> {
+    if let Some(pm) = &ctx.pool_manager {
+        let key = format!(
+            "{}|dn={}|sz={}|noverify={}|starttls={}",
+            parsed_url.as_str(),
+            settings.bind_dn,
+            settings.pool_size,
+            settings.no_tls_verify,
+            settings.starttls
+        );
+        pm.get_ldap_pool(
+            &key,
+            parsed_url,
+            conn_settings.clone(),
+            &settings.bind_dn,
+            &settings.bind_password,
+            settings.pool_size,
+        )
+        .await
+    } else {
+        get_or_build_pool(parsed_url, settings, conn_settings).await
+    }
+}
+
 async fn get_or_build_pool(
     url: &Url,
     settings: &LdapSettings,
@@ -749,18 +735,62 @@ async fn collect_search_entries(
     Ok(entries)
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn run_search(
-    client: &mut LdapClient,
+/// Runs a pooled LDAP `streaming_search`, dispatching onto `multi_thread_runtime_handle()`
+/// whenever the caller is executing on a `current_thread` Tokio runtime (e.g., Actix workers).
+/// This prevents `simple_ldap::stream::StreamDropWrapper::drop`'s `block_in_place` panic if
+/// the search stream is dropped mid-flight on timeout, cancellation, or error.
+async fn collect_search_entries_pooled(
+    pool: &Pool,
     base_dn: &str,
     scope: Scope,
     filter: &str,
     attrs: &[String],
     page_size: Option<NonZeroU16>,
     timeout: Duration,
+) -> Result<std::result::Result<Vec<Value>, SearchOutcome>> {
+    let on_multi_thread = tokio::runtime::Handle::try_current()
+        .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
+    if on_multi_thread {
+        let mut client = borrow_pooled_client(pool, timeout).await?;
+        return Ok(collect_search_entries(
+            &mut client,
+            base_dn,
+            scope,
+            filter,
+            attrs,
+            page_size,
+            timeout,
+        )
+        .await);
+    }
+
+    let pool = pool.clone();
+    let base_dn = base_dn.to_string();
+    let filter = filter.to_string();
+    let attrs = attrs.to_vec();
+    crate::engine::manager::multi_thread_runtime_handle()
+        .spawn(async move {
+            let mut client = borrow_pooled_client(&pool, timeout).await?;
+            Ok(collect_search_entries(
+                &mut client,
+                &base_dn,
+                scope,
+                &filter,
+                &attrs,
+                page_size,
+                timeout,
+            )
+            .await)
+        })
+        .await
+        .map_err(|e| anyhow!("LDAP search worker task panicked: {e}"))?
+}
+
+fn run_search_outcome(
+    outcome: std::result::Result<Vec<Value>, SearchOutcome>,
     start: Instant,
 ) -> Result<ProtocolResponse> {
-    match collect_search_entries(client, base_dn, scope, filter, attrs, page_size, timeout).await {
+    match outcome {
         Ok(entries) => {
             let latency_ms = start.elapsed().as_millis() as u64;
             let count = entries.len();

@@ -380,6 +380,11 @@ impl McpBackend {
                 {
                     return out;
                 }
+                if let Some(out) =
+                    crate::mcp::data_sources::try_handle_data_source_tool(self, other, args).await
+                {
+                    return out;
+                }
                 json!({ "error": format!("Unknown tool: {}", other) }).to_string()
             }
         }
@@ -550,7 +555,7 @@ impl McpBackend {
                     self.get_run_results(&run_id).await
                 } else {
                     let run_id_bg = run_id.clone();
-                    tokio::spawn(async move {
+                    crate::engine::manager::multi_thread_runtime_handle().spawn(async move {
                         let _permit = permit;
                         let mut manager = RunManager::new(exec_plan, store_clone)
                             .with_profiles(profile_registry)
@@ -1513,7 +1518,8 @@ pub fn build_templates_payload(category: &str) -> String {
         2. For unimplemented/pre-implementation services, set `config.mock_strategy: required` (or `auto`) and define `mock.response` or stateful `mock.responses`.\n\
         3. Use `extract:` to pass IDs/tokens across arrows (`${var}`) and `validate:` for business assertions.\n\
         4. Use `on_success`/`on_failure` for alternative flows and `mock.behavior.error_rate` + `retry` for resilience/load tests.\n\
-        5. Always call `validate_dsl` before `run_test`.";
+        5. For large datasets, call `list_data_sources`, `inspect_data_source`, and `suggest_data_feed_config` first, then bind via `path: \"dataset://<name>\"`.\n\
+        6. Always call `validate_dsl` before `run_test`.";
 
     let pre_impl_yaml = r#"test: orders.pre_implementation_checkout
 description: Pre-implementation checkout sequence with mocked Inventory and Payment services
@@ -1624,18 +1630,29 @@ scenario:
 "#;
 
     let load_chaos_yaml = r#"test: payments.load_chaos_resilience
-description: Multi-VU load and chaos test validating retry recovery
+description: Multi-VU load and chaos test with dataset:// memory-mapped feed leasing and retry recovery
 config:
   mode: realtime
   mock_strategy: required
   virtual_users: 10
   duration: 30s
   step_timeout: 5s
+data_sources:
+  - name: customers
+    source: csv
+    path: "dataset://users_prod"
+    sampling: shuffle
+    sample_size: 1000000
+    max_uses: 3
+    lease_batch_size: 5000
+    on_exhausted: stop_vu
 scenario:
   - name: flaky_gateway
     protocol: https
     endpoint: /api/gateway/authorize
     method: POST
+    body:
+      customerId: "${$customers.id}"
     retry:
       max_attempts: 4
       backoff: exponential
@@ -1662,11 +1679,19 @@ scenario:
 "#;
 
     let multi_protocol_yaml = r#"test: orders.multi_protocol_e2e
-description: End-to-end HTTP -> Postgres -> Kafka -> Cassandra validation
+description: End-to-end HTTP -> Postgres -> Kafka -> Cassandra validation with dataset:// feed
 config:
   mock_strategy: auto
   virtual_users: 1
   timeout: 30s
+data_sources:
+  - name: orders_feed
+    source: json
+    path: "dataset://orders_seed"
+    sampling: sequential
+    max_uses: 1
+    lease_batch_size: 500
+    on_exhausted: fail
 scenario:
   - name: place_order_http
     protocol: http
@@ -1674,6 +1699,7 @@ scenario:
     method: POST
     body:
       orderId: "${$faker.uuid()}"
+      sku: "${$orders_feed.sku}"
     extract:
       orderId: json.json.orderId
     validate:
@@ -2164,6 +2190,9 @@ impl McpServer {
             builder = builder.register_tool(tool, handler);
         }
         for (tool, handler) in crate::mcp::testcases::testcase_tool_registrations() {
+            builder = builder.register_tool(tool, handler);
+        }
+        for (tool, handler) in crate::mcp::data_sources::data_source_tool_registrations() {
             builder = builder.register_tool(tool, handler);
         }
         let protocol = builder.build();

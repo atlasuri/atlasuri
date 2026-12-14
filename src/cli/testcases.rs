@@ -605,6 +605,7 @@ pub async fn handle_testcases_cli(
                 testcases: tc_store,
                 limiter: Arc::new(RunLimiter::new(10, 500)),
                 prometheus: None,
+                run_runtime: Some(crate::engine::manager::multi_thread_runtime_handle()),
             };
             let launched = launch_test_case_run(
                 &ctx,
@@ -795,6 +796,7 @@ pub async fn handle_suites_cli(
                 testcases: tc_store,
                 limiter: Arc::new(RunLimiter::new(10, 500)),
                 prometheus: None,
+                run_runtime: Some(crate::engine::manager::multi_thread_runtime_handle()),
             };
             let (_, handle) = launch_suite_run(&ctx, &suite, env, None)
                 .await

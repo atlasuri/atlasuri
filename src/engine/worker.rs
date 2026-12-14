@@ -6,7 +6,7 @@ use crate::engine::config::parse_duration;
 use crate::engine::context::{
     VuContext, compute_context_diff, redact_json_value, redact_map, traverse_json_path,
 };
-use crate::engine::data_source::DataSourceRegistry;
+use crate::engine::data_source::{DataSourceRegistry, SeedOutcome};
 use crate::engine::ldap::LdapExecutor;
 use crate::engine::pool::{PlanProfileDefaults, PoolManager};
 use crate::engine::protocol::{
@@ -484,7 +484,20 @@ impl VuWorker {
                 context.set(key.clone(), value.clone());
             }
             if let Some(ds) = &self.data_sources {
-                ds.seed_context(&mut context)?;
+                match ds.seed_context_async(&mut context).await? {
+                    SeedOutcome::Seeded => {}
+                    SeedOutcome::ExhaustedStopVu { .. } => {
+                        self.abort_async_tasks();
+                        break;
+                    }
+                    SeedOutcome::ExhaustedFail { source_name } => {
+                        self.abort_async_tasks();
+                        return Ok(Some(format!(
+                            "Data source '{}' exhausted (max_uses reached)",
+                            source_name
+                        )));
+                    }
+                }
             }
 
             let mut current_idx = 0;

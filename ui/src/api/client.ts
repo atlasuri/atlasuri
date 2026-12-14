@@ -4,6 +4,9 @@ import type {
   BatchReplayResponse,
   ClusterTopologyResponse,
   ConnectionProfileView,
+  DataSourceInspectResponse,
+  DataSourceItem,
+  DataSourceListResponse,
   EnvironmentSummary,
   ProfileKind,
   ReplayRequest,
@@ -572,4 +575,85 @@ export function fetchRunShards(
     `/api/v1/tests/runs/${encodeURIComponent(runId)}/shards`,
     { signal },
   );
+}
+
+export function fetchDataSources(
+  params?: { namespace?: string; tag?: string },
+  signal?: AbortSignal,
+): Promise<DataSourceListResponse> {
+  const qs = new URLSearchParams();
+  if (params?.namespace?.trim()) qs.set('namespace', params.namespace.trim());
+  if (params?.tag?.trim()) qs.set('tag', params.tag.trim());
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return fetchJson<DataSourceListResponse>(`/api/v1/data-sources${suffix}`, {
+    signal,
+  });
+}
+
+export function inspectDataSource(
+  idOrName: string,
+  sampleRows = 5,
+  signal?: AbortSignal,
+): Promise<DataSourceInspectResponse> {
+  return fetchJson<DataSourceInspectResponse>(
+    `/api/v1/data-sources/${encodeURIComponent(idOrName)}?sample_rows=${sampleRows}`,
+    { signal },
+  );
+}
+
+export async function uploadDataSource(input: {
+  file: File;
+  name: string;
+  namespace?: string;
+  format?: string;
+  tags?: string;
+}): Promise<DataSourceItem> {
+  const formData = new FormData();
+  formData.append('name', input.name);
+  if (input.namespace?.trim()) formData.append('namespace', input.namespace.trim());
+  if (input.format?.trim()) formData.append('format', input.format.trim());
+  if (input.tags?.trim()) formData.append('tags', input.tags.trim());
+  formData.append('file', input.file);
+
+  const response = await fetch('/api/v1/data-sources', {
+    method: 'POST',
+    body: formData,
+  });
+  if (!response.ok) {
+    const text = await response.text().catch(() => '');
+    let message = text || `Upload failed with status ${response.status}`;
+    let code: string | undefined;
+    try {
+      const parsed = JSON.parse(text) as { error?: string; code?: string };
+      if (parsed.error) message = parsed.error;
+      code = parsed.code;
+    } catch {
+      // Keep raw error text
+    }
+    throw new ApiError(response.status, message, code);
+  }
+  return (await response.json()) as DataSourceItem;
+}
+
+export async function deleteDataSource(
+  idOrName: string,
+): Promise<{ deleted: boolean; id: string; name: string }> {
+  const response = await fetch(
+    `/api/v1/data-sources/${encodeURIComponent(idOrName)}`,
+    { method: 'DELETE' },
+  );
+  if (!response.ok) {
+    const text = await response.text().catch(() => '');
+    let message = text || `Delete failed with status ${response.status}`;
+    let code: string | undefined;
+    try {
+      const parsed = JSON.parse(text) as { error?: string; code?: string };
+      if (parsed.error) message = parsed.error;
+      code = parsed.code;
+    } catch {
+      // Keep raw error text
+    }
+    throw new ApiError(response.status, message, code);
+  }
+  return (await response.json()) as { deleted: boolean; id: string; name: string };
 }

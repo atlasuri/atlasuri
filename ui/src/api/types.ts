@@ -675,3 +675,32 @@ export interface RunShardRecord {
   completed_at?: string | null;
   updated_at: string;
 }
+
+export interface DataSourceItem {
+  id: string;
+  name: string;
+  namespace: string;
+  format: string;
+  sha256: string;
+  row_count: number;
+  byte_size: number;
+  headers: string[];
+  tags: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DataSourceListResponse {
+  data_sources: DataSourceItem[];
+  total: number;
+}
+
+export interface DataSourceInspectResponse {
+  data_source: DataSourceItem;
+  headers: string[];
+  inferred_schema: Record<string, string>;
+  sample_rows: Array<Record<string, unknown>>;
+  sampled_count: number;
+  capped: boolean;
+  notice?: string;
+}

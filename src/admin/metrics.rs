@@ -14,6 +14,10 @@ const HISTOGRAM_BUCKETS: [f64; 12] = [
     0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0,
 ];
 
+const LEASE_HISTOGRAM_BUCKETS: [f64; 12] = [
+    0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5,
+];
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct RunMetricKey {
     state: String,
@@ -54,6 +58,46 @@ struct ScheduledRunKey {
 struct SuiteRunMetricKey {
     suite: String,
     state: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct DataFeedRowsLeasedKey {
+    namespace: String,
+    source: String,
+}
+
+#[derive(Debug, Clone)]
+struct LeaseHistogramState {
+    bucket_counts: [u64; LEASE_HISTOGRAM_BUCKETS.len()],
+    count: u64,
+    sum: f64,
+}
+
+impl Default for LeaseHistogramState {
+    fn default() -> Self {
+        Self {
+            bucket_counts: [0; LEASE_HISTOGRAM_BUCKETS.len()],
+            count: 0,
+            sum: 0.0,
+        }
+    }
+}
+
+impl LeaseHistogramState {
+    fn observe(&mut self, value_secs: f64) {
+        let clamped = if value_secs.is_finite() && value_secs >= 0.0 {
+            value_secs
+        } else {
+            0.0
+        };
+        for (idx, bound) in LEASE_HISTOGRAM_BUCKETS.iter().enumerate() {
+            if clamped <= *bound {
+                self.bucket_counts[idx] += 1;
+            }
+        }
+        self.count += 1;
+        self.sum += clamped;
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -114,6 +158,10 @@ pub struct PrometheusMetrics {
     cluster_queued_runs: AtomicU64,
     cluster_queued_vus: AtomicU64,
     lost_shards_total: AtomicU64,
+    data_feed_rows_leased_total: RwLock<BTreeMap<DataFeedRowsLeasedKey, u64>>,
+    data_feed_cache_requests_total: RwLock<BTreeMap<String, u64>>,
+    data_feed_lease_duration_seconds: RwLock<BTreeMap<String, LeaseHistogramState>>,
+    data_feed_stream_bytes_total: RwLock<BTreeMap<String, u64>>,
 }
 
 impl PrometheusMetrics {
@@ -271,6 +319,58 @@ impl PrometheusMetrics {
         if count > 0 {
             self.lost_shards_total.fetch_add(count, Ordering::Relaxed);
         }
+    }
+
+    /// Increments `evento_data_feed_rows_leased_total{namespace,source}` by `count`.
+    pub fn record_data_feed_rows_leased(&self, namespace: &str, source: &str, count: u64) {
+        if count == 0 {
+            return;
+        }
+        let key = DataFeedRowsLeasedKey {
+            namespace: namespace.to_string(),
+            source: source.to_string(),
+        };
+        let mut guard = self
+            .data_feed_rows_leased_total
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard.entry(key).or_insert(0) += count;
+    }
+
+    /// Increments `evento_data_feed_cache_requests_total{result}` (`hit_shared`, `hit_local`, `miss`).
+    pub fn record_data_feed_cache_request(&self, result: &str, count: u64) {
+        if count == 0 {
+            return;
+        }
+        let mut guard = self
+            .data_feed_cache_requests_total
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard.entry(result.to_string()).or_insert(0) += count;
+    }
+
+    /// Observes database lease update latency in `evento_data_feed_lease_duration_seconds{backend}`.
+    pub fn observe_data_feed_lease_duration(&self, backend: &str, duration_secs: f64) {
+        let mut guard = self
+            .data_feed_lease_duration_seconds
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        guard
+            .entry(backend.to_string())
+            .or_default()
+            .observe(duration_secs);
+    }
+
+    /// Increments `evento_data_feed_stream_bytes_total{direction}` (`tx` or `rx`).
+    pub fn record_data_feed_stream_bytes(&self, direction: &str, bytes: u64) {
+        if bytes == 0 {
+            return;
+        }
+        let mut guard = self
+            .data_feed_stream_bytes_total
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard.entry(direction.to_string()).or_insert(0) += bytes;
     }
 
     /// Renders all metrics in Prometheus text exposition format (`0.0.4`).
@@ -566,6 +666,103 @@ impl PrometheusMetrics {
             self.lost_shards_total.load(Ordering::Relaxed)
         );
 
+        let _ = writeln!(
+            out,
+            "# HELP evento_data_feed_rows_leased_total Total data feed rows leased to workers by namespace and source"
+        );
+        let _ = writeln!(out, "# TYPE evento_data_feed_rows_leased_total counter");
+        for (k, v) in self
+            .data_feed_rows_leased_total
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+        {
+            let _ = writeln!(
+                out,
+                "evento_data_feed_rows_leased_total{{namespace=\"{}\",source=\"{}\"}} {}",
+                escape_label_value(&k.namespace),
+                escape_label_value(&k.source),
+                v
+            );
+        }
+
+        let _ = writeln!(
+            out,
+            "# HELP evento_data_feed_cache_requests_total Worker data feed cache lookups by result"
+        );
+        let _ = writeln!(out, "# TYPE evento_data_feed_cache_requests_total counter");
+        for (result, v) in self
+            .data_feed_cache_requests_total
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+        {
+            let _ = writeln!(
+                out,
+                "evento_data_feed_cache_requests_total{{result=\"{}\"}} {}",
+                escape_label_value(result),
+                v
+            );
+        }
+
+        let _ = writeln!(
+            out,
+            "# HELP evento_data_feed_lease_duration_seconds Database lease batch claim latency in seconds"
+        );
+        let _ = writeln!(
+            out,
+            "# TYPE evento_data_feed_lease_duration_seconds histogram"
+        );
+        for (backend, hist) in self
+            .data_feed_lease_duration_seconds
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+        {
+            let be = escape_label_value(backend);
+            for (idx, bound) in LEASE_HISTOGRAM_BUCKETS.iter().enumerate() {
+                let _ = writeln!(
+                    out,
+                    "evento_data_feed_lease_duration_seconds_bucket{{backend=\"{be}\",le=\"{bound}\"}} {}",
+                    hist.bucket_counts[idx]
+                );
+            }
+            let _ = writeln!(
+                out,
+                "evento_data_feed_lease_duration_seconds_bucket{{backend=\"{be}\",le=\"+Inf\"}} {}",
+                hist.count
+            );
+            let _ = writeln!(
+                out,
+                "evento_data_feed_lease_duration_seconds_sum{{backend=\"{be}\"}} {:.6}",
+                hist.sum
+            );
+            let _ = writeln!(
+                out,
+                "evento_data_feed_lease_duration_seconds_count{{backend=\"{be}\"}} {}",
+                hist.count
+            );
+        }
+
+        let _ = writeln!(
+            out,
+            "# HELP evento_data_feed_stream_bytes_total Total bytes streamed for data feeds by direction"
+        );
+        let _ = writeln!(out, "# TYPE evento_data_feed_stream_bytes_total counter");
+        for (direction, v) in self
+            .data_feed_stream_bytes_total
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+        {
+            let _ = writeln!(
+                out,
+                "evento_data_feed_stream_bytes_total{{direction=\"{}\"}} {}",
+                escape_label_value(direction),
+                v
+            );
+        }
+
         out
     }
 }
@@ -645,6 +842,12 @@ mod tests {
         prom.add_retention_pruned(3);
         prom.set_sled_runs_stored(7);
         prom.set_process_resources(12.5, 1024, 4096);
+        prom.record_data_feed_rows_leased("orders", "customers", 5000);
+        prom.record_data_feed_cache_request("hit_local", 2);
+        prom.record_data_feed_cache_request("miss", 1);
+        prom.observe_data_feed_lease_duration("postgres", 0.002);
+        prom.record_data_feed_stream_bytes("tx", 65536);
+        prom.record_data_feed_stream_bytes("rx", 65536);
 
         let body = prom.render(&limiter);
         assert!(body.contains("# TYPE evento_runs_total counter"));
@@ -673,6 +876,16 @@ mod tests {
         assert!(body.contains("evento_sled_runs_stored 7"));
         assert!(body.contains("evento_retention_pruned_runs_total 3"));
         assert!(body.contains("evento_process_cpu_percent 12.5000"));
+        assert!(body.contains(
+            "evento_data_feed_rows_leased_total{namespace=\"orders\",source=\"customers\"} 5000"
+        ));
+        assert!(body.contains("evento_data_feed_cache_requests_total{result=\"hit_local\"} 2"));
+        assert!(body.contains("evento_data_feed_cache_requests_total{result=\"miss\"} 1"));
+        assert!(
+            body.contains("evento_data_feed_lease_duration_seconds_count{backend=\"postgres\"} 1")
+        );
+        assert!(body.contains("evento_data_feed_stream_bytes_total{direction=\"tx\"} 65536"));
+        assert!(body.contains("evento_data_feed_stream_bytes_total{direction=\"rx\"} 65536"));
         assert!(
             !body.contains("run_id="),
             "run_id must never appear as a metric label"

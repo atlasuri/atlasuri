@@ -12,6 +12,7 @@ import type {
 import { AppShell, type ActiveTab } from '@/components/AppShell';
 import { ClusterPage } from '@/pages/ClusterPage';
 import { DashboardPage } from '@/pages/DashboardPage';
+import { DataSourcesPage } from '@/pages/DataSourcesPage';
 import { ProfilesPage } from '@/pages/ProfilesPage';
 import { RunsPage } from '@/pages/RunsPage';
 import { TestCasesPage } from '@/pages/TestCasesPage';
@@ -32,6 +33,9 @@ function parseLocationRoute(): RouteState {
   if (path === '/testcases') {
     return { tab: 'testcases', runId: null };
   }
+  if (path === '/data-sources') {
+    return { tab: 'datasources', runId: null };
+  }
   if (path === '/runs') {
     return { tab: 'runs', runId: null };
   }
@@ -46,6 +50,7 @@ function buildRoutePath(tab: ActiveTab, runId: string | null): string {
   if (tab === 'dashboard') return '/';
   if (tab === 'cluster') return '/cluster';
   if (tab === 'testcases') return '/testcases';
+  if (tab === 'datasources') return '/data-sources';
   if (tab === 'profiles') return '/profiles';
   if (runId) return `/runs/${encodeURIComponent(runId)}`;
   return '/runs';
@@ -238,6 +243,8 @@ export function App() {
         />
       ) : activeTab === 'testcases' ? (
         <TestCasesPage onInspectRun={handleInspectRunFromDashboard} />
+      ) : activeTab === 'datasources' ? (
+        <DataSourcesPage />
       ) : activeTab === 'profiles' ? (
         <ProfilesPage />
       ) : (

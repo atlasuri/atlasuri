@@ -84,6 +84,7 @@ fn exec_ctx(data: &AppState) -> TestExecutionContext {
         testcases: Arc::clone(&data.testcases),
         limiter: Arc::clone(&data.limiter),
         prometheus: Some(Arc::clone(&data.prometheus)),
+        run_runtime: Some(data.run_runtime_handle()),
     }
 }
 

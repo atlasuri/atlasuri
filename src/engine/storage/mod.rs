@@ -151,6 +151,44 @@ pub struct RunArtifactRecord {
     pub uncompressed_size: usize,
 }
 
+/// Registered content-addressed dataset metadata row inside `data_sources`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DataSourceRecord {
+    pub id: String,
+    pub name: String,
+    pub namespace: String,
+    pub format: String,
+    pub file_path: String,
+    pub sha256: String,
+    pub row_count: u64,
+    pub byte_size: u64,
+    pub headers_json: String,
+    pub tags_json: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Durable HA lease cursor record inside `data_feed_leases`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DataFeedLeaseRecord {
+    pub run_id: String,
+    pub source_name: String,
+    pub file_sha256: String,
+    pub rng_seed: u64,
+    pub next_cursor: u64,
+    pub total_scheduled: u64,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Result of an atomic `claim_data_feed_batch` cursor advance.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DataFeedBatchClaim {
+    pub start_cursor: u64,
+    pub end_cursor: u64,
+    pub total_scheduled: u64,
+    pub exhausted: bool,
+}
+
 /// Authoritative control-plane persistence contract (runs, shards, leases, node liveness).
 #[async_trait]
 pub trait ControlPlaneStore: Send + Sync {

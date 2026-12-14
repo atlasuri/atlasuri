@@ -324,6 +324,7 @@ impl Compiler {
             plan_variables,
             tasks,
             validation: plan.validation.clone(),
+            rng_seed: rand::random::<u64>(),
             metadata: PlanMetadata {
                 submitted_at: Utc::now(),
                 description: plan.description.clone(),

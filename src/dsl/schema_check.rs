@@ -138,6 +138,11 @@ const DATA_SOURCE_KEYS: &[&str] = &[
     "path",
     "sampling",
     "cache",
+    "sample_size",
+    "max_uses",
+    "lease_batch_size",
+    "on_exhausted",
+    "seed",
     "fields",
 ];
 

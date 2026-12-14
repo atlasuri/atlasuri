@@ -59,6 +59,8 @@ pub struct ExecutionPlan {
     pub skip_observe: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub validation: Option<crate::dsl::dsl_parser::ValidationBlock>,
+    #[serde(default)]
+    pub rng_seed: u64,
     pub metadata: PlanMetadata,
 }
 

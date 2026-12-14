@@ -1258,4 +1258,64 @@ describe('Evento Admin UI App', () => {
     expect(screen.getByText('0..5')).toBeInTheDocument();
     expect(screen.getByText('5..10')).toBeInTheDocument();
   });
+
+  it('navigates to Data Sources tab, inspects sample rows, and surfaces 409 delete conflict', async () => {
+    const user = userEvent.setup();
+    const baseImpl = fetchMock.getMockImplementation()!;
+    const mockDs = {
+      id: 'ds-123',
+      name: 'users_prod',
+      namespace: 'orders',
+      format: 'csv',
+      sha256: 'a'.repeat(64),
+      row_count: 1500,
+      byte_size: 4096,
+      headers: ['id', 'email'],
+      tags: ['prod'],
+      created_at: '2026-12-13T00:00:00Z',
+      updated_at: '2026-12-13T00:00:00Z',
+    };
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.startsWith('/api/v1/data-sources?sample_rows') || url === '/api/v1/data-sources/users_prod?sample_rows=5') {
+        return jsonResponse({
+          data_source: mockDs,
+          headers: ['id', 'email'],
+          inferred_schema: { id: 'string', email: 'string' },
+          sample_rows: [{ id: '00123', email: 'alice@example.com' }],
+          sampled_count: 1,
+          capped: false,
+        });
+      }
+      if (url === '/api/v1/data-sources' && (!init?.method || init.method === 'GET')) {
+        return jsonResponse({ data_sources: [mockDs], total: 1 });
+      }
+      if (url === '/api/v1/data-sources/ds-123' && init?.method === 'DELETE') {
+        return new Response(
+          JSON.stringify({
+            error: "Data source 'users_prod' is referenced by an active run and cannot be deleted",
+            code: 'data_source_in_use',
+          }),
+          { status: 409, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return baseImpl(input, init);
+    });
+
+    renderApp();
+    await screen.findAllByText('payments/checkout');
+    await user.click(screen.getByRole('button', { name: 'Data Sources' }));
+
+    expect(await screen.findByText('users_prod')).toBeInTheDocument();
+    expect(screen.getByText('dataset://users_prod')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Inspect users_prod' }));
+    expect(await screen.findByText(/Preview: users_prod/)).toBeInTheDocument();
+    expect(screen.getByText(/alice@example\.com/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Delete users_prod' }));
+    expect(
+      await screen.findByText(/referenced by an active run and cannot be deleted/),
+    ).toBeInTheDocument();
+  });
 });

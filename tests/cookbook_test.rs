@@ -1108,7 +1108,7 @@ fn cookbook_doc_index_consistency() {
 
     // Every recipe YAML under cookbook/recipes/05_data_sources must be linked in both COOKBOOK.md and ch5_md
     let ch5_recipes = collect_yaml_files(&root.join("cookbook/recipes/05_data_sources"));
-    assert_eq!(ch5_recipes.len(), 8, "Expected 8 Chapter 5 recipe files");
+    assert_eq!(ch5_recipes.len(), 9, "Expected 9 Chapter 5 recipe files");
 
     for recipe_path in &ch5_recipes {
         let fname = recipe_path.file_name().unwrap().to_str().unwrap();
@@ -2571,6 +2571,41 @@ async fn cookbook_chapter_05_recipes_execute_and_assert() {
             );
         }
     }
+
+    // Recipe 09: Memory-mapped CSV deterministic sample_size + max_uses + on_exhausted: stop_vu
+    let (state, results, _) = run_recipe(
+        "cookbook/recipes/05_data_sources/09_mmap_sampling_max_uses_and_dataset_uri.yaml",
+        Some(&httpbin_base),
+    )
+    .await;
+    assert_all_steps_succeeded(
+        "05_data_sources/09_mmap_sampling_max_uses_and_dataset_uri",
+        &state,
+        &results,
+    );
+    let sampled_posts: Vec<&StepResult> = results
+        .iter()
+        .filter(|r| r.step_name == "post_sampled_account")
+        .collect();
+    assert_eq!(
+        sampled_posts.len(),
+        4,
+        "sample_size: 2 * max_uses: 2 must yield exactly 4 total dispatches before stop_vu"
+    );
+    let mut code_counts: HashMap<&str, usize> = HashMap::new();
+    for r in &sampled_posts {
+        let code = r
+            .context_after
+            .get("echo_code")
+            .map(String::as_str)
+            .unwrap();
+        *code_counts.entry(code).or_insert(0) += 1;
+    }
+    assert_eq!(code_counts.len(), 2);
+    assert!(
+        code_counts.values().all(|&c| c == 2),
+        "each sampled row must be dispatched exactly max_uses=2 times: {code_counts:?}"
+    );
 
     server_handle.stop(true).await;
 }

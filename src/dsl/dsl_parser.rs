@@ -242,7 +242,7 @@ pub struct RampUpConfig {
 // =============================================================================
 
 /// External data source definition (§4.2, §4.3).
-#[derive(Debug, Deserialize, Serialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone, Default)]
 pub struct DataSource {
     /// Unique name for this data source.
     pub name: String,
@@ -263,7 +263,7 @@ pub struct DataSource {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
 
-    /// File path for csv/json sources (§4.2).
+    /// File path or `dataset://<id_or_name>` URI for csv/json sources (§4.2).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
 
@@ -274,6 +274,26 @@ pub struct DataSource {
     /// Whether to cache the data source (§4.2).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache: Option<bool>,
+
+    /// Optional unique subset size sampled deterministically from the feed (§4.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_size: Option<usize>,
+
+    /// Maximum times each sampled row may be dispatched globally across all VUs/workers (§4.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_uses: Option<u8>,
+
+    /// Batch size claimed per Manager DB lease in distributed runs (default: 5000) (§4.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_batch_size: Option<usize>,
+
+    /// Behavior when `max_uses` is exhausted: `stop_vu` | `fail` (§4.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_exhausted: Option<String>,
+
+    /// Optional deterministic RNG seed override for sampling and shuffling (§4.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
 
     /// For faker generator: field definitions (§4.3).
     #[serde(skip_serializing_if = "Option::is_none")]

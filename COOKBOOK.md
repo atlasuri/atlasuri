@@ -122,7 +122,7 @@ Before authoring or modifying any eDSL plan, verify these high-impact rules:
 | `4.9` | Multi-VU Chaos Load Error Budget & SLA | 5 VUs, `duration`, `0.2` chaos + `uniform` latency, `business_rules` | [`09_chaos_load_sla_error_budget.yaml`](./cookbook/recipes/04_mocking_chaos/09_chaos_load_sla_error_budget.yaml) | `Verified` |
 | `4.10` | Pre-Implementation Distributed Saga | `402` payment failure → inventory release + Kafka `orders.cancelled` | [`10_pre_implementation_saga_compensation.yaml`](./cookbook/recipes/04_mocking_chaos/10_pre_implementation_saga_compensation.yaml) | `Verified` |
 
-### [Chapter 5 — Data Sources & Referential Integrity](./docs/cookbook/05_data_sources.md) *(8/8 Verified)*
+### [Chapter 5 — Data Sources & Referential Integrity](./docs/cookbook/05_data_sources.md) *(9/9 Verified)*
 
 | ID | Recipe | Features Combined | YAML Fixture | Status |
 |----|--------|-------------------|--------------|--------|
@@ -134,6 +134,7 @@ Before authoring or modifying any eDSL plan, verify these high-impact rules:
 | `5.6` | Full Dataset Access (`data_source_rows` & `$data_sources`) | Rhai `data_source_len`/`data_source_rows`, `loop.from: "${$data_sources.events}"` | [`06_data_source_full_dataset_rhai_and_direct.yaml`](./cookbook/recipes/05_data_sources/06_data_source_full_dataset_rhai_and_direct.yaml) | `Verified` |
 | `5.7` | Chained `faker -> faker` & Whole-Row Binding | Two-hop `from_source(...)`, `${events}` whole JSON row embedding | [`07_full_row_object_and_chained_faker.yaml`](./cookbook/recipes/05_data_sources/07_full_row_object_and_chained_faker.yaml) | `Verified` |
 | `5.8` | Postgres `database` Seeding & `JSONB` Join | SQL seeding (`shuffle`), `JSONB` `from_source(pg_customers.metadata.region)`, redaction | [`08_postgres_database_data_source.yaml`](./cookbook/recipes/05_data_sources/08_postgres_database_data_source.yaml) | `Verified` |
+| `5.9` | Memory-Mapped Sampling, `max_uses` & `dataset://` | `sample_size`, `max_uses`, `lease_batch_size`, `on_exhausted: stop_vu`, MCP discovery | [`09_mmap_sampling_max_uses_and_dataset_uri.yaml`](./cookbook/recipes/05_data_sources/09_mmap_sampling_max_uses_and_dataset_uri.yaml) | `Verified` |
 
 ### [Chapter 6 — Multi-Protocol Orchestration](./docs/cookbook/06_multi_protocol_orchestration.md) *(8/8 Verified)*
 

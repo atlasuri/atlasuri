@@ -92,8 +92,12 @@ WARNING: PostgreSQL Flexible `B1ms` has `max_connections` = 50. 2 Managers with 
    2. Load balancer: SNAT connection count, allocated SNAT ports, used SNAT ports.
    3. VM: CPU credits remaining.
    4. Functions: execution count, instance count, HTTP 429 and 5xx.
+5. Import `deploy/grafana/evento-dashboard.json` (includes the **"Data Feeds & Worker Cache"** row for `evento_data_feed_rows_leased_total`, `evento_data_feed_cache_requests_total`, `evento_data_feed_lease_duration_seconds`, and `evento_data_feed_stream_bytes_total`) and apply `deploy/grafana/evento-alerts.yaml`.
+6. **Multi-Manager HA Data Feeds (`EVENTO_FEED_STORE_URL` / RWX PVC):**
+   1. Set `EVENTO_FEED_STORE_URL=az://<container>/<prefix>` (backed by Azure Blob Storage via Managed/Workload Identity) or mount an Azure Files ReadWriteMany (RWX) PVC at `EVENTO_FEEDS_DIR=/var/lib/evento/feeds` on Managers (and optional ReadOnlyMany `EVENTO_SHARED_FEEDS_DIR` on Workers to eliminate `StreamDataSource` gRPC egress).
+   2. Set `EVENTO_MAX_FEED_BYTES` (default `2147483648`, 2 GiB) for large uploaded datasets via `POST /api/v1/data-sources`.
 
-NOTE: Workers have no HTTP port. Worker step metrics reach the Manager through heartbeats. Worker CPU and memory come from cAdvisor and kube-state-metrics.
+NOTE: Workers have no HTTP port. Worker step metrics (and `evento_data_feed_cache_requests_total` / `evento_data_feed_stream_bytes_total{direction="rx"}` counters) reach the Manager through heartbeats. Worker CPU and memory come from cAdvisor and kube-state-metrics.
 
 ### 5.2 Profiling
 

@@ -87,5 +87,7 @@ Next steps:
        ./scripts/kind-smoke.sh
   2. Open Admin UI locally:
        kubectl -n evento port-forward svc/evento-manager 8080:8080
-     Then visit http://127.0.0.1:8080 and open the Cluster tab.
+     Then visit http://127.0.0.1:8080 and open the Cluster or Data Sources tab.
+  3. Optional Grafana observability:
+       Import deploy/grafana/evento-dashboard.json and apply deploy/grafana/evento-alerts.yaml.
 EOF

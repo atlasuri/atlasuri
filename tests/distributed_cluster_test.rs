@@ -565,8 +565,8 @@ scenario:
         .unwrap()
         .into_inner();
     assert!(claimed.has_shard);
-    assert_eq!(claimed.artifacts.len(), 1);
-    assert_eq!(claimed.artifacts[0].artifact_name, "ds:codes");
+    assert_eq!(claimed.data_feeds.len(), 1);
+    assert_eq!(claimed.data_feeds[0].source_name, "codes");
     assert!(
         !bundle_contains_forbidden_keys(&claimed.scoped_bundle_json),
         "scoped bundle must never include DATABASE_URL or EVENTO_MASTER_KEY"
@@ -587,6 +587,7 @@ scenario:
             step_traces_truncated: false,
             final_metric_buckets: Vec::new(),
             final_step_traces: Vec::new(),
+            feed_metrics: None,
         })
         .await
         .unwrap();
@@ -1235,6 +1236,9 @@ async fn test_cluster_topology_rest_shards_prometheus_and_mcp() {
             version: env!("CARGO_PKG_VERSION").to_string(),
         })),
         metrics_history: Arc::new(RwLock::new(VecDeque::new())),
+        feed_store: Arc::new(
+            evento::engine::feed_store::FeedStore::from_env(store.data_dir()).unwrap(),
+        ),
         store: Arc::clone(&store),
         profiles: Arc::clone(&profiles),
         testcases: Arc::clone(&testcases),
@@ -1244,6 +1248,7 @@ async fn test_cluster_topology_rest_shards_prometheus_and_mcp() {
         retention_ttl: None,
         retention_max_runs: None,
         distributed_dispatch: false,
+        run_runtime: evento::engine::manager::multi_thread_runtime_handle(),
     });
     let app =
         test::init_service(App::new().app_data(state).configure(configure_admin_routes)).await;

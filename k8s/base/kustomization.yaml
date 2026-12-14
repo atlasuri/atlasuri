@@ -9,3 +9,4 @@ resources:
   - manager-deployment.yaml
   - manager-service.yaml
   - worker-deployment.yaml
+  - grafana-dashboard-configmap.yaml

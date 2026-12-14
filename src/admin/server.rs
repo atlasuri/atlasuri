@@ -5,6 +5,7 @@ use crate::cluster::manager_grpc::{ManagerGrpcService, serve_manager_grpc};
 use crate::cluster::worker_agent::{WorkerAgent, WorkerAgentConfig};
 use crate::cluster::{ClusterServerConfig, LEADER_LEASE_TTL_SECS, LEASE_RETENTION, local_hostname};
 use crate::engine::config::StorageConfig;
+use crate::engine::feed_store::FeedStore;
 use crate::engine::storage::ControlPlaneStore;
 use crate::engine::storage::sql_store::{SqlStore, StorageBackendKind};
 use crate::mcp::server::{McpBackend, McpServer, McpTransport};
@@ -153,6 +154,7 @@ pub struct AppState {
     pub status: Arc<RwLock<SystemStatus>>,
     pub metrics_history: Arc<RwLock<VecDeque<SystemMetricSnapshot>>>,
     pub store: Arc<SqlStore>,
+    pub feed_store: Arc<FeedStore>,
     pub profiles: Arc<SledProfileStore>,
     pub testcases: Arc<SledTestCaseStore>,
     pub limiter: Arc<RunLimiter>,
@@ -161,6 +163,20 @@ pub struct AppState {
     pub retention_ttl: Option<Duration>,
     pub retention_max_runs: Option<usize>,
     pub distributed_dispatch: bool,
+    pub run_runtime: tokio::runtime::Handle,
+}
+
+impl AppState {
+    /// Returns a multi-threaded Tokio runtime handle for dispatching background `RunManager` tasks
+    /// safely from single-threaded Actix-web HTTP worker threads.
+    #[must_use]
+    pub fn run_runtime_handle(&self) -> tokio::runtime::Handle {
+        if self.run_runtime.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
+            self.run_runtime.clone()
+        } else {
+            crate::engine::manager::multi_thread_runtime_handle()
+        }
+    }
 }
 
 #[get("/health")]
@@ -276,6 +292,7 @@ pub async fn start_admin_server(
     info!("Starting Evento Admin UI & API on http://{}:{}", host, port);
 
     let sql_store = Arc::new(SqlStore::connect(&config).await?);
+    let feed_store = Arc::new(FeedStore::from_env(sql_store.data_dir())?);
     let profile_store = Arc::new(SledProfileStore::new(sql_store.clone())?);
     let testcase_store = Arc::new(SledTestCaseStore::new(sql_store.clone()));
     let limiter = Arc::new(RunLimiter::new(
@@ -321,7 +338,8 @@ pub async fn start_admin_server(
         coordinator.clone(),
         cluster.worker_token.clone(),
         Some(prometheus.clone()),
-    );
+    )
+    .with_feed_store(Arc::clone(&feed_store));
     let grpc_cancel = cluster_cancel.clone();
     tokio::spawn(async move {
         if let Err(e) = serve_manager_grpc(grpc_listener, grpc_service, grpc_cancel).await {
@@ -410,11 +428,13 @@ pub async fn start_admin_server(
     }
 
     let metrics_history = Arc::new(RwLock::new(VecDeque::with_capacity(720)));
+    let run_runtime = crate::engine::manager::multi_thread_runtime_handle();
 
     let app_state = web::Data::new(AppState {
         status: shared_status.clone(),
         metrics_history: metrics_history.clone(),
         store: sql_store.clone(),
+        feed_store: feed_store.clone(),
         profiles: profile_store.clone(),
         testcases: testcase_store.clone(),
         limiter: limiter.clone(),
@@ -423,6 +443,7 @@ pub async fn start_admin_server(
         retention_ttl: config.retention_ttl,
         retention_max_runs: config.retention_max_runs,
         distributed_dispatch: true,
+        run_runtime: run_runtime.clone(),
     });
 
     let scheduler_coord = coordinator.clone();
@@ -433,6 +454,7 @@ pub async fn start_admin_server(
         testcases: testcase_store.clone(),
         limiter: limiter.clone(),
         prometheus: Some(prometheus.clone()),
+        run_runtime: Some(run_runtime),
     });
     tokio::spawn(async move {
         scheduler

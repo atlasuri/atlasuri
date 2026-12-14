@@ -50,6 +50,9 @@ fn make_app_state(
             version: env!("CARGO_PKG_VERSION").to_string(),
         })),
         metrics_history: Arc::new(RwLock::new(VecDeque::<SystemMetricSnapshot>::new())),
+        feed_store: Arc::new(
+            evento::engine::feed_store::FeedStore::from_env(store.data_dir()).unwrap(),
+        ),
         store,
         profiles,
         testcases,
@@ -59,6 +62,7 @@ fn make_app_state(
         retention_ttl: None,
         retention_max_runs: None,
         distributed_dispatch: false,
+        run_runtime: evento::engine::manager::multi_thread_runtime_handle(),
     });
     (state, temp)
 }
@@ -517,6 +521,7 @@ scenario:
         testcases: Arc::clone(&state.testcases),
         limiter: Arc::clone(&state.limiter),
         prometheus: Some(Arc::clone(&state.prometheus)),
+        run_runtime: Some(state.run_runtime_handle()),
     };
     let scheduler = TestScheduler::new(ctx).with_retry_backoff_ms(vec![5, 5]);
 
@@ -611,6 +616,7 @@ scenario:
         testcases: Arc::clone(&state.testcases),
         limiter: Arc::new(RunLimiter::new(0, 0)),
         prometheus: Some(Arc::clone(&state.prometheus)),
+        run_runtime: Some(state.run_runtime_handle()),
     };
     let sat_sched = TestScheduler::new(saturated_ctx).with_retry_backoff_ms(vec![5, 5]);
     let mut th_sched = state.testcases.get_schedule(&cron_sched.id).unwrap();
