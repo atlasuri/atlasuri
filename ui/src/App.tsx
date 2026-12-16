@@ -1,16 +1,20 @@
 import * as React from 'react';
 import {
   fetchAllRuns,
+  fetchConcurrencySettings,
   fetchMetricsHistory,
   fetchSystemStatus,
 } from '@/api/client';
 import type {
+  ConcurrencySettings,
   RunDetail,
   SystemMetricSnapshot,
   SystemStatus,
 } from '@/api/types';
 import { AppShell, type ActiveTab } from '@/components/AppShell';
+import { parseRunState } from '@/lib/format';
 import { ClusterPage } from '@/pages/ClusterPage';
+import { ComparePage, type ComparePreset } from '@/pages/ComparePage';
 import { DashboardPage } from '@/pages/DashboardPage';
 import { DataSourcesPage } from '@/pages/DataSourcesPage';
 import { ProfilesPage } from '@/pages/ProfilesPage';
@@ -26,6 +30,9 @@ function parseLocationRoute(): RouteState {
   const path = window.location.pathname;
   if (path === '/cluster') {
     return { tab: 'cluster', runId: null };
+  }
+  if (path === '/compare') {
+    return { tab: 'compare', runId: null };
   }
   if (path === '/profiles') {
     return { tab: 'profiles', runId: null };
@@ -49,6 +56,7 @@ function parseLocationRoute(): RouteState {
 function buildRoutePath(tab: ActiveTab, runId: string | null): string {
   if (tab === 'dashboard') return '/';
   if (tab === 'cluster') return '/cluster';
+  if (tab === 'compare') return '/compare';
   if (tab === 'testcases') return '/testcases';
   if (tab === 'datasources') return '/data-sources';
   if (tab === 'profiles') return '/profiles';
@@ -73,6 +81,8 @@ export function App() {
 
   const [status, setStatus] = React.useState<SystemStatus | null>(null);
   const [statusError, setStatusError] = React.useState<string | null>(null);
+  const [concurrencySettings, setConcurrencySettings] =
+    React.useState<ConcurrencySettings | null>(null);
   const [metricsHistory, setMetricsHistory] = React.useState<
     SystemMetricSnapshot[]
   >([]);
@@ -80,6 +90,9 @@ export function App() {
   const [runsLoading, setRunsLoading] = React.useState(false);
   const [runsError, setRunsError] = React.useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = React.useState(false);
+  const [comparePreset, setComparePreset] = React.useState<ComparePreset | null>(
+    null,
+  );
 
   // Sync theme class with document root
   React.useEffect(() => {
@@ -132,6 +145,17 @@ export function App() {
     }
   }, []);
 
+  const loadConcurrencySettings = React.useCallback(async (signal?: AbortSignal) => {
+    try {
+      const next = await fetchConcurrencySettings(signal);
+      if (!signal?.aborted) {
+        setConcurrencySettings(next);
+      }
+    } catch {
+      // Preserve last loaded limits on transient failure
+    }
+  }, []);
+
   const loadMetrics = React.useCallback(async (signal?: AbortSignal) => {
     try {
       const next = await fetchMetricsHistory(signal);
@@ -168,16 +192,18 @@ export function App() {
   React.useEffect(() => {
     const controller = new AbortController();
     void loadStatus(controller.signal);
+    void loadConcurrencySettings(controller.signal);
     void loadMetrics(controller.signal);
     void loadRuns(controller.signal);
     return () => controller.abort();
-  }, [loadStatus, loadMetrics, loadRuns]);
+  }, [loadStatus, loadConcurrencySettings, loadMetrics, loadRuns]);
 
   // Periodic polling matching backend intervals (3s status, 10s metrics)
   React.useEffect(() => {
     if (!autoRefresh) return;
     const statusTimer = window.setInterval(() => {
       void loadStatus();
+      void loadConcurrencySettings();
     }, 3000);
     const metricsTimer = window.setInterval(() => {
       void loadMetrics();
@@ -186,7 +212,20 @@ export function App() {
       window.clearInterval(statusTimer);
       window.clearInterval(metricsTimer);
     };
-  }, [autoRefresh, loadStatus, loadMetrics]);
+  }, [autoRefresh, loadStatus, loadConcurrencySettings, loadMetrics]);
+
+  const hasActiveRuns = React.useMemo(
+    () => runs.some((r) => parseRunState(r.state).isActive),
+    [runs],
+  );
+
+  React.useEffect(() => {
+    if (!autoRefresh || !hasActiveRuns) return;
+    const runsTimer = window.setInterval(() => {
+      void loadRuns();
+    }, 5000);
+    return () => window.clearInterval(runsTimer);
+  }, [autoRefresh, hasActiveRuns, loadRuns]);
 
   // Refresh runs list when switching to the runs tab
   const handleSelectTab = React.useCallback(
@@ -207,11 +246,19 @@ export function App() {
     [navigate, loadRuns],
   );
 
+  const handleOpenCompare = React.useCallback(
+    (preset: ComparePreset) => {
+      setComparePreset(preset);
+      navigate('compare', null);
+    },
+    [navigate],
+  );
+
   const handleManualRefresh = React.useCallback(async () => {
     setIsRefreshing(true);
-    await Promise.all([loadStatus(), loadMetrics(), loadRuns()]);
+    await Promise.all([loadStatus(), loadConcurrencySettings(), loadMetrics(), loadRuns()]);
     setIsRefreshing(false);
-  }, [loadStatus, loadMetrics, loadRuns]);
+  }, [loadStatus, loadConcurrencySettings, loadMetrics, loadRuns]);
 
   return (
     <AppShell
@@ -232,6 +279,8 @@ export function App() {
           status={status}
           metricsHistory={metricsHistory}
           recentRuns={runs}
+          concurrencySettings={concurrencySettings}
+          onConcurrencySettingsUpdated={setConcurrencySettings}
           onInspectRun={handleInspectRunFromDashboard}
           onViewAllRuns={() => handleSelectTab('runs')}
           onOpenCluster={() => handleSelectTab('cluster')}
@@ -241,8 +290,13 @@ export function App() {
           autoRefresh={autoRefresh}
           onInspectRun={handleInspectRunFromDashboard}
         />
+      ) : activeTab === 'compare' ? (
+        <ComparePage runs={runs} preset={comparePreset} />
       ) : activeTab === 'testcases' ? (
-        <TestCasesPage onInspectRun={handleInspectRunFromDashboard} />
+        <TestCasesPage
+          onInspectRun={handleInspectRunFromDashboard}
+          onOpenCompare={handleOpenCompare}
+        />
       ) : activeTab === 'datasources' ? (
         <DataSourcesPage />
       ) : activeTab === 'profiles' ? (
@@ -253,9 +307,13 @@ export function App() {
           loading={runsLoading}
           error={runsError}
           selectedRunId={selectedRunId}
+          defaultLiveInterval={status?.live_stats_interval}
           onSelectRun={(id) => navigate('runs', id)}
           onRefreshRuns={() => void loadRuns()}
           onNavigateTab={handleSelectTab}
+          onCompareRuns={(leftId, rightId) =>
+            handleOpenCompare({ kind: 'run', leftId, rightId, autoRun: true })
+          }
         />
       )}
     </AppShell>

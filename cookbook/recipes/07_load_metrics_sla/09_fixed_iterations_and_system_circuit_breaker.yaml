@@ -1,0 +1,53 @@
+test: cookbook.load.fixed_iterations_and_circuit_breaker
+description: "Layer 9: Bounded config.iterations: 3 per VU paired with explicit system-failure moving-window circuit_breaker and business 404 tolerance"
+config:
+  mode: realtime
+  mock_strategy: required
+  virtual_users: 2
+  iterations: 3
+  timeout: 15s
+  strict_variables: true
+  trace_mode: full
+  circuit_breaker:
+    enabled: true
+    window: 15s
+    min_samples: 4
+    failure_rate_threshold: 0.5
+    consecutive_failures: 3
+
+scenario:
+  - name: fetch_or_tolerate_404
+    description: Handle expected 404 business misses cleanly while system circuit_breaker stays armed for 5xx outages
+    protocol: http
+    endpoint: https://catalog.internal.example/v1/items
+    method: GET
+    expected_status: [200, 404]
+    mock:
+      responses:
+        - status: 200
+          body:
+            found: true
+        - status: 404
+          body:
+            found: false
+      on_exhausted: cycle
+    validate:
+      - response.status in [200, 404]
+    track_metric:
+      name: catalog_probe_ok
+      value: "response.status == 200 || response.status == 404"
+
+validation:
+  business_rules:
+    - name: fixed_iterations_total_steps
+      operator: "=="
+      threshold: 6.0
+      actual: "metrics.passed_steps"
+    - name: zero_unrecovered_errors
+      operator: "=="
+      threshold: 0.0
+      actual: "metrics.unrecovered_failures"
+    - name: probe_sla_100pct
+      operator: "=="
+      threshold: 1.0
+      actual: "metrics.catalog_probe_ok_rate"

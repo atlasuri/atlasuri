@@ -1,6 +1,9 @@
 use crate::engine::state::{CustomMetricSummary, RunOperationalStats, StepResult, StepStatus};
-use crate::metrics::{FailureDetail, MetricAcc, RunSummary, ScalarStats};
+use crate::metrics::{
+    FailureDetail, FailureGroup, FailureGroupAggregator, MetricAcc, RunSummary, ScalarStats,
+};
 use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
 use hdrhistogram::Histogram;
 use hdrhistogram::serialization::{Deserializer, Serializer, V2DeflateSerializer};
 use serde::{Deserialize, Serialize};
@@ -156,6 +159,7 @@ struct CollectorInner {
     drained_unrecovered_reported: usize,
     custom_metrics: BTreeMap<String, MetricAcc>,
     failures: Vec<FailureDetail>,
+    failure_groups: FailureGroupAggregator,
     failure_sig_counts: HashMap<(String, String), usize>,
     stored_trace_count: usize,
     step_traces_truncated: bool,
@@ -191,6 +195,7 @@ impl StepTelemetryCollector {
                 drained_unrecovered_reported: 0,
                 custom_metrics: BTreeMap::new(),
                 failures: Vec::new(),
+                failure_groups: FailureGroupAggregator::default(),
                 failure_sig_counts: HashMap::new(),
                 stored_trace_count: 0,
                 step_traces_truncated: false,
@@ -245,8 +250,14 @@ impl StepTelemetryCollector {
                 inner.passed_steps += 1;
                 false
             }
-            StepStatus::Failed(_) => {
+            StepStatus::Failed(reason) => {
                 inner.failed_steps += 1;
+                inner.failure_groups.record(
+                    Some(&step_label),
+                    reason,
+                    Some(result.vu_id),
+                    Some(result.executed_at),
+                );
                 true
             }
         };
@@ -385,6 +396,13 @@ impl StepTelemetryCollector {
         }
     }
 
+    /// Returns `(passed_steps, failed_steps)` accumulated so far.
+    #[must_use]
+    pub fn step_totals(&self) -> (usize, usize) {
+        let inner = self.lock_inner();
+        (inner.passed_steps, inner.failed_steps)
+    }
+
     /// Returns `(steps_passed, steps_failed, avg_latency_ms)` recorded for `vu_id`.
     #[must_use]
     pub fn vu_step_counts(&self, vu_id: u32) -> (usize, usize, f64) {
@@ -420,6 +438,29 @@ impl StepTelemetryCollector {
 
     pub fn is_truncated(&self) -> bool {
         self.lock_inner().step_traces_truncated
+    }
+
+    /// Records a non-step VU, circuit-breaker, or business-rule failure into deduplicated groups.
+    pub fn record_non_step_failure(
+        &self,
+        raw_message: &str,
+        vu_id: Option<u32>,
+        seen_at: Option<DateTime<Utc>>,
+    ) {
+        self.lock_inner()
+            .failure_groups
+            .record(None, raw_message, vu_id, seen_at);
+    }
+
+    /// Merges pre-aggregated [`FailureGroup`] slices from remote worker shards.
+    pub fn merge_failure_groups(&self, groups: &[FailureGroup]) {
+        self.lock_inner().failure_groups.merge_groups(groups);
+    }
+
+    /// Returns a snapshot of accumulated [`FailureGroup`]s sorted by descending frequency.
+    #[must_use]
+    pub fn failure_groups(&self) -> Vec<FailureGroup> {
+        self.lock_inner().failure_groups.to_groups()
     }
 
     /// Returns how many `StepResult` trace rows were accepted for persistence.
@@ -616,6 +657,7 @@ impl StepTelemetryCollector {
                 p99_latency_ms: 0,
                 max_latency_ms: 0,
                 failures: inner.failures.clone(),
+                failure_groups: inner.failure_groups.to_groups(),
                 started_at,
                 completed_at,
                 elapsed_ms,
@@ -628,6 +670,11 @@ impl StepTelemetryCollector {
                 resolved_global_variables,
                 secret_variable_names,
                 step_traces_truncated,
+                is_live: false,
+                snapshot_at: None,
+                live_interval: None,
+                rolling_throughput_steps_per_sec: None,
+                progress: None,
             };
         }
 
@@ -650,6 +697,7 @@ impl StepTelemetryCollector {
             p99_latency_ms: inner.overall_histogram.value_at_quantile(0.99),
             max_latency_ms: inner.max_latency_ms,
             failures: inner.failures.clone(),
+            failure_groups: inner.failure_groups.to_groups(),
             started_at,
             completed_at,
             elapsed_ms,
@@ -662,6 +710,11 @@ impl StepTelemetryCollector {
             resolved_global_variables,
             secret_variable_names,
             step_traces_truncated,
+            is_live: false,
+            snapshot_at: None,
+            live_interval: None,
+            rolling_throughput_steps_per_sec: None,
+            progress: None,
         }
     }
 
@@ -728,6 +781,7 @@ mod tests {
             step_name: step_name.to_string(),
             retry_attempt,
             status,
+            failure_class: None,
             latency_ms,
             executed_at: Utc::now(),
             request: None,
@@ -968,5 +1022,45 @@ mod tests {
         assert_eq!(summary.failed_steps, 3);
         assert_eq!(summary.unrecovered_failures, 2);
         assert_eq!(collector.vu_step_counts(0), (1, 3, 14.0));
+    }
+
+    #[test]
+    fn test_trace_mode_off_populates_deduplicated_failure_groups() {
+        let collector = StepTelemetryCollector::new("off");
+        for vu in 0..10u32 {
+            let step = make_step(
+                vu,
+                0,
+                "t1",
+                "checkout",
+                1,
+                15,
+                StepStatus::Failed(format!(
+                    "HTTP 503 Unavailable req=550e8400-e29b-41d4-a716-44665544{:04x}",
+                    vu
+                )),
+            );
+            assert!(collector.record_step("https", step).is_none());
+        }
+        for vu in 10..15u32 {
+            let step = make_step(vu, 0, "t1", "checkout", 1, 8, StepStatus::Success);
+            assert!(collector.record_step("https", step).is_none());
+        }
+
+        let summary = collector.to_run_summary(None);
+        assert!(summary.failures.is_empty());
+        assert_eq!(summary.passed_steps, 5);
+        assert_eq!(summary.failed_steps, 10);
+        assert_eq!(summary.failure_groups.len(), 1);
+        assert_eq!(summary.failure_groups[0].count, 10);
+        assert_eq!(summary.failure_groups[0].affected_vu_count, 10);
+        assert_eq!(
+            summary.failure_groups[0].step_name.as_deref(),
+            Some("checkout")
+        );
+        assert_eq!(
+            summary.failure_groups[0].signature,
+            "HTTP 503 Unavailable req=<uuid>"
+        );
     }
 }

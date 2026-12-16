@@ -5,14 +5,28 @@ import {
   AlertTriangle,
   Ban,
   Check,
+  ChevronDown,
+  ChevronRight,
   Copy,
   GitBranch,
   Loader2,
   SlidersHorizontal,
   X,
 } from 'lucide-react';
-import { cancelRun, fetchRunResults, fetchRunShards, fetchRunSummary } from '@/api/client';
-import type { RunDetail, RunShardRecord, RunSummary, StepResult } from '@/api/types';
+import {
+  buildRunStreamUrl,
+  cancelRun,
+  fetchRunResults,
+  fetchRunShards,
+  fetchRunSummary,
+} from '@/api/client';
+import type {
+  LiveStatsInterval,
+  RunDetail,
+  RunShardRecord,
+  RunSummary,
+  StepResult,
+} from '@/api/types';
 import {
   LatencyPercentileIcon,
   ReplayTrafficIcon,
@@ -37,6 +51,13 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import {
   Table,
   TableBody,
   TableCell,
@@ -47,8 +68,14 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import {
+  computeStepSuccessPct,
+  computeVuPassFailBreakdown,
+  deduplicateLegacyFailureString,
+  formatAgeSeconds,
   formatBytes,
   formatDurationMs,
+  formatEtaMs,
+  formatFailureHeadline,
   formatTimestamp,
   parseRunState,
   vuStateToBadgeVariant,
@@ -60,8 +87,10 @@ import type { ActiveTab } from '@/components/AppShell';
 interface RunInspectorProps {
   run: RunDetail;
   allRuns: RunDetail[];
+  defaultLiveInterval?: LiveStatsInterval;
   onClose: () => void;
   onRunCancelled: () => void;
+  onRefreshRuns?: () => void;
   onSelectRun: (runId: string) => void;
   onQuickReplay: (run: RunDetail) => void;
   isQuickReplaying?: boolean;
@@ -69,11 +98,19 @@ interface RunInspectorProps {
   onNavigateTab?: (tab: ActiveTab) => void;
 }
 
+function intervalToMs(interval: LiveStatsInterval): number {
+  if (interval === '5m') return 300_000;
+  if (interval === '10m') return 600_000;
+  return 60_000;
+}
+
 export function RunInspector({
   run,
   allRuns,
+  defaultLiveInterval = '1m',
   onClose,
   onRunCancelled,
+  onRefreshRuns,
   onSelectRun,
   onQuickReplay,
   isQuickReplaying = false,
@@ -81,6 +118,7 @@ export function RunInspector({
   onNavigateTab,
 }: RunInspectorProps) {
   const [summary, setSummary] = React.useState<RunSummary | null>(null);
+  const [summaryError, setSummaryError] = React.useState<string | null>(null);
   const [results, setResults] = React.useState<StepResult[]>([]);
   const [shards, setShards] = React.useState<RunShardRecord[]>([]);
   const [loadingResults, setLoadingResults] = React.useState(false);
@@ -91,27 +129,60 @@ export function RunInspector({
   const [cancelOpen, setCancelOpen] = React.useState(false);
   const [cancelling, setCancelling] = React.useState(false);
   const [cancelError, setCancelError] = React.useState<string | null>(null);
+  const [liveInterval, setLiveInterval] = React.useState<LiveStatsInterval>(defaultLiveInterval);
+  const [hasCustomInterval, setHasCustomInterval] = React.useState(false);
+  const [streamState, setStreamState] = React.useState<
+    'idle' | 'connecting' | 'live' | 'fallback_polling' | 'closed'
+  >('idle');
+  const [lastSnapshotMs, setLastSnapshotMs] = React.useState<number | null>(null);
+  const [nowMs, setNowMs] = React.useState<number>(() => Date.now());
+  const prevRunIdRef = React.useRef<string | null>(null);
 
   const stateInfo = parseRunState(run.state);
 
   React.useEffect(() => {
+    if (!hasCustomInterval) {
+      setLiveInterval(defaultLiveInterval);
+    }
+  }, [defaultLiveInterval, hasCustomInterval]);
+
+  // Effect A (#30 fix): Fetch /summary, /results, and /shards on run switch OR state/completion transition.
+  React.useEffect(() => {
     const controller = new AbortController();
-    setSummary(null);
-    setResults([]);
-    setShards([]);
+    const isNewRun = prevRunIdRef.current !== run.run_id;
+    prevRunIdRef.current = run.run_id;
+
+    if (isNewRun) {
+      setSummary(null);
+      setResults([]);
+      setShards([]);
+      setLastSnapshotMs(null);
+    }
+    setSummaryError(null);
     setResultsError(null);
     setLoadingResults(true);
     setCancelError(null);
 
-    fetchRunSummary(run.run_id, controller.signal)
+    fetchRunSummary(
+      run.run_id,
+      controller.signal,
+      stateInfo.isActive ? { live: true, interval: liveInterval } : undefined,
+    )
       .then((sum) => {
         if (!controller.signal.aborted) {
           setSummary(sum);
+          setSummaryError(null);
+          if (sum.snapshot_at) {
+            const parsedTs = new Date(sum.snapshot_at).getTime();
+            if (!Number.isNaN(parsedTs)) setLastSnapshotMs(parsedTs);
+          } else if (sum.is_live) {
+            setLastSnapshotMs(Date.now());
+          }
         }
       })
-      .catch(() => {
+      .catch((err) => {
         if (!controller.signal.aborted) {
-          setSummary(null);
+          setSummaryError(err instanceof Error ? err.message : 'Failed to load run summary');
         }
       });
 
@@ -142,7 +213,115 @@ export function RunInspector({
       });
 
     return () => controller.abort();
-  }, [run.run_id]);
+  }, [run.run_id, stateInfo.isActive, run.completed_at]);
+
+  // Effect B (#27): Live SSE subscription with graceful polling fallback while run is active.
+  React.useEffect(() => {
+    if (!stateInfo.isActive) {
+      setStreamState('idle');
+      return;
+    }
+
+    let closed = false;
+    let fallbackTimer: number | null = null;
+    let es: EventSource | null = null;
+
+    const startFallbackPolling = () => {
+      if (closed || fallbackTimer !== null) return;
+      setStreamState('fallback_polling');
+      const pollMs = Math.min(intervalToMs(liveInterval), 15_000);
+      fallbackTimer = window.setInterval(() => {
+        if (closed) return;
+        fetchRunSummary(run.run_id, undefined, { live: true, interval: liveInterval })
+          .then((sum) => {
+            if (closed) return;
+            setSummary(sum);
+            setSummaryError(null);
+            setLastSnapshotMs(
+              sum.snapshot_at ? new Date(sum.snapshot_at).getTime() || Date.now() : Date.now(),
+            );
+            if (sum.completed_at || sum.is_live === false) {
+              onRefreshRuns?.();
+            }
+          })
+          .catch((err) => {
+            if (!closed) {
+              setSummaryError(err instanceof Error ? err.message : 'Live summary poll failed');
+            }
+          });
+      }, pollMs);
+    };
+
+    if (typeof EventSource !== 'undefined') {
+      setStreamState('connecting');
+      es = new EventSource(buildRunStreamUrl(run.run_id, liveInterval));
+      es.addEventListener('snapshot', (ev) => {
+        if (closed) return;
+        try {
+          const parsed = JSON.parse((ev as MessageEvent<string>).data) as RunSummary;
+          setSummary(parsed);
+          setSummaryError(null);
+          setStreamState('live');
+          setLastSnapshotMs(
+            parsed.snapshot_at
+              ? new Date(parsed.snapshot_at).getTime() || Date.now()
+              : Date.now(),
+          );
+        } catch {
+          // Ignore malformed SSE frame
+        }
+      });
+      es.addEventListener('done', () => {
+        if (closed) return;
+        setStreamState('closed');
+        es?.close();
+        es = null;
+        void fetchRunSummary(run.run_id)
+          .then((finalSum) => {
+            if (!closed) {
+              setSummary(finalSum);
+              setSummaryError(null);
+            }
+          })
+          .catch(() => {});
+        void fetchRunResults(run.run_id)
+          .then((res) => {
+            if (!closed) setResults(res);
+          })
+          .catch(() => {});
+        void fetchRunShards(run.run_id)
+          .then((list) => {
+            if (!closed) setShards(list);
+          })
+          .catch(() => {});
+        onRefreshRuns?.();
+      });
+      es.onerror = () => {
+        if (closed) return;
+        es?.close();
+        es = null;
+        startFallbackPolling();
+      };
+    } else {
+      startFallbackPolling();
+    }
+
+    return () => {
+      closed = true;
+      if (es) {
+        es.close();
+      }
+      if (fallbackTimer !== null) {
+        window.clearInterval(fallbackTimer);
+      }
+    };
+  }, [run.run_id, stateInfo.isActive, liveInterval, onRefreshRuns]);
+
+  React.useEffect(() => {
+    if (!stateInfo.isActive) return;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [stateInfo.isActive]);
 
   const vuStatsList = React.useMemo(() => {
     if (summary?.vu_stats && summary.vu_stats.length > 0) return summary.vu_stats;
@@ -206,10 +385,55 @@ export function RunInspector({
   const completedAt = summary?.completed_at ?? run.completed_at ?? null;
   const elapsedMs = summary?.elapsed_ms ?? run.elapsed_ms ?? null;
   const resources = summary?.resources ?? run.resources ?? null;
+  const progress = summary?.progress ?? run.progress ?? null;
+  const snapshotAgeIso =
+    summary?.snapshot_at ?? (lastSnapshotMs ? new Date(lastSnapshotMs).toISOString() : null);
+  const isStale =
+    stateInfo.isActive &&
+    (streamState === 'fallback_polling' ||
+      (lastSnapshotMs !== null && nowMs - lastSnapshotMs > intervalToMs(liveInterval) * 2));
   const rules = summary?.business_rules ?? run.business_rules ?? [];
   const customMetrics = summary?.custom_metrics ?? [];
   const failures = summary?.failures ?? [];
-  const rulesAndMetricsCount = rules.length + customMetrics.length + failures.length;
+  const rawFailureDetail =
+    typeof run.state === 'object' && run.state !== null && 'Failed' in run.state
+      ? run.state.Failed
+      : stateInfo.detail;
+  const backendFailureGroups = summary?.failure_groups ?? [];
+  const isLegacyFallbackFailures =
+    stateInfo.isFailed && backendFailureGroups.length === 0 && rawFailureDetail.trim().length > 0;
+  const resolvedFailureGroups = React.useMemo(
+    () =>
+      backendFailureGroups.length > 0
+        ? backendFailureGroups
+        : stateInfo.isFailed
+          ? deduplicateLegacyFailureString(rawFailureDetail)
+          : [],
+    [backendFailureGroups, stateInfo.isFailed, rawFailureDetail],
+  );
+  const [failureToggleOverride, setFailureToggleOverride] = React.useState<{
+    runId: string;
+    expanded: boolean;
+  } | null>(null);
+  const failuresExpanded =
+    failureToggleOverride?.runId === run.run_id
+      ? failureToggleOverride.expanded
+      : resolvedFailureGroups.length <= 3;
+
+  const vuBreakdown = React.useMemo(
+    () => computeVuPassFailBreakdown(run, summary),
+    [run, summary],
+  );
+  const stepBreakdown = React.useMemo(
+    () => computeStepSuccessPct(run, summary),
+    [run, summary],
+  );
+  const compactFailureHeadline = React.useMemo(
+    () => (stateInfo.isFailed ? formatFailureHeadline(stateInfo.detail, 140) : stateInfo.detail),
+    [stateInfo.isFailed, stateInfo.detail],
+  );
+  const rulesAndMetricsCount =
+    rules.length + customMetrics.length + Math.max(failures.length, resolvedFailureGroups.length);
   const parentRunId =
     run.replayed_from_run_id ?? run.plan?.metadata?.replayed_from_run_id ?? null;
   const testCaseId =
@@ -241,6 +465,31 @@ export function RunInspector({
                 Run {run.run_id.substring(0, 8)}
               </CardTitle>
               <RunStatusBadge run={run} summary={summary} />
+              {stateInfo.isActive && (
+                <>
+                  <Badge
+                    id="live-telemetry-badge"
+                    variant={isStale ? 'warning' : 'success'}
+                    className="gap-1.5"
+                  >
+                    <span
+                      className={cn(
+                        'size-1.5 rounded-full',
+                        isStale ? 'bg-amber-500' : 'bg-emerald-400 animate-pulse',
+                      )}
+                    />
+                    {isStale ? 'STALE' : 'LIVE'}
+                  </Badge>
+                  {snapshotAgeIso && (
+                    <span
+                      id="live-snapshot-age"
+                      className="text-[11px] text-muted-foreground tabular-nums"
+                    >
+                      Updated {formatAgeSeconds(snapshotAgeIso, nowMs)}
+                    </span>
+                  )}
+                </>
+              )}
               <Button
                 variant="ghost"
                 size="sm"
@@ -270,9 +519,9 @@ export function RunInspector({
                 env: {run.plan?.config?.env ?? 'default'}
               </Badge>
             </p>
-            <p id="inspector-time" className="text-xs text-muted-foreground">
+            <p id="inspector-time" className="text-xs text-muted-foreground truncate" title={stateInfo.detail}>
               Submitted: {formatTimestamp(run.plan?.metadata?.submitted_at)} · Result:{' '}
-              <span className="font-semibold text-foreground">{stateInfo.detail}</span>
+              <span className="font-semibold text-foreground">{compactFailureHeadline}</span>
             </p>
             {(parentRunId || childReplays.length > 0 || testCaseId || suiteRunId || scheduleId) && (
               <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
@@ -347,6 +596,43 @@ export function RunInspector({
           </div>
 
           <div className="shrink-0 flex flex-nowrap items-center gap-1.5">
+            {stateInfo.isActive && (
+              <Select
+                value={liveInterval}
+                onValueChange={(val) => {
+                  const next = val as LiveStatsInterval;
+                  setHasCustomInterval(true);
+                  setLiveInterval(next);
+                  void fetchRunSummary(run.run_id, undefined, { live: true, interval: next })
+                    .then((sum) => {
+                      setSummary(sum);
+                      setSummaryError(null);
+                      if (sum.snapshot_at) {
+                        const parsedTs = new Date(sum.snapshot_at).getTime();
+                        if (!Number.isNaN(parsedTs)) setLastSnapshotMs(parsedTs);
+                      }
+                    })
+                    .catch((err) => {
+                      setSummaryError(
+                        err instanceof Error ? err.message : 'Failed to load run summary',
+                      );
+                    });
+                }}
+              >
+                <SelectTrigger
+                  id="live-interval-select"
+                  aria-label="Live telemetry interval"
+                  className="h-8 w-[92px] text-xs"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="1m">1 min</SelectItem>
+                  <SelectItem value="5m">5 min</SelectItem>
+                  <SelectItem value="10m">10 min</SelectItem>
+                </SelectContent>
+              </Select>
+            )}
             <Tooltip>
               <TooltipTrigger asChild>
                 <span className="inline-flex">
@@ -430,13 +716,11 @@ export function RunInspector({
           </div>
         </div>
 
-        {stateInfo.isFailed && (
-          <Alert variant="destructive">
-            <AlertCircle className="size-4" />
-            <AlertTitle>Run Failed</AlertTitle>
-            <AlertDescription className="font-mono break-words">
-              {stateInfo.detail}
-            </AlertDescription>
+        {summaryError && (
+          <Alert id="run-summary-error-alert" variant="warning">
+            <AlertTriangle className="size-4" />
+            <AlertTitle>Summary Telemetry Error</AlertTitle>
+            <AlertDescription className="text-xs font-mono">{summaryError}</AlertDescription>
           </Alert>
         )}
 
@@ -453,6 +737,260 @@ export function RunInspector({
       </CardHeader>
 
       <CardContent className="pt-4 space-y-5">
+        {stateInfo.isFailed && (() => {
+          const totalOccurrences = resolvedFailureGroups.reduce((acc, g) => acc + g.count, 0);
+          const stepsPassed = summary ? summary.passed_steps : (stepBreakdown?.passed ?? 0);
+          const stepsTotal = summary ? summary.total_steps : (stepBreakdown?.total ?? 0);
+          const stepsFailed = summary
+            ? summary.failed_steps
+            : Math.max(0, stepsTotal - stepsPassed);
+          const stepsSuccessPct =
+            stepsTotal > 0 ? ((stepsPassed / stepsTotal) * 100).toFixed(1) : '0.0';
+          const barPassPct =
+            stepsTotal > 0
+              ? (stepsPassed / stepsTotal) * 100
+              : vuBreakdown && vuBreakdown.total > 0
+                ? (vuBreakdown.succeeded / vuBreakdown.total) * 100
+                : 0;
+          const barFailPct = Math.max(0, 100 - barPassPct);
+
+          return (
+            <div
+              id="run-failure-summary-banner"
+              className="rounded-lg border border-rose-500/40 bg-rose-500/5 p-3.5 space-y-3"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="flex items-start gap-2 min-w-0">
+                  <AlertCircle className="size-4 text-rose-500 shrink-0 mt-0.5" />
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold text-rose-600 dark:text-rose-400">
+                        Run Failed
+                      </span>
+                      {resolvedFailureGroups.length > 0 && (
+                        <Badge variant="outline" className="h-5 text-[10px] font-mono">
+                          {resolvedFailureGroups.length} unique error{' '}
+                          {resolvedFailureGroups.length === 1 ? 'group' : 'groups'}
+                        </Badge>
+                      )}
+                      {isLegacyFallbackFailures && (
+                        <span className="text-[11px] text-muted-foreground">
+                          (parsed from legacy error)
+                        </span>
+                      )}
+                    </div>
+                    <p
+                      id="run-failure-headline-detail"
+                      className="text-xs font-mono text-foreground/90 break-words"
+                    >
+                      {formatFailureHeadline(rawFailureDetail, 400)}
+                    </p>
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-7 px-2 text-xs shrink-0"
+                  onClick={() => handleCopy('failure_summary', rawFailureDetail)}
+                >
+                  {copiedKey === 'failure_summary' ? (
+                    <>
+                      <Check className="size-3 text-emerald-500" />
+                      <span>Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="size-3" />
+                      <span>Copy Summary</span>
+                    </>
+                  )}
+                </Button>
+              </div>
+
+              <div
+                id="run-pass-fail-breakdown"
+                className="rounded-md border border-border/70 bg-background/70 p-2.5 space-y-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs tabular-nums">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-semibold text-muted-foreground">VUs:</span>
+                    {vuBreakdown ? (
+                      <>
+                        <span className="text-emerald-600 dark:text-emerald-400 font-medium">
+                          {vuBreakdown.succeeded.toLocaleString()} completed
+                        </span>
+                        <span className="text-muted-foreground">/</span>
+                        <span className="text-rose-600 dark:text-rose-400 font-medium">
+                          {vuBreakdown.failed.toLocaleString()} failed
+                        </span>
+                        <span className="text-muted-foreground">
+                          ({vuBreakdown.total.toLocaleString()} total
+                          {vuBreakdown.stopped > 0
+                            ? `, ${vuBreakdown.stopped.toLocaleString()} stopped`
+                            : ''}
+                          )
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-muted-foreground">—</span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-semibold text-muted-foreground">Steps:</span>
+                    {stepsTotal > 0 ? (
+                      <>
+                        <span className="text-emerald-600 dark:text-emerald-400 font-medium">
+                          {stepsPassed.toLocaleString()} passed
+                        </span>
+                        <span className="text-muted-foreground">/</span>
+                        <span className="text-rose-600 dark:text-rose-400 font-medium">
+                          {stepsFailed.toLocaleString()} failed
+                        </span>
+                        <span className="text-muted-foreground">
+                          ({stepsSuccessPct}% success)
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-muted-foreground">0 executed</span>
+                    )}
+                  </div>
+                </div>
+                {(stepsTotal > 0 || (vuBreakdown && vuBreakdown.total > 0)) && (
+                  <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden flex">
+                    <div
+                      className="h-full bg-emerald-500 transition-all"
+                      style={{ width: `${barPassPct.toFixed(1)}%` }}
+                    />
+                    <div
+                      className="h-full bg-rose-500 transition-all"
+                      style={{ width: `${barFailPct.toFixed(1)}%` }}
+                    />
+                  </div>
+                )}
+              </div>
+
+              {resolvedFailureGroups.length > 0 && (
+                <div id="failure-groups-section" className="space-y-2">
+                  <button
+                    id="toggle-failure-groups-btn"
+                    type="button"
+                    aria-expanded={failuresExpanded}
+                    onClick={() =>
+                      setFailureToggleOverride({
+                        runId: run.run_id,
+                        expanded: !failuresExpanded,
+                      })
+                    }
+                    className="flex w-full items-center justify-between rounded-md border border-border/70 bg-background/60 px-2.5 py-1.5 text-left text-xs hover:bg-muted/60 transition-colors cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-1.5 font-medium">
+                      {failuresExpanded ? (
+                        <ChevronDown className="size-3.5 text-muted-foreground" />
+                      ) : (
+                        <ChevronRight className="size-3.5 text-muted-foreground" />
+                      )}
+                      <span>
+                        {failuresExpanded ? 'Hide' : 'Show'} deduplicated error signatures (
+                        {resolvedFailureGroups.length})
+                      </span>
+                    </span>
+                    <span className="text-[11px] text-muted-foreground tabular-nums">
+                      {totalOccurrences.toLocaleString()} total occurrence(s)
+                    </span>
+                  </button>
+
+                  {failuresExpanded && (
+                    <div className="rounded-md border border-border overflow-hidden bg-background">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>Error Signature</TableHead>
+                            <TableHead className="w-[84px] text-right">Count</TableHead>
+                            <TableHead className="w-[210px]">Affected VUs</TableHead>
+                            <TableHead className="w-[140px] text-right">Window</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {resolvedFailureGroups.map((group, idx) => {
+                            const sampleVus = group.sample_vu_ids ?? [];
+                            const shownVus = sampleVus.slice(0, 5);
+                            const remainingVus = Math.max(
+                              0,
+                              group.affected_vu_count - shownVus.length,
+                            );
+                            return (
+                              <TableRow key={`${group.step_name ?? 'global'}-${idx}`}>
+                                <TableCell className="align-top space-y-1">
+                                  <div className="flex flex-wrap items-start gap-1.5">
+                                    {group.step_name && (
+                                      <Badge variant="outline" className="h-5 text-[10px] font-mono shrink-0">
+                                        {group.step_name}
+                                      </Badge>
+                                    )}
+                                    <span className="font-mono text-xs text-rose-600 dark:text-rose-400 break-words">
+                                      {group.signature}
+                                    </span>
+                                  </div>
+                                  {group.sample_message && group.sample_message !== group.signature && (
+                                    <div
+                                      className="text-[11px] font-mono text-muted-foreground truncate max-w-[460px]"
+                                      title={group.sample_message}
+                                    >
+                                      sample: {group.sample_message}
+                                    </div>
+                                  )}
+                                </TableCell>
+                                <TableCell className="align-top text-right tabular-nums">
+                                  <Badge variant="destructive" className="tabular-nums">
+                                    {group.count.toLocaleString()}
+                                  </Badge>
+                                </TableCell>
+                                <TableCell className="align-top">
+                                  <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                                    <span className="text-muted-foreground tabular-nums mr-1">
+                                      {group.affected_vu_count.toLocaleString()} VU(s)
+                                    </span>
+                                    {shownVus.map((vuId) => (
+                                      <button
+                                        key={vuId}
+                                        type="button"
+                                        onClick={() => setSelectedVuId(vuId)}
+                                        className="rounded border border-border bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] hover:bg-muted cursor-pointer"
+                                        title={`Inspect VU ${vuId} timeline`}
+                                      >
+                                        VU {vuId}
+                                      </button>
+                                    ))}
+                                    {remainingVus > 0 && (
+                                      <span className="text-[10px] text-muted-foreground tabular-nums">
+                                        +{remainingVus} more
+                                      </span>
+                                    )}
+                                  </div>
+                                </TableCell>
+                                <TableCell className="align-top text-right text-[11px] text-muted-foreground tabular-nums">
+                                  {group.first_seen ? (
+                                    <span title={`${group.first_seen}${group.last_seen ? ` -> ${group.last_seen}` : ''}`}>
+                                      {formatAgeSeconds(group.last_seen ?? group.first_seen, nowMs)}
+                                    </span>
+                                  ) : (
+                                    '—'
+                                  )}
+                                </TableCell>
+                              </TableRow>
+                            );
+                          })}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
         {/* Operational Telemetry Strip */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           <div
@@ -494,6 +1032,13 @@ export function RunInspector({
             >
               {summary ? (
                 <>
+                  {summary.rolling_throughput_steps_per_sec !== null &&
+                    summary.rolling_throughput_steps_per_sec !== undefined && (
+                      <div id="ops-rolling-throughput">
+                        Rolling ({summary.live_interval ?? liveInterval}):{' '}
+                        {Number(summary.rolling_throughput_steps_per_sec).toFixed(2)} steps/s
+                      </div>
+                    )}
                   <div>
                     {!!summary.skipped_steps && <div>Skipped {summary.skipped_steps}
                       {Object.entries(summary.skip_reasons ?? {}).map(([reason, count]) => <div key={reason}>{reason} ({count})</div>)}
@@ -516,6 +1061,8 @@ export function RunInspector({
                     {summary.p99_latency_ms} / max {summary.max_latency_ms}
                   </div>
                 </>
+              ) : summaryError ? (
+                <span className="text-amber-600 dark:text-amber-400">{summaryError}</span>
               ) : (
                 'Summary telemetry unavailable'
               )}
@@ -560,6 +1107,129 @@ export function RunInspector({
             </div>
           </div>
         </div>
+
+        {/* Test Run Progress Card (#27) */}
+        {(progress || stateInfo.isActive) && (
+          <div
+            id="run-progress-card"
+            className="rounded-lg border border-border bg-muted/30 p-3.5 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  Test Run Progress
+                </span>
+                {progress?.phase && (
+                  <Badge variant="outline" className="h-5 text-[10px] font-mono uppercase">
+                    {progress.phase.replace('_', ' ')}
+                  </Badge>
+                )}
+                {progress?.limiting_factor && (
+                  <span className="text-[11px] text-muted-foreground">
+                    bound by <code className="font-mono">{progress.limiting_factor}</code>
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-3 text-xs tabular-nums">
+                {progress?.eta_ms !== null && progress?.eta_ms !== undefined && (
+                  <span id="run-progress-eta" className="text-muted-foreground">
+                    ETA:{' '}
+                    <span className="font-semibold text-foreground">
+                      {formatEtaMs(progress.eta_ms)}
+                    </span>
+                  </span>
+                )}
+                {progress?.overall_percent !== null && progress?.overall_percent !== undefined && (
+                  <span id="run-progress-pct" className="font-bold">
+                    {Number(progress.overall_percent).toFixed(1)}%
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {progress?.overall_percent !== null && progress?.overall_percent !== undefined && (
+              <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
+                <div
+                  className="h-full bg-primary transition-all duration-300"
+                  style={{
+                    width: `${Math.max(0, Math.min(100, Number(progress.overall_percent))).toFixed(1)}%`,
+                  }}
+                />
+              </div>
+            )}
+
+            {progress?.duration && (
+              <div className="text-[11px] text-muted-foreground tabular-nums">
+                Window: {formatDurationMs(progress.duration.elapsed_ms)} /{' '}
+                {formatDurationMs(progress.duration.target_duration_ms)} (
+                {formatDurationMs(progress.duration.remaining_ms)} remaining)
+              </div>
+            )}
+
+            {progress?.data_feeds && progress.data_feeds.length > 0 && (
+              <div className="space-y-1.5">
+                {progress.data_feeds.map((feed) => (
+                  <div key={feed.source_name} className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px] tabular-nums">
+                      <span className="font-mono text-foreground">{feed.source_name}</span>
+                      <span className="text-muted-foreground">
+                        {feed.rows_used.toLocaleString()}
+                        {feed.rows_total !== null && feed.rows_total !== undefined
+                          ? ` / ${feed.rows_total.toLocaleString()} rows (${Number(feed.percent_complete ?? 0).toFixed(1)}%, ${(feed.rows_remaining ?? 0).toLocaleString()} remaining)`
+                          : ' rows used'}
+                      </span>
+                    </div>
+                    {feed.percent_complete !== null && feed.percent_complete !== undefined && (
+                      <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+                        <div
+                          className={cn(
+                            'h-full transition-all duration-300',
+                            feed.exhausted ? 'bg-amber-500' : 'bg-sky-500',
+                          )}
+                          style={{
+                            width: `${Math.max(0, Math.min(100, Number(feed.percent_complete))).toFixed(1)}%`,
+                          }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {progress?.vus && (
+              <div className="flex flex-wrap items-center gap-2 text-[11px] tabular-nums text-muted-foreground">
+                <span>VUs ({progress.vus.total} total):</span>
+                <Badge variant="info" className="h-5 text-[10px]">
+                  Active {progress.vus.active}
+                </Badge>
+                <Badge variant="success" className="h-5 text-[10px]">
+                  Completed {progress.vus.completed}
+                </Badge>
+                {progress.vus.stopped > 0 && (
+                  <Badge variant="secondary" className="h-5 text-[10px]">
+                    Stopped {progress.vus.stopped}
+                  </Badge>
+                )}
+                {progress.vus.failed > 0 && (
+                  <Badge variant="destructive" className="h-5 text-[10px]">
+                    Failed {progress.vus.failed}
+                  </Badge>
+                )}
+                {progress.vus.pending > 0 && (
+                  <Badge variant="outline" className="h-5 text-[10px]">
+                    Pending {progress.vus.pending}
+                  </Badge>
+                )}
+                {progress.vus.cancelled > 0 && (
+                  <Badge variant="warning" className="h-5 text-[10px]">
+                    Cancelled {progress.vus.cancelled}
+                  </Badge>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Resolved Global Variables Audit Snapshot */}
         {(() => {

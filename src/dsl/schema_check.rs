@@ -92,6 +92,8 @@ const CONFIG_KEYS: &[&str] = &[
     "speed",
     "cron",
     "duration",
+    "iterations",
+    "circuit_breaker",
     "virtual_users",
     "ramp_up",
     "timeout",
@@ -103,6 +105,14 @@ const CONFIG_KEYS: &[&str] = &[
     "variables",
     "grpc",
     "ldap",
+];
+
+const CIRCUIT_BREAKER_KEYS: &[&str] = &[
+    "enabled",
+    "window",
+    "min_samples",
+    "failure_rate_threshold",
+    "consecutive_failures",
 ];
 
 const RAMP_UP_KEYS: &[&str] = &["strategy", "duration", "steps"];
@@ -136,6 +146,9 @@ const DATA_SOURCE_KEYS: &[&str] = &[
     "connection",
     "query",
     "path",
+    "has_header",
+    "columns",
+    "repeat",
     "sampling",
     "cache",
     "sample_size",
@@ -253,7 +266,7 @@ const LDAP_STEP_KEYS: &[&str] = &[
     "starttls",
 ];
 
-const LOOP_KEYS: &[&str] = &["count", "over", "from"];
+const LOOP_KEYS: &[&str] = &["count", "over", "from", "continue_on_failure"];
 const RETRY_KEYS: &[&str] = &["max_attempts", "backoff", "delay", "retry_on"];
 const DELAY_KEYS: &[&str] = &["duration", "min", "max", "jitter"];
 const POLL_KEYS: &[&str] = &[
@@ -419,6 +432,7 @@ fn validate_config(value: &Value, path: &str, out: &mut Vec<UnknownKeyDiagnostic
         out,
         |key, v, child_path, o| match key {
             "ramp_up" if v.is_mapping() => validate_flat_mapping(v, child_path, RAMP_UP_KEYS, o),
+            "circuit_breaker" => validate_flat_mapping(v, child_path, CIRCUIT_BREAKER_KEYS, o),
             "grpc" => validate_grpc_defaults(v, child_path, o),
             "ldap" => validate_flat_mapping(v, child_path, LDAP_DEFAULTS_KEYS, o),
             "variables" => {}
@@ -772,5 +786,78 @@ scenario:
         assert_eq!(mod_diags[0].path, "bad_module_key");
         assert_eq!(mod_diags[1].path, "scenario[0].methd");
         assert_eq!(mod_diags[1].suggestion.as_deref(), Some("method"));
+    }
+
+    #[test]
+    fn test_accepts_headerless_csv_iterations_circuit_breaker_and_loop_keys() {
+        let valid_yaml = r#"
+test: orders.headerless_iterations_valid
+config:
+  iterations: until_eof
+  circuit_breaker:
+    enabled: true
+    window: 10s
+    min_samples: 5
+    failure_rate_threshold: 0.5
+    consecutive_failures: 3
+data_sources:
+  - name: users
+    source: csv
+    path: cookbook/data/users_headerless.csv
+    has_header: false
+    repeat: once
+    columns:
+      user_id: 0
+      tier: 2
+scenario:
+  - name: batch_loop
+    loop:
+      over: item
+      from: '["a","b"]'
+      continue_on_failure: true
+    do:
+      - name: send_one
+        protocol: http
+        endpoint: /ok
+"#;
+        let diags = find_unknown_test_plan_keys(valid_yaml).unwrap();
+        assert!(diags.is_empty(), "expected no unknown keys, got {diags:?}");
+
+        let typo_yaml = r#"
+test: orders.headerless_iterations_typos
+config:
+  iterationz: 3
+  circuit_breaker:
+    windw: 10s
+data_sources:
+  - name: users
+    source: csv
+    path: cookbook/data/users_headerless.csv
+    has_headers: false
+scenario:
+  - name: batch_loop
+    loop:
+      count: 2
+      continue_on_fail: true
+    do:
+      protocol: http
+      endpoint: /ok
+"#;
+        let typos = find_unknown_test_plan_keys(typo_yaml).unwrap();
+        assert!(typos.iter().any(
+            |d| d.path == "config.iterationz" && d.suggestion.as_deref() == Some("iterations")
+        ));
+        assert!(
+            typos
+                .iter()
+                .any(|d| d.path == "config.circuit_breaker.windw"
+                    && d.suggestion.as_deref() == Some("window"))
+        );
+        assert!(typos.iter().any(|d| d.path == "data_sources[0].has_headers"
+            && d.suggestion.as_deref() == Some("has_header")));
+        assert!(typos.iter().any(|d| {
+            d.path == "scenario[0].loop.continue_on_fail"
+                && d.suggestion.as_deref() == Some("continue_on_failure")
+        }));
     }
 }

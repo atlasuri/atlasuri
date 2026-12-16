@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Database,
   FileCode2,
+  GitCompare,
   Menu,
   Moon,
   Network,
@@ -29,6 +30,7 @@ import { cn } from '@/lib/utils';
 export type ActiveTab =
   | 'dashboard'
   | 'runs'
+  | 'compare'
   | 'testcases'
   | 'datasources'
   | 'profiles'
@@ -91,6 +93,7 @@ export function AppShell({
   }> = [
     { id: 'dashboard', label: 'Dashboard', icon: AdminApiIcon },
     { id: 'runs', label: 'Test Runs', icon: ControlFlowDagIcon },
+    { id: 'compare', label: 'Compare', icon: GitCompare },
     { id: 'testcases', label: 'Test Cases', icon: FileCode2 },
     { id: 'datasources', label: 'Data Sources', icon: Database },
     { id: 'profiles', label: 'Profiles', icon: ShieldCheck },

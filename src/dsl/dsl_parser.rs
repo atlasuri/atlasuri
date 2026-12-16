@@ -11,7 +11,7 @@ use crate::dsl::schema_check::{
 use crate::profiles::ResolvedVariables;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -167,6 +167,14 @@ pub struct Config {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration: Option<String>,
 
+    /// Fixed iteration count per VU (`N >= 1`) or `"until_eof"` exhaustion mode (§3.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iterations: Option<IterationsConfig>,
+
+    /// Moving-window circuit breaker configuration distinguishing system failures from business errors (§3.5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub circuit_breaker: Option<CircuitBreakerConfig>,
+
     /// Maximum number of concurrent Virtual Users (§3.2). Default: 1.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub virtual_users: Option<u32>,
@@ -237,6 +245,134 @@ pub struct RampUpConfig {
     pub steps: Option<u32>,
 }
 
+/// Iteration control configuration (`config.iterations`, §3.2).
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum IterationsConfig {
+    /// Execute each VU for a fixed number of iterations (`>= 1`).
+    Count(u64),
+    /// Named mode (`"until_eof"`).
+    Mode(String),
+}
+
+/// System-failure moving-window circuit breaker configuration (`config.circuit_breaker`, §3.5).
+#[derive(Debug, Deserialize, Serialize, Clone, Default, PartialEq)]
+pub struct CircuitBreakerConfig {
+    /// Enable or disable the circuit breaker explicitly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Moving time window duration (default: `"30s"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<String>,
+    /// Minimum samples in the active window before evaluating failure rate (default: 10).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_samples: Option<usize>,
+    /// System failure ratio in `(0.0, 1.0]` inside the window that trips the breaker (default: 0.5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_rate_threshold: Option<f64>,
+    /// Optional consecutive system failures across the run that trips immediately (default: 5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consecutive_failures: Option<usize>,
+}
+
+/// Headerless CSV column mapping specification (`data_sources[].columns`, §4.2).
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum CsvColumns {
+    /// Positional column names aligned in file field order (`["id", "email", "tier"]`).
+    Ordered(Vec<String>),
+    /// Explicit column name -> 0-based CSV field index (`{ id: 0, tier: 2 }`).
+    ByName(BTreeMap<String, usize>),
+    /// Explicit 0-based CSV field index -> column name (`{ 0: "id", 2: "tier" }`).
+    ByIndex(BTreeMap<usize, String>),
+}
+
+/// Normalized CSV column mapping produced by [`CsvColumns::resolve_column_specs`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolvedCsvColumns {
+    Ordered(Vec<String>),
+    Indexed(Vec<(usize, String)>),
+}
+
+impl CsvColumns {
+    /// Validates and normalizes any column list or name<->index map.
+    pub fn resolve_column_specs(&self) -> Result<ResolvedCsvColumns> {
+        match self {
+            Self::Ordered(cols) => {
+                if cols.is_empty() {
+                    bail!("Data source 'columns' list must not be empty");
+                }
+                let mut clean = Vec::with_capacity(cols.len());
+                let mut seen = HashSet::with_capacity(cols.len());
+                for raw in cols {
+                    let name = raw.trim().to_string();
+                    if name.is_empty() {
+                        bail!("Data source 'columns' must not contain empty column names");
+                    }
+                    if !seen.insert(name.clone()) {
+                        bail!(
+                            "Data source 'columns' contains duplicate column name '{}'",
+                            name
+                        );
+                    }
+                    clean.push(name);
+                }
+                Ok(ResolvedCsvColumns::Ordered(clean))
+            }
+            Self::ByName(map) => {
+                if map.is_empty() {
+                    bail!("Data source 'columns' mapping must not be empty");
+                }
+                let mut seen_names = HashSet::with_capacity(map.len());
+                let mut seen_indices = HashSet::with_capacity(map.len());
+                let mut pairs = Vec::with_capacity(map.len());
+                for (raw_name, &idx) in map {
+                    let name = raw_name.trim().to_string();
+                    if name.is_empty() {
+                        bail!("Data source 'columns' must not contain empty column names");
+                    }
+                    if !seen_names.insert(name.clone()) {
+                        bail!(
+                            "Data source 'columns' contains duplicate column name '{}'",
+                            name
+                        );
+                    }
+                    if !seen_indices.insert(idx) {
+                        bail!(
+                            "Data source 'columns' maps multiple columns to field index {}",
+                            idx
+                        );
+                    }
+                    pairs.push((idx, name));
+                }
+                pairs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+                Ok(ResolvedCsvColumns::Indexed(pairs))
+            }
+            Self::ByIndex(map) => {
+                if map.is_empty() {
+                    bail!("Data source 'columns' mapping must not be empty");
+                }
+                let mut seen_names = HashSet::with_capacity(map.len());
+                let mut pairs = Vec::with_capacity(map.len());
+                for (&idx, raw_name) in map {
+                    let name = raw_name.trim().to_string();
+                    if name.is_empty() {
+                        bail!("Data source 'columns' must not contain empty column names");
+                    }
+                    if !seen_names.insert(name.clone()) {
+                        bail!(
+                            "Data source 'columns' contains duplicate column name '{}'",
+                            name
+                        );
+                    }
+                    pairs.push((idx, name));
+                }
+                Ok(ResolvedCsvColumns::Indexed(pairs))
+            }
+        }
+    }
+}
+
 // =============================================================================
 // Data Sources (§4)
 // =============================================================================
@@ -266,6 +402,18 @@ pub struct DataSource {
     /// File path or `dataset://<id_or_name>` URI for csv/json sources (§4.2).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+
+    /// Whether a CSV feed contains a header row (default: `true`) (§4.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_header: Option<bool>,
+
+    /// Explicit column names or name/index mappings when `has_header: false` (§4.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<CsvColumns>,
+
+    /// Repeat mode for finite feeds: `"forever"` (default) or `"once"` (§4.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<String>,
 
     /// How records are handed to VUs: sequential, random, shuffle (§4.2).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -622,6 +770,10 @@ pub struct LoopConfig {
     /// Source collection expression for iteration (§5.4).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+
+    /// Whether remaining loop iterations continue when an iteration fails (default: `false`) (§5.4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continue_on_failure: Option<bool>,
 }
 
 // =============================================================================

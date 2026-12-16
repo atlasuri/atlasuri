@@ -20,6 +20,10 @@ use std::fs;
 use std::process;
 use std::sync::Arc;
 
+#[cfg(all(feature = "profiling-heap", not(target_env = "msvc")))]
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 pub mod admin;
 pub mod cli;
 pub mod cluster;
@@ -77,6 +81,7 @@ async fn main() -> Result<()> {
             telemetry::LogWriter::Stdout
         },
         otlp_endpoint: cli.otlp_endpoint.clone().or(defaults.otlp_endpoint),
+        tokio_console: cli.tokio_console || defaults.tokio_console,
     })?;
 
     match cli.command {
@@ -387,8 +392,17 @@ async fn main() -> Result<()> {
             grpc_port,
             worker_token,
             manager_id,
+            live_stats_interval,
         } => {
             let mut config = StorageConfig::default();
+            StorageConfig::validate_startup_concurrency_env().map_err(|e| anyhow::anyhow!(e))?;
+            config.live_stats_interval = match live_stats_interval {
+                Some(raw) => engine::config::LiveStatsInterval::parse(&raw)
+                    .map_err(|e| anyhow::anyhow!(e))?,
+                None => {
+                    engine::config::LiveStatsInterval::from_env().map_err(|e| anyhow::anyhow!(e))?
+                }
+            };
             if let Some(url) = database_url {
                 let trimmed = url.trim().to_string();
                 config.database_url = if trimmed.is_empty() {
@@ -401,10 +415,22 @@ async fn main() -> Result<()> {
                 config.data_dir = dir;
             }
             if let Some(max_runs) = max_concurrent_runs {
-                config.max_concurrent_runs = max_runs.max(1);
+                engine::config::validate_concurrency_limits(
+                    max_runs,
+                    engine::config::DEFAULT_MAX_ACTIVE_VUS,
+                )
+                .map_err(|e| anyhow::anyhow!(e))?;
+                config.max_concurrent_runs = max_runs;
+                config.max_concurrent_runs_override = true;
             }
             if let Some(max_vus) = max_active_vus {
-                config.max_active_vus = max_vus.max(1);
+                engine::config::validate_concurrency_limits(
+                    engine::config::DEFAULT_MAX_CONCURRENT_RUNS,
+                    max_vus,
+                )
+                .map_err(|e| anyhow::anyhow!(e))?;
+                config.max_active_vus = max_vus;
+                config.max_active_vus_override = true;
             }
             if let Some(ttl_str) = retention_ttl {
                 config.retention_ttl = engine::config::parse_retention_ttl(&ttl_str)
@@ -483,6 +509,8 @@ async fn main() -> Result<()> {
             max_vus,
             worker_token,
             worker_id,
+            debug_port,
+            debug_host,
         } => {
             let manager_url = manager
                 .map(|s| s.trim().to_string())
@@ -529,6 +557,19 @@ async fn main() -> Result<()> {
                         .map(|s| s.trim().to_string())
                         .filter(|s| !s.is_empty())
                 });
+            cfg.debug_port = debug_port.or_else(|| {
+                std::env::var("EVENTO_WORKER_DEBUG_PORT")
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u16>().ok())
+            });
+            if let Ok(env_host) = std::env::var("EVENTO_WORKER_DEBUG_HOST")
+                && !env_host.trim().is_empty()
+                && debug_host == "127.0.0.1"
+            {
+                cfg.debug_host = env_host.trim().to_string();
+            } else {
+                cfg.debug_host = debug_host;
+            }
 
             let cancel = tokio_util::sync::CancellationToken::new();
             let cancel_sig = cancel.clone();

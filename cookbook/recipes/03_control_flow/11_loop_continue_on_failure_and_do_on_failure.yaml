@@ -1,0 +1,90 @@
+test: cookbook.cfg.loop_continue_on_failure_and_do_recovery
+description: "Layer 11: Inner do-block sibling on_failure recovery contrasted with loop.continue_on_failure batch sweep + outer recovery"
+config:
+  mode: realtime
+  mock_strategy: required
+  virtual_users: 1
+  timeout: 15s
+  strict_variables: true
+  trace_mode: full
+
+scenario:
+  - name: recoverable_do_loop
+    description: Inner step sibling on_failure recovers a 409 conflict inside the loop iteration without aborting
+    loop:
+      count: 3
+    do:
+      - name: upsert_item
+        protocol: http
+        endpoint: https://inventory.internal.example/items
+        method: POST
+        mock:
+          responses:
+            - status: 200
+              body:
+                ok: true
+            - status: 409
+              body:
+                err: conflict
+            - status: 200
+              body:
+                ok: true
+          on_exhausted: repeat_last
+        on_failure: resolve_conflict
+        on_success: mark_item_ok
+      - name: resolve_conflict
+        protocol: script
+        on_success: finish_item
+        script: |
+          let prev = if "recovered_conflicts" in typed { as_int(typed.recovered_conflicts) } else { 0 };
+          typed.recovered_conflicts = prev + 1;
+      - name: mark_item_ok
+        protocol: script
+        on_success: finish_item
+        script: |
+          let ok = if "ok_upserts" in typed { as_int(typed.ok_upserts) } else { 0 };
+          typed.ok_upserts = ok + 1;
+          typed.inner_recovery_ok = true;
+      - name: finish_item
+        protocol: script
+        script: |
+          typed.last_iteration_settled = true;
+
+  - name: batch_sweep_loop
+    description: Continue across all 4 items despite partial 422 failures, then summarize via outer on_failure
+    loop:
+      over: batch_id
+      from: '["b-1","b-2","b-3","b-4"]'
+      continue_on_failure: true
+    on_failure: handle_partial_batch_failures
+    do:
+      - name: dispatch_batch_item
+        protocol: http
+        endpoint: "https://billing.internal.example/charge/${batch_id}"
+        method: POST
+        mock:
+          responses:
+            - status: 200
+              body:
+                charged: true
+            - status: 422
+              body:
+                err: invalid_card
+            - status: 200
+              body:
+                charged: true
+            - status: 422
+              body:
+                err: insufficient_funds
+          on_exhausted: repeat_last
+        validate:
+          - response.status == 200
+
+  - name: handle_partial_batch_failures
+    description: Outer recovery executed once after batch_sweep_loop finishes all 4 iterations with partial failures
+    protocol: script
+    script: |
+      if !as_bool(typed.inner_recovery_ok) || as_int(typed.recovered_conflicts) != 1 || as_int(typed.ok_upserts) != 2 {
+        throw "Expected recoverable_do_loop to recover conflict once and mark 2 items ok";
+      }
+      typed.batch_partial_handled = true;

@@ -1,4 +1,4 @@
-use crate::admin::server::AppState;
+use crate::admin::server::{AppState, sync_concurrency_limits_from_store};
 use crate::cluster::manager_grpc::enqueue_distributed_run_with_feed_store;
 use crate::dsl::dsl_parser::TestPlan;
 use crate::dsl::globals::inspect_yaml_header;
@@ -6,9 +6,16 @@ use crate::dsl::schema_check::{find_unknown_test_plan_keys_in_value, parse_merge
 use crate::engine::compiler::{
     Compiler, prepare_execution_plan, scrub_plan_for_storage, validate_profile_references_with_vars,
 };
+use crate::engine::config::{LiveStatsInterval, validate_concurrency_limits};
 use crate::engine::manager::RunManager;
 use crate::engine::state::{RunOperationalStats, RunState, StepResult};
-use crate::metrics::summarize_results_with_meta;
+use crate::engine::storage::ControlPlaneStore;
+use crate::metrics::{
+    AiSettingsError, CompareError, CompareRequest, RunSummary, UpdateAiProviderSettingsRequest,
+    build_live_summary_from_store, compare_targets, load_ai_provider_settings,
+    render_comparison_markdown, resolve_ai_provider_candidate, save_ai_provider_settings,
+    summarize_results_with_meta, test_ai_provider_connection,
+};
 use crate::profiles::{
     AuthProfile, CompositeSecretResolver, ConnectionProfile, ProfileError, ProfileKind,
     ProfileRegistry, TlsProfile, VariableProfile, VariableYamlObject, normalize_env,
@@ -303,6 +310,8 @@ async fn submit_run(data: web::Data<AppState>, req: web::Json<RunRequest>) -> im
     // 5. Spawn background manager on multi-threaded runtime holding the RAII RunPermit
     let store_clone = data.store.clone();
     let prom_clone = data.prometheus.clone();
+    let live_reg_clone = Arc::clone(&data.live_registry);
+    let live_interval = data.live_stats_interval;
     let run_id_clone = run_id.clone();
     let resolved_arc = Arc::new(resolved_vars);
     data.run_runtime_handle().spawn(async move {
@@ -310,7 +319,9 @@ async fn submit_run(data: web::Data<AppState>, req: web::Json<RunRequest>) -> im
         let manager = RunManager::new(exec_plan, store_clone)
             .with_profiles(profile_registry)
             .with_resolved_variables(resolved_arc)
-            .with_prometheus(prom_clone);
+            .with_prometheus(prom_clone)
+            .with_live_registry(live_reg_clone)
+            .with_live_stats_interval(live_interval);
         if let Err(e) = manager.execute().await {
             error!(run_id = %run_id_clone, error = %format!("{e:#}"), "run manager failed");
         }
@@ -494,6 +505,230 @@ async fn prune_retention(data: web::Data<AppState>, body: web::Bytes) -> impl Re
     }
 }
 
+#[derive(Debug, Deserialize, Default)]
+pub struct UpdateConcurrencyLimitsRequest {
+    #[serde(default)]
+    pub max_concurrent_runs: Option<usize>,
+    #[serde(default)]
+    pub max_active_vus: Option<u32>,
+}
+
+#[get("/api/v1/admin/settings/concurrency")]
+async fn get_concurrency_settings(data: web::Data<AppState>) -> impl Responder {
+    if let Err(e) = sync_concurrency_limits_from_store(&data.store, &data.limiter).await {
+        tracing::warn!("failed syncing concurrency_limits on GET: {e}");
+    }
+    HttpResponse::Ok().json(data.limiter.snapshot())
+}
+
+#[put("/api/v1/admin/settings/concurrency")]
+async fn update_concurrency_settings(
+    data: web::Data<AppState>,
+    req: web::Json<UpdateConcurrencyLimitsRequest>,
+) -> impl Responder {
+    let payload = req.into_inner();
+    if payload.max_concurrent_runs.is_none() && payload.max_active_vus.is_none() {
+        return HttpResponse::BadRequest().json(serde_json::json!({
+            "error": "Provide at least one of 'max_concurrent_runs' or 'max_active_vus'",
+            "code": "invalid_concurrency_limits"
+        }));
+    }
+    let next_runs = payload
+        .max_concurrent_runs
+        .unwrap_or_else(|| data.limiter.max_concurrent_runs());
+    let next_vus = payload
+        .max_active_vus
+        .unwrap_or_else(|| data.limiter.max_active_vus());
+
+    if let Err(msg) = validate_concurrency_limits(next_runs, next_vus) {
+        return HttpResponse::BadRequest().json(serde_json::json!({
+            "error": msg,
+            "code": "invalid_concurrency_limits"
+        }));
+    }
+
+    let now = chrono::Utc::now();
+    let saved = match data
+        .store
+        .set_concurrency_limits_async(next_runs, next_vus, now)
+        .await
+    {
+        Ok(rec) => rec,
+        Err(e) => {
+            error!("failed persisting concurrency_limits to SQL store: {e}");
+            return HttpResponse::ServiceUnavailable().json(serde_json::json!({
+                "error": format!("Failed to persist concurrency limits: {e}"),
+                "code": "settings_store_unavailable"
+            }));
+        }
+    };
+
+    if let Err(msg) = data.limiter.update_limits(
+        saved.max_concurrent_runs,
+        saved.max_active_vus,
+        Some(saved.updated_at),
+        "runtime",
+    ) {
+        return HttpResponse::BadRequest().json(serde_json::json!({
+            "error": msg,
+            "code": "invalid_concurrency_limits"
+        }));
+    }
+
+    HttpResponse::Ok().json(data.limiter.snapshot())
+}
+
+#[get("/api/v1/admin/settings/ai-provider")]
+async fn get_ai_provider_settings(data: web::Data<AppState>) -> impl Responder {
+    let (_, view) = load_ai_provider_settings(&data.store, data.profiles.cipher()).await;
+    HttpResponse::Ok().json(view)
+}
+
+#[put("/api/v1/admin/settings/ai-provider")]
+async fn put_ai_provider_settings(
+    data: web::Data<AppState>,
+    req: web::Json<UpdateAiProviderSettingsRequest>,
+) -> impl Responder {
+    match save_ai_provider_settings(&data.store, data.profiles.cipher(), req.into_inner()).await {
+        Ok(view) => HttpResponse::Ok().json(view),
+        Err(AiSettingsError::Validation(msg)) => {
+            HttpResponse::BadRequest().json(serde_json::json!({
+                "error": msg,
+                "code": "invalid_ai_provider_settings"
+            }))
+        }
+        Err(AiSettingsError::Storage(msg)) => {
+            error!("failed persisting ai_provider settings: {msg}");
+            HttpResponse::ServiceUnavailable().json(serde_json::json!({
+                "error": format!("Failed to persist AI provider settings: {msg}"),
+                "code": "settings_store_unavailable"
+            }))
+        }
+    }
+}
+
+#[post("/api/v1/admin/settings/ai-provider/test")]
+async fn test_ai_provider_settings(data: web::Data<AppState>, body: web::Bytes) -> impl Responder {
+    let (existing, _) = load_ai_provider_settings(&data.store, data.profiles.cipher()).await;
+    let candidate = if body.is_empty() {
+        existing
+    } else {
+        let req: UpdateAiProviderSettingsRequest = match serde_json::from_slice(&body) {
+            Ok(v) => v,
+            Err(e) => {
+                return HttpResponse::BadRequest().json(serde_json::json!({
+                    "error": format!("Invalid AI provider test payload: {e}"),
+                    "code": "invalid_ai_provider_settings"
+                }));
+            }
+        };
+        match resolve_ai_provider_candidate(&existing, req) {
+            Ok(cfg) => cfg,
+            Err(msg) => {
+                return HttpResponse::BadRequest().json(serde_json::json!({
+                    "error": msg,
+                    "code": "invalid_ai_provider_settings"
+                }));
+            }
+        }
+    };
+
+    let result = test_ai_provider_connection(&candidate).await;
+    HttpResponse::Ok().json(result)
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct CompareQueryParams {
+    pub kind: String,
+    #[serde(default)]
+    pub a: Option<String>,
+    #[serde(default)]
+    pub b: Option<String>,
+    #[serde(default)]
+    pub left_id: Option<String>,
+    #[serde(default)]
+    pub right_id: Option<String>,
+    #[serde(default)]
+    pub left_version: Option<u32>,
+    #[serde(default)]
+    pub right_version: Option<u32>,
+    #[serde(default)]
+    pub left_run_id: Option<String>,
+    #[serde(default)]
+    pub right_run_id: Option<String>,
+    #[serde(default)]
+    pub include_ai_summary: Option<bool>,
+    #[serde(default)]
+    pub format: Option<String>,
+}
+
+fn compare_error_response(err: CompareError) -> HttpResponse {
+    match err {
+        CompareError::BadRequest(msg) => HttpResponse::BadRequest().json(serde_json::json!({
+            "error": msg,
+            "code": "invalid_compare_request"
+        })),
+        CompareError::NotFound(msg) => HttpResponse::NotFound().json(serde_json::json!({
+            "error": msg,
+            "code": "compare_target_not_found"
+        })),
+        CompareError::Internal(msg) => {
+            HttpResponse::InternalServerError().json(serde_json::json!({
+                "error": msg,
+                "code": "compare_internal_error"
+            }))
+        }
+    }
+}
+
+#[post("/api/v1/tests/compare")]
+async fn post_compare_tests(
+    data: web::Data<AppState>,
+    req: web::Json<CompareRequest>,
+) -> impl Responder {
+    let (ai_cfg, _) = load_ai_provider_settings(&data.store, data.profiles.cipher()).await;
+    match compare_targets(&data.store, &data.testcases, &ai_cfg, &req.into_inner()).await {
+        Ok(report) => HttpResponse::Ok().json(report),
+        Err(err) => compare_error_response(err),
+    }
+}
+
+#[get("/api/v1/tests/compare")]
+async fn get_compare_tests(
+    data: web::Data<AppState>,
+    query: web::Query<CompareQueryParams>,
+) -> impl Responder {
+    let q = query.into_inner();
+    let req = CompareRequest {
+        kind: q.kind,
+        left_id: q.left_id.or(q.a).unwrap_or_default(),
+        right_id: q.right_id.or(q.b).unwrap_or_default(),
+        left_version: q.left_version,
+        right_version: q.right_version,
+        left_run_id: q.left_run_id,
+        right_run_id: q.right_run_id,
+        include_ai_summary: q.include_ai_summary,
+        thresholds: None,
+    };
+    let (ai_cfg, _) = load_ai_provider_settings(&data.store, data.profiles.cipher()).await;
+    match compare_targets(&data.store, &data.testcases, &ai_cfg, &req).await {
+        Ok(report) => {
+            if q.format
+                .as_deref()
+                .is_some_and(|f| f.eq_ignore_ascii_case("markdown") || f.eq_ignore_ascii_case("md"))
+            {
+                let md = render_comparison_markdown(&report);
+                HttpResponse::Ok()
+                    .content_type("text/markdown; charset=utf-8")
+                    .body(md)
+            } else {
+                HttpResponse::Ok().json(report)
+            }
+        }
+        Err(err) => compare_error_response(err),
+    }
+}
+
 #[get("/api/v1/tests/runs/{run_id}")]
 async fn get_run(data: web::Data<AppState>, path: web::Path<String>) -> impl Responder {
     let run_id = path.into_inner();
@@ -534,7 +769,7 @@ async fn get_run(data: web::Data<AppState>, path: web::Path<String>) -> impl Res
     let mut response = serde_json::json!({
         "run_id": run_id,
         "plan": plan_val,
-        "state": serde_json::from_str::<serde_json::Value>(&state_str).unwrap_or(serde_json::Value::String(state_str)),
+        "state": serde_json::from_str::<serde_json::Value>(&state_str).unwrap_or_else(|_| serde_json::Value::String(state_str.clone())),
         "replayable": replayable
     });
     if let (Some(parent_id), Some(obj)) = (replayed_from_run_id, response.as_object_mut()) {
@@ -590,6 +825,31 @@ async fn get_run(data: web::Data<AppState>, path: web::Path<String>) -> impl Res
         }
     }
 
+    let is_active = state_str.contains("Submitted")
+        || state_str.contains("Compiling")
+        || state_str.contains("Pending")
+        || state_str.contains("Queued")
+        || state_str.contains("Running");
+    if is_active {
+        let live_prog = data
+            .live_registry
+            .snapshot_local(&run_id, data.live_stats_interval, chrono::Utc::now())
+            .and_then(|s| s.progress)
+            .or_else(|| {
+                data.store
+                    .get_run_summary(&run_id)
+                    .ok()
+                    .flatten()
+                    .and_then(|raw| serde_json::from_str::<RunSummary>(&raw).ok())
+                    .and_then(|s| s.progress)
+            });
+        if let Some(prog) = live_prog
+            && let Some(obj) = response.as_object_mut()
+        {
+            obj.insert("progress".to_string(), serde_json::json!(prog));
+        }
+    }
+
     HttpResponse::Ok().json(response)
 }
 
@@ -608,17 +868,149 @@ async fn get_run_results(data: web::Data<AppState>, path: web::Path<String>) -> 
     }
 }
 
+#[derive(Debug, Deserialize, Default)]
+struct LiveSummaryQuery {
+    #[serde(default)]
+    live: Option<bool>,
+    #[serde(default)]
+    interval: Option<String>,
+}
+
+fn resolve_live_interval_param(
+    raw: Option<&str>,
+    default: LiveStatsInterval,
+) -> Result<LiveStatsInterval, HttpResponse> {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(v) => LiveStatsInterval::parse(v).map_err(|msg| {
+            HttpResponse::BadRequest().json(serde_json::json!({
+                "error": msg,
+                "code": "invalid_interval"
+            }))
+        }),
+        None => Ok(default),
+    }
+}
+
+fn is_active_run_state_json(raw_state: Option<&str>) -> bool {
+    let Some(raw) = raw_state else {
+        return false;
+    };
+    if let Ok(parsed) = serde_json::from_str::<RunState>(raw) {
+        matches!(
+            parsed,
+            RunState::Submitted
+                | RunState::Compiling
+                | RunState::Pending
+                | RunState::Queued
+                | RunState::Running
+        )
+    } else {
+        raw.contains("Submitted")
+            || raw.contains("Compiling")
+            || raw.contains("Pending")
+            || raw.contains("Queued")
+            || raw.contains("Running")
+    }
+}
+
+async fn compute_summary_snapshot_for_run(
+    data: &AppState,
+    run_id: &str,
+    interval: LiveStatsInterval,
+) -> Result<(bool, Option<RunSummary>), String> {
+    let state_raw = data
+        .store
+        .get_run_state_async(run_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let is_active = is_active_run_state_json(state_raw.as_deref());
+
+    if !is_active {
+        if let Ok(Some(raw_summary)) = data.store.get_run_summary(run_id)
+            && let Ok(summary) = serde_json::from_str::<RunSummary>(&raw_summary)
+            && !summary.is_live
+        {
+            return Ok((true, Some(summary)));
+        }
+        let meta_opt: Option<RunOperationalStats> = data
+            .store
+            .get_run_meta(run_id)
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str(&raw).ok());
+        let raw_results = data
+            .store
+            .get_run_results(run_id)
+            .map_err(|e| e.to_string())?;
+        let parsed: Vec<StepResult> = raw_results
+            .into_iter()
+            .filter_map(|r| serde_json::from_str(&r).ok())
+            .collect();
+        return Ok((
+            true,
+            Some(summarize_results_with_meta(&parsed, meta_opt.as_ref())),
+        ));
+    }
+
+    let now = chrono::Utc::now();
+    if let Some(local) = data.live_registry.snapshot_local(run_id, interval, now) {
+        return Ok((false, Some(local)));
+    }
+    if let Ok(Some(distributed)) =
+        build_live_summary_from_store(&data.store, run_id, interval, now).await
+    {
+        return Ok((false, Some(distributed)));
+    }
+    if let Ok(Some(raw_summary)) = data.store.get_run_summary(run_id)
+        && let Ok(summary) = serde_json::from_str::<RunSummary>(&raw_summary)
+    {
+        return Ok((false, Some(summary)));
+    }
+    let meta_opt: Option<RunOperationalStats> = data
+        .store
+        .get_run_meta(run_id)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str(&raw).ok());
+    Ok((
+        false,
+        Some(summarize_results_with_meta(&[], meta_opt.as_ref())),
+    ))
+}
+
 #[get("/api/v1/tests/runs/{run_id}/summary")]
-async fn get_run_summary(data: web::Data<AppState>, path: web::Path<String>) -> impl Responder {
+async fn get_run_summary(
+    data: web::Data<AppState>,
+    path: web::Path<String>,
+    query: web::Query<LiveSummaryQuery>,
+) -> impl Responder {
     let run_id = path.into_inner();
+    let q = query.into_inner();
+    let interval =
+        match resolve_live_interval_param(q.interval.as_deref(), data.live_stats_interval) {
+            Ok(i) => i,
+            Err(resp) => return resp,
+        };
+
     match data.store.get_run(&run_id) {
         Ok(Some(_)) => {}
         Ok(None) => return HttpResponse::NotFound().body("Run not found"),
         Err(e) => return HttpResponse::InternalServerError().body(e.to_string()),
     }
 
+    let state_raw = data.store.get_run_state(&run_id).ok().flatten();
+    let is_active = is_active_run_state_json(state_raw.as_deref());
+
+    if is_active || q.live.unwrap_or(false) {
+        match compute_summary_snapshot_for_run(&data, &run_id, interval).await {
+            Ok((_, Some(summary))) => return HttpResponse::Ok().json(summary),
+            Ok((_, None)) => return HttpResponse::NotFound().body("Run not found"),
+            Err(e) => return HttpResponse::InternalServerError().body(e),
+        }
+    }
+
     if let Ok(Some(raw_summary)) = data.store.get_run_summary(&run_id)
-        && let Ok(summary) = serde_json::from_str::<crate::metrics::RunSummary>(&raw_summary)
+        && let Ok(summary) = serde_json::from_str::<RunSummary>(&raw_summary)
     {
         return HttpResponse::Ok().json(summary);
     }
@@ -641,6 +1033,154 @@ async fn get_run_summary(data: web::Data<AppState>, path: web::Path<String>) -> 
         }
         Err(e) => HttpResponse::InternalServerError().body(e.to_string()),
     }
+}
+
+#[get("/api/v1/tests/runs/{run_id}/stream")]
+async fn stream_run_summary(
+    data: web::Data<AppState>,
+    path: web::Path<String>,
+    query: web::Query<LiveSummaryQuery>,
+) -> impl Responder {
+    let run_id = path.into_inner();
+    let q = query.into_inner();
+    let interval =
+        match resolve_live_interval_param(q.interval.as_deref(), data.live_stats_interval) {
+            Ok(i) => i,
+            Err(resp) => return resp,
+        };
+
+    match data.store.get_run(&run_id) {
+        Ok(Some(_)) => {}
+        Ok(None) => return HttpResponse::NotFound().body("Run not found"),
+        Err(e) => return HttpResponse::InternalServerError().body(e.to_string()),
+    }
+
+    let (tx, rx) =
+        tokio::sync::mpsc::channel::<Result<actix_web::web::Bytes, std::convert::Infallible>>(16);
+    let data_clone = data.clone();
+    let run_id_clone = run_id.clone();
+
+    data.run_runtime_handle().spawn(async move {
+        let send_sse = |event: &str, payload: &str| {
+            actix_web::web::Bytes::from(format!("event: {event}\ndata: {payload}\n\n"))
+        };
+        let mut broadcast_rx = data_clone.live_registry.subscribe(&run_id_clone);
+
+        if let Ok((is_terminal, summary_opt)) =
+            compute_summary_snapshot_for_run(&data_clone, &run_id_clone, interval).await
+        {
+            if let Some(summary) = summary_opt
+                && let Ok(json) = serde_json::to_string(&summary)
+                && tx.send(Ok(send_sse("snapshot", &json))).await.is_err()
+            {
+                data_clone.live_registry.gc_channel(&run_id_clone);
+                return;
+            }
+            if is_terminal {
+                let _ = tx.send(Ok(send_sse("done", "{\"terminal\":true}"))).await;
+                data_clone.live_registry.gc_channel(&run_id_clone);
+                return;
+            }
+        }
+
+        let mut snap_tick = tokio::time::interval(interval.as_duration());
+        snap_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        snap_tick.tick().await;
+
+        let mut state_tick = tokio::time::interval(std::time::Duration::from_secs(2));
+        state_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        state_tick.tick().await;
+
+        let mut keepalive_tick = tokio::time::interval(std::time::Duration::from_secs(25));
+        keepalive_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        keepalive_tick.tick().await;
+
+        let mut broadcast_open = true;
+
+        loop {
+            tokio::select! {
+                recv = broadcast_rx.recv(), if broadcast_open => {
+                    match recv {
+                        Ok(summary) => {
+                            let emit_summary = if !summary.is_live
+                                || summary.live_interval.as_deref() == Some(interval.as_str())
+                            {
+                                Some(summary)
+                            } else {
+                                compute_summary_snapshot_for_run(&data_clone, &run_id_clone, interval)
+                                    .await
+                                    .ok()
+                                    .and_then(|(_, s)| s)
+                            };
+                            if let Some(s) = emit_summary {
+                                let is_terminal = !s.is_live;
+                                if let Ok(json) = serde_json::to_string(&s)
+                                    && tx.send(Ok(send_sse("snapshot", &json))).await.is_err()
+                                {
+                                    break;
+                                }
+                                if is_terminal {
+                                    let _ = tx.send(Ok(send_sse("done", "{\"terminal\":true}"))).await;
+                                    break;
+                                }
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                            broadcast_open = false;
+                        }
+                    }
+                }
+                _ = snap_tick.tick() => {
+                    if let Ok((is_terminal, summary_opt)) =
+                        compute_summary_snapshot_for_run(&data_clone, &run_id_clone, interval).await
+                    {
+                        if let Some(summary) = summary_opt
+                            && let Ok(json) = serde_json::to_string(&summary)
+                            && tx.send(Ok(send_sse("snapshot", &json))).await.is_err()
+                        {
+                            break;
+                        }
+                        if is_terminal {
+                            let _ = tx.send(Ok(send_sse("done", "{\"terminal\":true}"))).await;
+                            break;
+                        }
+                    }
+                }
+                _ = state_tick.tick() => {
+                    if let Ok(state_raw) = data_clone.store.get_run_state_async(&run_id_clone).await
+                        && !is_active_run_state_json(state_raw.as_deref())
+                    {
+                        if let Ok((_, Some(summary))) =
+                            compute_summary_snapshot_for_run(&data_clone, &run_id_clone, interval).await
+                            && let Ok(json) = serde_json::to_string(&summary)
+                        {
+                            let _ = tx.send(Ok(send_sse("snapshot", &json))).await;
+                        }
+                        let _ = tx.send(Ok(send_sse("done", "{\"terminal\":true}"))).await;
+                        break;
+                    }
+                }
+                _ = keepalive_tick.tick() => {
+                    if tx
+                        .send(Ok(actix_web::web::Bytes::from(": keepalive\n\n")))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+        data_clone.live_registry.gc_channel(&run_id_clone);
+    });
+
+    let stream = tokio_stream::wrappers::ReceiverStream::new(rx);
+    HttpResponse::Ok()
+        .insert_header(("Content-Type", "text/event-stream; charset=utf-8"))
+        .insert_header(("Cache-Control", "no-cache"))
+        .insert_header(("X-Accel-Buffering", "no"))
+        .streaming(stream)
 }
 
 #[delete("/api/v1/tests/runs/{run_id}")]
@@ -873,6 +1413,8 @@ async fn execute_replay_one(
 
     let store_clone = data.store.clone();
     let prom_clone = data.prometheus.clone();
+    let live_reg_clone = Arc::clone(&data.live_registry);
+    let live_interval = data.live_stats_interval;
     let run_id_clone = new_run_id.clone();
     let resolved_arc = Arc::new(resolved_vars);
     data.run_runtime_handle().spawn(async move {
@@ -880,7 +1422,9 @@ async fn execute_replay_one(
         let manager = RunManager::new(exec_plan, store_clone)
             .with_profiles(profile_registry)
             .with_resolved_variables(resolved_arc)
-            .with_prometheus(prom_clone);
+            .with_prometheus(prom_clone)
+            .with_live_registry(live_reg_clone)
+            .with_live_stats_interval(live_interval);
         if let Err(e) = manager.execute().await {
             error!(run_id = %run_id_clone, error = %format!("{e:#}"), "replayed run manager failed");
         }
@@ -1424,8 +1968,16 @@ pub fn configure_api_routes(cfg: &mut web::ServiceConfig) {
         .service(get_run)
         .service(get_run_results)
         .service(get_run_summary)
+        .service(stream_run_summary)
         .service(cancel_run)
         .service(prune_retention)
+        .service(get_concurrency_settings)
+        .service(update_concurrency_settings)
+        .service(get_ai_provider_settings)
+        .service(put_ai_provider_settings)
+        .service(test_ai_provider_settings)
+        .service(post_compare_tests)
+        .service(get_compare_tests)
         .service(get_metrics_history)
         .service(list_environments)
         .service(list_profiles_in_env)

@@ -30,6 +30,10 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "URL")]
     pub otlp_endpoint: Option<String>,
 
+    /// Enable tokio-console task instrumentation server (requires --features tokio-console and --cfg tokio_unstable)
+    #[arg(long, global = true, default_value_t = false)]
+    pub tokio_console: bool,
+
     #[command(subcommand)]
     pub command: Commands,
 }
@@ -164,6 +168,10 @@ pub enum Commands {
         #[arg(long, value_name = "DURATION")]
         retention_sweep_interval: Option<String>,
 
+        /// Default live telemetry snapshot interval: '1m', '5m', or '10m' (overrides EVENTO_LIVE_STATS_INTERVAL)
+        #[arg(long, value_name = "INTERVAL")]
+        live_stats_interval: Option<String>,
+
         /// Run as stateless API/gRPC control-plane manager without an embedded VU worker pool
         #[arg(long, default_value_t = false)]
         manager_only: bool,
@@ -197,6 +205,14 @@ pub enum Commands {
         /// Explicit worker node identifier (overrides EVENTO_WORKER_ID; defaults to hostname-worker-uuid)
         #[arg(long, value_name = "ID")]
         worker_id: Option<String>,
+
+        /// Opt-in HTTP debug/metrics port on the worker exposing /metrics and /debug/pprof/* (overrides EVENTO_WORKER_DEBUG_PORT)
+        #[arg(long, value_name = "PORT")]
+        debug_port: Option<u16>,
+
+        /// Bind host for worker --debug-port listener (overrides EVENTO_WORKER_DEBUG_HOST)
+        #[arg(long, default_value = "127.0.0.1", value_name = "HOST")]
+        debug_host: String,
     },
     /// Manage environment-namespaced auth, TLS, and connection profiles
     Profiles {

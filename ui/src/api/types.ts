@@ -1,3 +1,5 @@
+export type LiveStatsInterval = '1m' | '5m' | '10m';
+
 export interface SystemStatus {
   evento_core: string;
   storage_backend?: string;
@@ -10,6 +12,7 @@ export interface SystemStatus {
   mcp_server: string;
   uptime_seconds: number;
   version?: string;
+  live_stats_interval?: LiveStatsInterval;
 }
 
 export interface SystemMetricSnapshot {
@@ -148,6 +151,55 @@ export interface FailureDetail {
   context_after: Record<string, string>;
 }
 
+export interface FailureGroup {
+  signature: string;
+  step_name?: string | null;
+  count: number;
+  affected_vu_count: number;
+  sample_vu_ids?: number[];
+  first_seen?: string | null;
+  last_seen?: string | null;
+  sample_message?: string | null;
+}
+
+export interface DataFeedProgress {
+  source_name: string;
+  rows_used: number;
+  rows_total?: number | null;
+  rows_remaining?: number | null;
+  percent_complete?: number | null;
+  exhausted: boolean;
+}
+
+export interface DurationProgress {
+  elapsed_ms: number;
+  target_duration_ms: number;
+  ramp_up_ms: number;
+  steady_state_ms: number;
+  remaining_ms: number;
+  percent_complete: number;
+}
+
+export interface VuProgress {
+  total: number;
+  pending: number;
+  active: number;
+  completed: number;
+  failed: number;
+  stopped: number;
+  cancelled: number;
+}
+
+export interface RunProgress {
+  phase: string;
+  overall_percent?: number | null;
+  eta_ms?: number | null;
+  limiting_factor?: string | null;
+  duration?: DurationProgress | null;
+  data_feeds?: DataFeedProgress[];
+  vus: VuProgress;
+}
+
 export interface RunSummary {
   total_steps: number;
   passed_steps: number;
@@ -163,6 +215,7 @@ export interface RunSummary {
   p99_latency_ms: number;
   max_latency_ms: number;
   failures: FailureDetail[];
+  failure_groups?: FailureGroup[];
   started_at?: string | null;
   completed_at?: string | null;
   elapsed_ms?: number | null;
@@ -175,6 +228,11 @@ export interface RunSummary {
   resolved_global_variables?: Record<string, unknown>;
   secret_variable_names?: string[];
   step_traces_truncated?: boolean;
+  is_live?: boolean;
+  snapshot_at?: string | null;
+  live_interval?: LiveStatsInterval | string | null;
+  rolling_throughput_steps_per_sec?: number | null;
+  progress?: RunProgress | null;
 }
 
 export type StepStatus = 'Success' | { Failed: string } | { Skipped: string };
@@ -249,6 +307,7 @@ export interface RunDetail {
   resolved_global_variables?: Record<string, unknown>;
   secret_variable_names?: string[];
   step_traces_truncated?: boolean;
+  progress?: RunProgress | null;
 }
 
 export interface ReplayConfigOverrides {
@@ -686,6 +745,8 @@ export interface DataSourceItem {
   byte_size: number;
   headers: string[];
   tags: string[];
+  index_format?: string;
+  index_byte_size?: number;
   created_at: string;
   updated_at: string;
 }
@@ -698,9 +759,213 @@ export interface DataSourceListResponse {
 export interface DataSourceInspectResponse {
   data_source: DataSourceItem;
   headers: string[];
+  index_format?: string;
+  index_byte_size?: number;
   inferred_schema: Record<string, string>;
   sample_rows: Array<Record<string, unknown>>;
   sampled_count: number;
   capped: boolean;
   notice?: string;
+}
+
+export interface ConcurrencySettings {
+  max_concurrent_runs: number;
+  max_active_vus: number;
+  active_runs: number;
+  active_vus: number;
+  max_concurrent_runs_cap: number;
+  max_active_vus_cap: number;
+  over_limit: boolean;
+  updated_at?: string | null;
+  source: string;
+}
+
+export interface UpdateConcurrencySettingsRequest {
+  max_concurrent_runs?: number;
+  max_active_vus?: number;
+}
+
+export type ComparisonKind = 'run' | 'test_case' | 'suite';
+export type MetricClassification = 'improved' | 'regressed' | 'unchanged' | 'neutral';
+export type AiProviderMode = 'disabled' | 'local' | 'external';
+
+export interface ComparisonThresholds {
+  p95_regression_pct: number;
+  p99_regression_pct: number;
+  throughput_regression_pct: number;
+  latency_improvement_pct: number;
+  throughput_improvement_pct: number;
+  error_rate_regression_abs: number;
+}
+
+export interface MetricDelta {
+  key: string;
+  label: string;
+  unit?: string | null;
+  left?: number | null;
+  right?: number | null;
+  delta?: number | null;
+  percent_change?: number | null;
+  classification: MetricClassification;
+}
+
+export interface ComparisonTargetMeta {
+  kind: ComparisonKind;
+  target_id: string;
+  label: string;
+  resolved_run_id?: string | null;
+  test_case_id?: string | null;
+  test_case_version?: number | null;
+  suite_run_id?: string | null;
+  namespace?: string | null;
+  env?: string | null;
+  state: string;
+  is_live?: boolean;
+  started_at?: string | null;
+  completed_at?: string | null;
+}
+
+export interface ConfigDiffEntry {
+  field: string;
+  left?: string | null;
+  right?: string | null;
+}
+
+export interface CustomMetricDimensionDiff {
+  dimensions: Record<string, string>;
+  left_value?: number | null;
+  right_value?: number | null;
+  delta?: number | null;
+  percent_change?: number | null;
+}
+
+export interface CustomMetricDiff {
+  name: string;
+  is_boolean: boolean;
+  left_value?: number | null;
+  right_value?: number | null;
+  delta?: number | null;
+  percent_change?: number | null;
+  classification: MetricClassification;
+  by_dimension?: CustomMetricDimensionDiff[];
+}
+
+export interface BusinessRuleDiff {
+  name: string;
+  left_passed?: boolean | null;
+  right_passed?: boolean | null;
+  left_actual?: number | null;
+  right_actual?: number | null;
+  threshold?: number | null;
+  operator?: string | null;
+  classification: MetricClassification;
+}
+
+export interface VuComparisonSummary {
+  left_total: number;
+  right_total: number;
+  left_failed: number;
+  right_failed: number;
+  left_stopped: number;
+  right_stopped: number;
+  left_avg_latency_ms?: number | null;
+  right_avg_latency_ms?: number | null;
+}
+
+export interface SuiteMemberComparison {
+  test_case_id: string;
+  namespace: string;
+  left_version?: number | null;
+  right_version?: number | null;
+  left_run_id?: string | null;
+  right_run_id?: string | null;
+  left_state?: string | null;
+  right_state?: string | null;
+  left_p95_ms?: number | null;
+  right_p95_ms?: number | null;
+  left_error_rate?: number | null;
+  right_error_rate?: number | null;
+  status: string;
+}
+
+export interface ComparisonInference {
+  category: string;
+  severity: string;
+  title: string;
+  detail: string;
+  evidence?: string[];
+}
+
+export interface AiNarrativeSummary {
+  status: string;
+  provider_mode: string;
+  model?: string | null;
+  narrative: string;
+  fallback_reason?: string | null;
+  latency_ms?: number | null;
+}
+
+export interface RunComparisonReport {
+  kind: ComparisonKind;
+  generated_at: string;
+  overall_verdict: string;
+  left: ComparisonTargetMeta;
+  right: ComparisonTargetMeta;
+  thresholds: ComparisonThresholds;
+  headline_metrics: MetricDelta[];
+  latency_metrics: MetricDelta[];
+  resource_metrics: MetricDelta[];
+  vu_comparison: VuComparisonSummary;
+  config_diffs: ConfigDiffEntry[];
+  custom_metrics: CustomMetricDiff[];
+  business_rules: BusinessRuleDiff[];
+  suite_members?: SuiteMemberComparison[];
+  warnings: string[];
+  inferences: ComparisonInference[];
+  ai_summary: AiNarrativeSummary;
+}
+
+export interface CompareRequestPayload {
+  kind: ComparisonKind;
+  left_id: string;
+  right_id: string;
+  left_version?: number;
+  right_version?: number;
+  left_run_id?: string;
+  right_run_id?: string;
+  include_ai_summary?: boolean;
+}
+
+export interface AiProviderSettingsView {
+  mode: AiProviderMode;
+  endpoint: string;
+  model: string;
+  has_api_key: boolean;
+  api_key_masked?: string | null;
+  timeout_ms: number;
+  temperature: number;
+  max_tokens: number;
+  updated_at?: string | null;
+  source: string;
+}
+
+export interface UpdateAiProviderSettingsRequest {
+  mode: AiProviderMode;
+  endpoint?: string;
+  model?: string;
+  api_key?: string;
+  clear_api_key?: boolean;
+  timeout_ms?: number;
+  temperature?: number;
+  max_tokens?: number;
+}
+
+export interface AiProviderTestResult {
+  ok: boolean;
+  mode: AiProviderMode;
+  endpoint: string;
+  model: string;
+  latency_ms: number;
+  reply_preview?: string | null;
+  error?: string | null;
 }

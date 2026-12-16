@@ -307,9 +307,16 @@ fn select_jwk(jwks: &JwkSet, kid: Option<&str>) -> Option<jsonwebtoken::jwk::Jwk
 }
 
 /// Returns `true` when the path bypasses server auth (`/health`, `/metrics`, and UI static assets).
+///
+/// `/api/*` and `/debug/*` always enforce `ServerAuthConfig` when authentication is enabled.
 #[must_use]
 pub fn is_public_http_path(path: &str) -> bool {
-    matches!(path, "/health" | "/metrics") || (path != "/api" && !path.starts_with("/api/"))
+    if matches!(path, "/health" | "/metrics") {
+        return true;
+    }
+    let is_api = path == "/api" || path.starts_with("/api/");
+    let is_debug = path == "/debug" || path.starts_with("/debug/");
+    !is_api && !is_debug
 }
 
 /// Builds an HTTP client configured with no OS auto-proxy lookup and optional default Bearer auth.
@@ -463,6 +470,9 @@ mod tests {
         assert!(is_public_http_path("/assets/index.js"));
         assert!(!is_public_http_path("/api/status"));
         assert!(!is_public_http_path("/api/v1/tests/runs"));
+        assert!(!is_public_http_path("/debug"));
+        assert!(!is_public_http_path("/debug/pprof/profile"));
+        assert!(!is_public_http_path("/debug/pprof/heap"));
     }
 
     #[tokio::test]

@@ -1,22 +1,23 @@
 //! Runtime loaders and per-iteration variable seeders for eDSL `data_sources`.
 
-use crate::dsl::dsl_parser::DataSource;
+use crate::admin::metrics::PrometheusMetrics;
+use crate::dsl::dsl_parser::{DataSource, ResolvedCsvColumns};
 use crate::engine::context::{VuContext, eval_generator};
+use crate::engine::elias_fano::SidecarOutcomeCounters;
 use crate::engine::feed_store::{FeedStore, validate_dataset_name};
-use crate::engine::mapped_data_source::{MappedDataSource, MappedSchedule, RowSpan};
+use crate::engine::feistel::FeistelSchedule;
+use crate::engine::mapped_data_source::{
+    CsvColumnMapping, CsvParseOptions, MappedDataSource, MappedSchedule, RowSpan,
+};
 use crate::engine::storage::SqlStore;
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
-use rand::RngExt as _;
-use rand::SeedableRng as _;
-use rand::seq::SliceRandom as _;
-use rand_chacha::ChaCha8Rng;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 /// Default distributed lease batch size claimed by a worker per `LeaseDataBatch` RPC.
@@ -119,8 +120,10 @@ pub struct DistributedFeedSpec {
     pub source_name: String,
     pub local_path: std::path::PathBuf,
     pub format: String,
+    pub csv_options: CsvParseOptions,
     pub lease_batch_size: usize,
     pub on_exhausted: OnExhausted,
+    pub sidecar_counters: Option<Arc<SidecarOutcomeCounters>>,
 }
 
 /// Distributed feed map and lease client pair passed into [`DataSourceRegistry::load_all_for_run`].
@@ -129,7 +132,7 @@ pub type DistributedFeedsInput<'a> = (
     Arc<dyn DataFeedLeaseClient>,
 );
 
-/// Derives a deterministic per-source `ChaCha8Rng` seed from `plan_seed` and `source_name`.
+/// Derives a deterministic per-source Feistel schedule seed from `plan_seed` and `source_name`.
 #[must_use]
 pub fn derive_source_seed(plan_seed: u64, explicit_seed: Option<u64>, source_name: &str) -> u64 {
     if let Some(s) = explicit_seed {
@@ -145,6 +148,74 @@ pub fn derive_source_seed(plan_seed: u64, explicit_seed: Option<u64>, source_nam
     u64::from_le_bytes(bytes)
 }
 
+/// Extracts validated CSV header/column options for a `data_sources` entry.
+pub fn effective_csv_options(ds: &DataSource) -> Result<CsvParseOptions> {
+    let has_header = ds.has_header.unwrap_or(true);
+    let columns = match &ds.columns {
+        Some(cols) => match cols.resolve_column_specs()? {
+            ResolvedCsvColumns::Ordered(v) => Some(CsvColumnMapping::Ordered(v)),
+            ResolvedCsvColumns::Indexed(pairs) => Some(CsvColumnMapping::Indexed(pairs)),
+        },
+        None => None,
+    };
+    Ok(CsvParseOptions {
+        has_header,
+        columns,
+    })
+}
+
+/// Computes effective `(max_uses, on_exhausted)` honoring `repeat`, `max_uses`, `duration`, and `iterations: until_eof`.
+pub fn effective_exhaustion_policy(
+    ds: &DataSource,
+    is_duration_run: bool,
+    is_until_eof: bool,
+) -> Result<(Option<u8>, OnExhausted)> {
+    let is_finite = ds
+        .source
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .is_some_and(|k| matches!(k.as_str(), "csv" | "json" | "database"));
+
+    let repeat_once = match ds
+        .repeat
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None => false,
+        Some(r) if r.eq_ignore_ascii_case("forever") => false,
+        Some(r) if r.eq_ignore_ascii_case("once") => true,
+        Some(other) => bail!(
+            "Invalid data_source '{}' repeat '{}': expected 'once' or 'forever'",
+            ds.name,
+            other
+        ),
+    };
+
+    if ds.max_uses.is_some() && ds.repeat.is_some() {
+        bail!(
+            "Data source '{}' cannot specify both 'repeat' and 'max_uses'",
+            ds.name
+        );
+    }
+
+    if repeat_once {
+        let on_exhausted = OnExhausted::parse(ds.on_exhausted.as_deref(), true)?;
+        return Ok((Some(1), on_exhausted));
+    }
+    if let Some(m) = ds.max_uses {
+        let on_exhausted = OnExhausted::parse(ds.on_exhausted.as_deref(), is_duration_run)?;
+        return Ok((Some(m), on_exhausted));
+    }
+    if is_until_eof && is_finite && ds.repeat.is_none() {
+        let on_exhausted = OnExhausted::parse(ds.on_exhausted.as_deref(), true)?;
+        return Ok((Some(1), on_exhausted));
+    }
+
+    let on_exhausted = OnExhausted::parse(ds.on_exhausted.as_deref(), is_duration_run)?;
+    Ok((None, on_exhausted))
+}
+
 /// Validates static `data_sources` configuration during compilation.
 pub fn validate_data_sources(defs: &[DataSource]) -> Result<()> {
     let mut declared_names = HashSet::new();
@@ -158,7 +229,7 @@ pub fn validate_data_sources(defs: &[DataSource]) -> Result<()> {
             bail!("Duplicate data_source name '{}'", name);
         }
         SamplingMode::parse(ds.sampling.as_deref())?;
-        OnExhausted::parse(ds.on_exhausted.as_deref(), false)?;
+        effective_exhaustion_policy(ds, false, false)?;
 
         if ds.sample_size == Some(0) {
             bail!("Data source '{}' 'sample_size' must be >= 1", name);
@@ -168,6 +239,26 @@ pub fn validate_data_sources(defs: &[DataSource]) -> Result<()> {
         }
         if ds.lease_batch_size == Some(0) {
             bail!("Data source '{}' 'lease_batch_size' must be >= 1", name);
+        }
+
+        let src_is_csv = ds
+            .source
+            .as_deref()
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case("csv"));
+        if !src_is_csv && (ds.has_header.is_some() || ds.columns.is_some()) {
+            bail!(
+                "Data source '{}' 'has_header' and 'columns' are only supported when 'source: csv'",
+                name
+            );
+        }
+        if src_is_csv {
+            if ds.has_header.unwrap_or(true) && ds.columns.is_some() {
+                bail!(
+                    "Data source '{}' 'columns' requires 'has_header: false'",
+                    name
+                );
+            }
+            effective_csv_options(ds)?;
         }
 
         match (ds.source.as_deref(), ds.generator.as_deref()) {
@@ -233,6 +324,9 @@ pub fn validate_data_sources(defs: &[DataSource]) -> Result<()> {
                         name,
                         gen_kind
                     );
+                }
+                if ds.repeat.is_some() {
+                    bail!("Faker data_source '{}' does not support 'repeat'", name);
                 }
                 let Some(fields) = &ds.fields else {
                     bail!("Faker data_source '{}' requires non-empty 'fields'", name);
@@ -341,93 +435,35 @@ impl LeasedDataSource {
 }
 
 #[derive(Debug)]
-struct ShuffleDeck {
-    order: Vec<usize>,
-    pos: usize,
-}
-
-impl ShuffleDeck {
-    fn new(len: usize) -> Self {
-        let mut order: Vec<usize> = (0..len).collect();
-        shuffle_indices(&mut order);
-        Self { order, pos: 0 }
-    }
-
-    fn next_index(&mut self) -> usize {
-        if self.pos >= self.order.len() {
-            shuffle_indices(&mut self.order);
-            self.pos = 0;
-        }
-        let idx = self.order[self.pos];
-        self.pos += 1;
-        idx
-    }
-}
-
-fn shuffle_indices(indices: &mut [usize]) {
-    let mut rng = rand::rng();
-    for i in (1..indices.len()).rev() {
-        let j = rng.random_range(0..=i);
-        indices.swap(i, j);
-    }
-}
-
-#[derive(Debug)]
 struct LoadedTabularSource {
     rows: Vec<DataRow>,
-    sampling: SamplingMode,
-    seq_cursor: AtomicUsize,
-    shuffle_deck: Mutex<ShuffleDeck>,
+    schedule: FeistelSchedule,
+    cursor: AtomicU64,
     on_exhausted: OnExhausted,
-    bounded_order: Option<Vec<usize>>,
-    bounded_cursor: AtomicUsize,
 }
 
 impl LoadedTabularSource {
     #[cfg(test)]
     fn new(rows: Vec<DataRow>, sampling: SamplingMode) -> Self {
-        Self::with_options(rows, sampling, None, None, OnExhausted::Fail, 0)
+        Self::with_options(rows, sampling, None, None, OnExhausted::Fail, 1)
+            .expect("valid test tabular schedule")
     }
 
     fn with_options(
-        mut rows: Vec<DataRow>,
+        rows: Vec<DataRow>,
         sampling: SamplingMode,
         sample_size: Option<usize>,
         max_uses: Option<u8>,
         on_exhausted: OnExhausted,
         seed: u64,
-    ) -> Self {
-        let mut rng = ChaCha8Rng::seed_from_u64(seed);
-        if let Some(k) = sample_size
-            && k < rows.len()
-        {
-            let mut indices = rand::seq::index::sample(&mut rng, rows.len(), k).into_vec();
-            if sampling == SamplingMode::Sequential {
-                indices.sort_unstable();
-            }
-            rows = indices.into_iter().map(|i| rows[i].clone()).collect();
-        }
-        let len = rows.len();
-        let bounded_order = max_uses.map(|uses| {
-            let total = len.saturating_mul(usize::from(uses));
-            let mut order = Vec::with_capacity(total);
-            for _ in 0..uses {
-                order.extend(0..len);
-            }
-            if sampling != SamplingMode::Sequential {
-                order.shuffle(&mut rng);
-            }
-            order
-        });
-        Self {
+    ) -> Result<Self> {
+        let schedule = FeistelSchedule::new(rows.len(), sampling, sample_size, max_uses, seed)?;
+        Ok(Self {
             rows,
-            sampling,
-            seq_cursor: AtomicUsize::new(0),
-            shuffle_deck: Mutex::new(ShuffleDeck::new(len)),
+            schedule,
+            cursor: AtomicU64::new(0),
             on_exhausted,
-            bounded_order,
-            bounded_cursor: AtomicUsize::new(0),
-        }
+        })
     }
 
     #[cfg(test)]
@@ -436,21 +472,28 @@ impl LoadedTabularSource {
     }
 
     fn try_next_row(&self) -> Option<DataRow> {
-        if let Some(order) = &self.bounded_order {
-            let pos = self.bounded_cursor.fetch_add(1, Ordering::Relaxed);
-            let idx = *order.get(pos)?;
-            return self.rows.get(idx).cloned();
+        let pos = self.cursor.fetch_add(1, Ordering::Relaxed);
+        let row_idx = self.schedule.row_index_at(pos)?;
+        let idx = usize::try_from(row_idx).ok()?;
+        self.rows.get(idx).cloned()
+    }
+
+    fn all_rows(&self) -> Vec<DataRow> {
+        let sampled_len = self.schedule.sampled_len();
+        if usize::try_from(sampled_len) == Ok(self.rows.len()) {
+            return self.rows.clone();
         }
-        let len = self.rows.len();
-        let idx = match self.sampling {
-            SamplingMode::Sequential => self.seq_cursor.fetch_add(1, Ordering::Relaxed) % len,
-            SamplingMode::Random => rand::rng().random_range(0..len),
-            SamplingMode::Shuffle => {
-                let mut deck = self.shuffle_deck.lock().unwrap_or_else(|e| e.into_inner());
-                deck.next_index()
+        let cap = usize::try_from(sampled_len).unwrap_or(0);
+        let mut out = Vec::with_capacity(cap);
+        for slot in 0..sampled_len {
+            if let Some(row_idx) = self.schedule.sampled_row_index(slot)
+                && let Ok(idx) = usize::try_from(row_idx)
+                && let Some(row) = self.rows.get(idx)
+            {
+                out.push(row.clone());
             }
-        };
-        Some(self.rows[idx].clone())
+        }
+        out
     }
 }
 
@@ -547,6 +590,7 @@ impl DataSourceRegistry {
             None,
             0,
             false,
+            false,
             None,
             None,
         )
@@ -565,8 +609,44 @@ impl DataSourceRegistry {
         feed_store: Option<&FeedStore>,
         plan_seed: u64,
         is_duration_run: bool,
+        is_until_eof: bool,
         distributed_run_id: Option<&str>,
         distributed_feeds: Option<DistributedFeedsInput<'_>>,
+    ) -> Result<Self> {
+        Self::load_all_for_run_with_metrics(
+            defs,
+            strict_variables,
+            env,
+            pool_manager,
+            artifacts,
+            store,
+            feed_store,
+            plan_seed,
+            is_duration_run,
+            is_until_eof,
+            distributed_run_id,
+            distributed_feeds,
+            None,
+        )
+        .await
+    }
+
+    /// Loads `data_sources` for local or distributed execution while recording sidecar/index metrics.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn load_all_for_run_with_metrics(
+        defs: &[DataSource],
+        strict_variables: bool,
+        env: &str,
+        pool_manager: Option<&crate::engine::pool::PoolManager>,
+        artifacts: &HashMap<String, Vec<u8>>,
+        store: Option<&SqlStore>,
+        feed_store: Option<&FeedStore>,
+        plan_seed: u64,
+        is_duration_run: bool,
+        is_until_eof: bool,
+        distributed_run_id: Option<&str>,
+        distributed_feeds: Option<DistributedFeedsInput<'_>>,
+        prometheus: Option<Arc<PrometheusMetrics>>,
     ) -> Result<Self> {
         validate_data_sources(defs)?;
         let env_ctx = VuContext::new("data-source-loader".to_string(), 0);
@@ -575,7 +655,9 @@ impl DataSourceRegistry {
         for ds in defs {
             let name = ds.name.trim().to_string();
             let sampling = SamplingMode::parse(ds.sampling.as_deref())?;
-            let on_exhausted = OnExhausted::parse(ds.on_exhausted.as_deref(), is_duration_run)?;
+            let (effective_max_uses, on_exhausted) =
+                effective_exhaustion_policy(ds, is_duration_run, is_until_eof)?;
+            let csv_options = effective_csv_options(ds)?;
             let source_seed = derive_source_seed(plan_seed, ds.seed, &name);
 
             if let Some(src_kind) = ds.source.as_deref() {
@@ -590,11 +672,24 @@ impl DataSourceRegistry {
                             })?;
                             let path_clone = feed_spec.local_path.clone();
                             let fmt_clone = feed_spec.format.clone();
+                            let csv_opts_clone = feed_spec.csv_options.clone();
+                            let prom_clone = prometheus.clone();
                             let mapped = tokio::task::spawn_blocking(move || {
-                                MappedDataSource::open(&path_clone, &fmt_clone)
+                                MappedDataSource::open_with_sidecar(
+                                    &path_clone,
+                                    &fmt_clone,
+                                    csv_opts_clone,
+                                    None,
+                                    None,
+                                    false,
+                                    prom_clone.as_deref(),
+                                )
                             })
                             .await
                             .map_err(|e| anyhow!("MappedDataSource task panicked: {e}"))??;
+                            if let Some(counters) = &feed_spec.sidecar_counters {
+                                counters.record(mapped.sidecar_outcome());
+                            }
                             let batch_size =
                                 u64::try_from(feed_spec.lease_batch_size.max(1)).unwrap_or(5_000);
                             sources.push((
@@ -625,9 +720,9 @@ impl DataSourceRegistry {
                                 format!("Data source '{}' artifact is not valid UTF-8", name)
                             })?;
                             let rows = if kind_lower == "csv" {
-                                parse_csv_rows(&content).with_context(|| {
-                                    format!("Invalid CSV in data_source '{}'", name)
-                                })?
+                                parse_csv_rows_with_options(&content, &csv_options).with_context(
+                                    || format!("Invalid CSV in data_source '{}'", name),
+                                )?
                             } else {
                                 parse_json_rows(&content).with_context(|| {
                                     format!("Invalid JSON in data_source '{}'", name)
@@ -639,10 +734,10 @@ impl DataSourceRegistry {
                                     rows,
                                     sampling,
                                     ds.sample_size,
-                                    ds.max_uses,
+                                    effective_max_uses,
                                     on_exhausted,
                                     source_seed,
-                                )),
+                                )?),
                             ));
                             continue;
                         }
@@ -660,9 +755,9 @@ impl DataSourceRegistry {
                                 format!("Data source '{}' artifact is not valid UTF-8", name)
                             })?;
                             let rows = if kind_lower == "csv" {
-                                parse_csv_rows(&content).with_context(|| {
-                                    format!("Invalid CSV in data_source '{}'", name)
-                                })?
+                                parse_csv_rows_with_options(&content, &csv_options).with_context(
+                                    || format!("Invalid CSV in data_source '{}'", name),
+                                )?
                             } else {
                                 parse_json_rows(&content).with_context(|| {
                                     format!("Invalid JSON in data_source '{}'", name)
@@ -674,17 +769,16 @@ impl DataSourceRegistry {
                                     rows,
                                     sampling,
                                     ds.sample_size,
-                                    ds.max_uses,
+                                    effective_max_uses,
                                     on_exhausted,
                                     source_seed,
-                                )),
+                                )?),
                             ));
                             continue;
                         }
 
-                        let (mapped_path, format_hint) = if let Some(dataset_ref) =
-                            path.strip_prefix("dataset://")
-                        {
+                        let sample_size = ds.sample_size;
+                        let schedule = if let Some(dataset_ref) = path.strip_prefix("dataset://") {
                             let dataset_key = validate_dataset_name(dataset_ref).map_err(|e| {
                                 anyhow!("Invalid dataset:// URI on data_source '{}': {}", name, e)
                             })?;
@@ -712,16 +806,34 @@ impl DataSourceRegistry {
                                         name
                                     )
                                 })?;
-                            let local_blob = fs_store.ensure_local(&rec.sha256).await.with_context(|| {
-                                format!(
-                                    "Failed to hydrate registered dataset '{}' ({}) for data_source '{}'",
-                                    rec.name, rec.sha256, name
+                            let mapped = fs_store
+                                .open_mapped_with_self_heal(
+                                    &rec.sha256,
+                                    &rec.format,
+                                    csv_options,
+                                    prometheus.clone(),
                                 )
-                            })?;
-                            (local_blob, rec.format)
+                                .await
+                                .with_context(|| {
+                                    format!(
+                                        "Failed to hydrate registered dataset '{}' ({}) for data_source '{}'",
+                                        rec.name, rec.sha256, name
+                                    )
+                                })?;
+                            MappedSchedule::new(
+                                Arc::new(mapped),
+                                sampling,
+                                sample_size,
+                                effective_max_uses,
+                                source_seed,
+                            )?
                         } else if let Some(fs_store) = feed_store {
                             let ingested = fs_store
-                                .ingest_local_file(Path::new(&path), &kind_lower)
+                                .ingest_local_file_with_options(
+                                    Path::new(&path),
+                                    &kind_lower,
+                                    csv_options.clone(),
+                                )
                                 .await
                                 .with_context(|| {
                                     format!(
@@ -731,32 +843,60 @@ impl DataSourceRegistry {
                                         path
                                     )
                                 })?;
-                            (ingested.local_path, ingested.format.as_str().to_string())
-                        } else {
-                            (Path::new(&path).to_path_buf(), kind_lower.clone())
-                        };
-
-                        let ds_name_clone = name.clone();
-                        let sample_size = ds.sample_size;
-                        let max_uses = ds.max_uses;
-                        let schedule = tokio::task::spawn_blocking(move || {
-                            let mapped = MappedDataSource::open(&mapped_path, &format_hint)
+                            let mapped = fs_store
+                                .open_mapped_with_self_heal(
+                                    &ingested.sha256,
+                                    ingested.format.as_str(),
+                                    csv_options,
+                                    prometheus.clone(),
+                                )
+                                .await
                                 .with_context(|| {
                                     format!(
                                         "Failed to memory-map {} data_source '{}'",
-                                        format_hint, ds_name_clone
+                                        ingested.format.as_str(),
+                                        name
                                     )
                                 })?;
                             MappedSchedule::new(
                                 Arc::new(mapped),
                                 sampling,
                                 sample_size,
-                                max_uses,
+                                effective_max_uses,
                                 source_seed,
-                            )
-                        })
-                        .await
-                        .map_err(|e| anyhow!("MappedDataSource open task panicked: {e}"))??;
+                            )?
+                        } else {
+                            let ds_name_clone = name.clone();
+                            let mapped_path = Path::new(&path).to_path_buf();
+                            let format_hint = kind_lower.clone();
+                            let prom_clone = prometheus.clone();
+                            tokio::task::spawn_blocking(move || {
+                                let mapped = MappedDataSource::open_with_sidecar(
+                                    &mapped_path,
+                                    &format_hint,
+                                    csv_options,
+                                    None,
+                                    None,
+                                    false,
+                                    prom_clone.as_deref(),
+                                )
+                                .with_context(|| {
+                                    format!(
+                                        "Failed to memory-map {} data_source '{}'",
+                                        format_hint, ds_name_clone
+                                    )
+                                })?;
+                                MappedSchedule::new(
+                                    Arc::new(mapped),
+                                    sampling,
+                                    sample_size,
+                                    effective_max_uses,
+                                    source_seed,
+                                )
+                            })
+                            .await
+                            .map_err(|e| anyhow!("MappedDataSource open task panicked: {e}"))??
+                        };
 
                         sources.push((
                             name,
@@ -795,10 +935,10 @@ impl DataSourceRegistry {
                                 rows,
                                 sampling,
                                 ds.sample_size,
-                                ds.max_uses,
+                                effective_max_uses,
                                 on_exhausted,
                                 source_seed,
-                            )),
+                            )?),
                         ));
                     }
                     other => bail!("Unsupported source '{}' on data_source '{}'", other, name),
@@ -818,6 +958,72 @@ impl DataSourceRegistry {
         })
     }
 
+    /// Returns live per-source row consumption and remaining progress for all loaded sources.
+    #[must_use]
+    pub fn progress_snapshot(&self) -> Vec<crate::engine::state::DataFeedProgress> {
+        let mut out = Vec::new();
+        for (name, kind) in &self.sources {
+            match kind {
+                DataSourceKind::Mapped(mapped) => {
+                    let raw_total = mapped.schedule.total_scheduled();
+                    let rows_total = (raw_total != u64::MAX).then_some(raw_total);
+                    let raw_used = mapped.cursor.load(Ordering::Relaxed);
+                    let rows_used = rows_total.map_or(raw_used, |t| raw_used.min(t));
+                    let rows_remaining = rows_total.map(|t| t.saturating_sub(rows_used));
+                    let percent_complete = rows_total.map(|t| {
+                        if t == 0 {
+                            100.0
+                        } else {
+                            ((rows_used as f64 / t as f64) * 100.0).clamp(0.0, 100.0)
+                        }
+                    });
+                    let exhausted = rows_remaining.is_some_and(|r| r == 0);
+                    out.push(crate::engine::state::DataFeedProgress {
+                        source_name: name.clone(),
+                        rows_used,
+                        rows_total,
+                        rows_remaining,
+                        percent_complete,
+                        exhausted,
+                    });
+                }
+                DataSourceKind::Tabular(tab) => {
+                    let raw_total = tab.schedule.total_scheduled();
+                    if raw_total != u64::MAX {
+                        let total = raw_total;
+                        let used = tab.cursor.load(Ordering::Relaxed).min(total);
+                        let remaining = total.saturating_sub(used);
+                        let pct = if total == 0 {
+                            100.0
+                        } else {
+                            ((used as f64 / total as f64) * 100.0).clamp(0.0, 100.0)
+                        };
+                        out.push(crate::engine::state::DataFeedProgress {
+                            source_name: name.clone(),
+                            rows_used: used,
+                            rows_total: Some(total),
+                            rows_remaining: Some(remaining),
+                            percent_complete: Some(pct),
+                            exhausted: remaining == 0,
+                        });
+                    } else {
+                        let used = tab.cursor.load(Ordering::Relaxed);
+                        out.push(crate::engine::state::DataFeedProgress {
+                            source_name: name.clone(),
+                            rows_used: used,
+                            rows_total: None,
+                            rows_remaining: None,
+                            percent_complete: None,
+                            exhausted: false,
+                        });
+                    }
+                }
+                DataSourceKind::Leased(_) | DataSourceKind::Faker(_) => {}
+            }
+        }
+        out
+    }
+
     /// Returns true if no data sources are configured.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -829,7 +1035,7 @@ impl DataSourceRegistry {
         for (name, kind) in &self.sources {
             if name == source_name {
                 return match kind {
-                    DataSourceKind::Tabular(tab) => Ok(tab.rows.clone()),
+                    DataSourceKind::Tabular(tab) => Ok(tab.all_rows()),
                     DataSourceKind::Mapped(mapped) => mapped
                         .schedule
                         .source()
@@ -852,7 +1058,9 @@ impl DataSourceRegistry {
         for (name, kind) in &self.sources {
             if name == source_name {
                 return match kind {
-                    DataSourceKind::Tabular(tab) => Ok(tab.rows.len()),
+                    DataSourceKind::Tabular(tab) => {
+                        Ok(usize::try_from(tab.schedule.sampled_len()).unwrap_or(tab.rows.len()))
+                    }
                     DataSourceKind::Mapped(mapped) => Ok(mapped.schedule.sampled_len()),
                     DataSourceKind::Leased(leased) => Ok(leased.source.row_count()),
                     DataSourceKind::Faker(_) => Err(anyhow!(
@@ -1077,49 +1285,132 @@ fn evaluate_faker_field(
 
 /// Parses RFC-4180 CSV content into header-keyed JSON rows (preserving strings verbatim).
 pub fn parse_csv_rows(content: &str) -> Result<Vec<DataRow>> {
+    parse_csv_rows_with_options(content, &CsvParseOptions::default())
+}
+
+/// Parses RFC-4180 CSV content using explicit header/column mapping options.
+pub fn parse_csv_rows_with_options(
+    content: &str,
+    csv_options: &CsvParseOptions,
+) -> Result<Vec<DataRow>> {
+    if csv_options.has_header && csv_options.columns.is_some() {
+        bail!("Data source 'columns' is only allowed when 'has_header: false'");
+    }
     let cleaned = content.strip_prefix('\u{feff}').unwrap_or(content);
     let records = parse_csv_records(cleaned)?;
     let mut non_empty_records = records
         .into_iter()
         .filter(|rec| !(rec.len() == 1 && rec[0].trim().is_empty()));
 
-    let headers = non_empty_records
-        .next()
-        .ok_or_else(|| anyhow!("CSV content is empty"))?;
+    if csv_options.has_header {
+        let headers = non_empty_records
+            .next()
+            .ok_or_else(|| anyhow!("CSV content is empty"))?;
 
-    let mut clean_headers = Vec::with_capacity(headers.len());
-    let mut seen = HashSet::new();
-    for raw_header in headers {
-        let h = raw_header.trim().to_string();
-        if h.is_empty() {
-            bail!("CSV header contains an empty column name");
+        let mut clean_headers = Vec::with_capacity(headers.len());
+        let mut seen = HashSet::new();
+        for raw_header in headers {
+            let h = raw_header.trim().to_string();
+            if h.is_empty() {
+                bail!("CSV header contains an empty column name");
+            }
+            if !seen.insert(h.clone()) {
+                bail!("CSV header contains duplicate column name '{}'", h);
+            }
+            clean_headers.push(h);
         }
-        if !seen.insert(h.clone()) {
-            bail!("CSV header contains duplicate column name '{}'", h);
+
+        let mut rows = Vec::new();
+        for (row_idx, record) in non_empty_records.enumerate() {
+            if record.len() > clean_headers.len() {
+                bail!(
+                    "CSV data row {} has {} columns, expected at most {}",
+                    row_idx + 1,
+                    record.len(),
+                    clean_headers.len()
+                );
+            }
+            let mut map = DataRow::new();
+            for (col_idx, header) in clean_headers.iter().enumerate() {
+                let cell = record.get(col_idx).cloned().unwrap_or_default();
+                map.insert(header.clone(), Value::String(cell));
+            }
+            rows.push(map);
         }
-        clean_headers.push(h);
+
+        if rows.is_empty() {
+            bail!("CSV data source contains no data rows");
+        }
+
+        return Ok(rows);
     }
 
+    let first_row = non_empty_records
+        .next()
+        .ok_or_else(|| anyhow!("CSV content is empty"))?;
+    let expected_width = first_row.len();
+    if expected_width == 0 {
+        bail!("Headerless CSV data row 1 has 0 columns");
+    }
+
+    let (clean_headers, col_indices): (Vec<String>, Option<Vec<usize>>) = match &csv_options.columns
+    {
+        None => (
+            (0..expected_width).map(|i| format!("col_{i}")).collect(),
+            None,
+        ),
+        Some(CsvColumnMapping::Ordered(names)) => {
+            if names.len() != expected_width {
+                bail!(
+                    "Headerless CSV row 1 has {} columns, expected {} to match 'columns'",
+                    expected_width,
+                    names.len()
+                );
+            }
+            (names.clone(), None)
+        }
+        Some(CsvColumnMapping::Indexed(pairs)) => {
+            let mut names = Vec::with_capacity(pairs.len());
+            let mut indices = Vec::with_capacity(pairs.len());
+            for (idx, name) in pairs {
+                if *idx >= expected_width {
+                    bail!(
+                        "Headerless CSV column '{}' references field index {}, which is out of bounds for row width {}",
+                        name,
+                        idx,
+                        expected_width
+                    );
+                }
+                names.push(name.clone());
+                indices.push(*idx);
+            }
+            (names, Some(indices))
+        }
+    };
+
     let mut rows = Vec::new();
-    for (row_idx, record) in non_empty_records.enumerate() {
-        if record.len() > clean_headers.len() {
+    for (row_idx, record) in std::iter::once(first_row)
+        .chain(non_empty_records)
+        .enumerate()
+    {
+        if record.len() != expected_width {
             bail!(
-                "CSV data row {} has {} columns, expected at most {}",
+                "Headerless CSV data row {} has {} columns, expected {}",
                 row_idx + 1,
                 record.len(),
-                clean_headers.len()
+                expected_width
             );
         }
-        let mut map = DataRow::new();
-        for (col_idx, header) in clean_headers.iter().enumerate() {
-            let cell = record.get(col_idx).cloned().unwrap_or_default();
+        let mut map = DataRow::with_capacity(clean_headers.len());
+        for (pos, header) in clean_headers.iter().enumerate() {
+            let field_idx = col_indices
+                .as_ref()
+                .and_then(|m| m.get(pos).copied())
+                .unwrap_or(pos);
+            let cell = record.get(field_idx).cloned().unwrap_or_default();
             map.insert(header.clone(), Value::String(cell));
         }
         rows.push(map);
-    }
-
-    if rows.is_empty() {
-        bail!("CSV data source contains no data rows");
     }
 
     Ok(rows)
@@ -1479,5 +1770,80 @@ mod tests {
         assert!(ctx.get("fake_orders.orderId").unwrap().len() >= 32);
         let amt: f64 = ctx.get("fake_orders.amount").unwrap().parse().unwrap();
         assert!((10.0..=50.0).contains(&amt));
+    }
+
+    #[test]
+    fn test_tabular_source_feistel_sample_size_max_uses_and_determinism() {
+        let rows: Vec<DataRow> = (0..30)
+            .map(|i| {
+                let mut m = DataRow::new();
+                m.insert("id".to_string(), Value::String(format!("{i:03}")));
+                m
+            })
+            .collect();
+
+        let shuf_a = LoadedTabularSource::with_options(
+            rows.clone(),
+            SamplingMode::Shuffle,
+            Some(6),
+            Some(3),
+            OnExhausted::StopVu,
+            777,
+        )
+        .unwrap();
+        let shuf_b = LoadedTabularSource::with_options(
+            rows.clone(),
+            SamplingMode::Shuffle,
+            Some(6),
+            Some(3),
+            OnExhausted::StopVu,
+            777,
+        )
+        .unwrap();
+        let mut counts_a: HashMap<String, usize> = HashMap::new();
+        let mut seq_a = Vec::new();
+        let mut seq_b = Vec::new();
+        while let Some(ra) = shuf_a.try_next_row() {
+            let rb = shuf_b.try_next_row().unwrap();
+            let ia = ra["id"].as_str().unwrap().to_string();
+            let ib = rb["id"].as_str().unwrap().to_string();
+            *counts_a.entry(ia.clone()).or_insert(0) += 1;
+            seq_a.push(ia);
+            seq_b.push(ib);
+        }
+        assert!(shuf_b.try_next_row().is_none());
+        assert_eq!(seq_a, seq_b);
+        assert_eq!(counts_a.len(), 6);
+        assert!(counts_a.values().all(|&c| c == 3));
+        assert_eq!(shuf_a.all_rows().len(), 6);
+
+        let seq_sub = LoadedTabularSource::with_options(
+            rows,
+            SamplingMode::Sequential,
+            Some(5),
+            Some(2),
+            OnExhausted::StopVu,
+            123,
+        )
+        .unwrap();
+        let first_pass: Vec<String> = (0..5)
+            .map(|_| {
+                seq_sub.try_next_row().unwrap()["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
+        let second_pass: Vec<String> = (0..5)
+            .map(|_| {
+                seq_sub.try_next_row().unwrap()["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
+        assert!(seq_sub.try_next_row().is_none());
+        assert_eq!(first_pass, second_pass);
+        assert_eq!(first_pass.iter().collect::<HashSet<_>>().len(), 5);
     }
 }

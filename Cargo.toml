@@ -1,6 +1,6 @@
 [package]
 name = "evento"
-version = "0.4.6"
+version = "0.4.7"
 edition = "2024"
 description = "AI-first, multi-protocol integration, chaos, and load testing platform with an embedded MCP server"
 license = "Apache-2.0"
@@ -46,7 +46,6 @@ sysinfo = "0.30"
 
 reqwest = { version = "0.11", features = ["json", "rustls-tls", "cookies", "stream"] }
 rand = "0.10.2"
-rand_chacha = "0.10"
 memmap2 = "0.9"
 csv = "1"
 object_store = { version = "0.11", features = ["aws", "azure"] }
@@ -81,9 +80,22 @@ futures-util = "0.3"
 hdrhistogram = "7.5"
 tokio-util = { version = "0.7", features = ["rt"] }
 flate2 = "1.1"
+console-subscriber = { version = "0.4", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+pprof = { version = "0.14", features = ["protobuf-codec", "flamegraph"] }
+
+[target.'cfg(not(target_env = "msvc"))'.dependencies]
+tikv-jemallocator = { version = "0.6", features = ["profiling", "unprefixed_malloc_on_supported_platforms"], optional = true }
+jemalloc_pprof = { version = "0.6", optional = true }
 
 [features]
 kafka-gssapi = ["rdkafka/gssapi"]
+tokio-console = ["dep:console-subscriber"]
+profiling-heap = ["dep:tikv-jemallocator", "dep:jemalloc_pprof"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(tokio_unstable)'] }
 
 [dev-dependencies]
 testcontainers = "0.27"
@@ -92,3 +104,14 @@ tempfile = "3.8"
 scraper = "0.18"
 rsa = { version = "0.9", features = ["pem"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
+rand_chacha = "0.10"
+proptest = "1.6"
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "feistel_schedule_bench"
+harness = false
+
+[[bench]]
+name = "elias_fano_index_bench"
+harness = false

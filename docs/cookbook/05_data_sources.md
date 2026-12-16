@@ -193,6 +193,26 @@ For uploaded datasets managed via `POST /api/v1/data-sources` or the Admin UI **
 
 ---
 
+## Layer 10 — Headerless CSV (`has_header: false`, `columns`, & Positional Keys)
+
+### Recipe 5.10: Ordered Columns, `name -> index` Mapping & Positional `col_0..` Fallback
+- **Status:** `Verified`
+- **Recipe File:** [`10_headerless_csv_columns_and_positional_keys.yaml`](../../cookbook/recipes/05_data_sources/10_headerless_csv_columns_and_positional_keys.yaml)
+
+Reads headerless [`users_headerless.csv`](../../cookbook/data/users_headerless.csv) across all three headerless forms without skipping row 1: ordered `columns: ["user_id", ...]`, name-to-index map `columns: { uid: 0, tier: 3 }`, and omitted `columns` defaulting to positional keys `col_0`, `col_1`, `...`. Enforces uniform row width across every row of the CSV.
+
+---
+
+## Layer 11 — Single-Pass `config.iterations: until_eof` & `repeat` Controls
+
+### Recipe 5.11: Consume Every Headerless Row Once Across 2 VUs with Lookup Table `repeat: forever`
+- **Status:** `Verified`
+- **Recipe File:** [`11_iterations_until_eof_and_repeat_once.yaml`](../../cookbook/recipes/05_data_sources/11_iterations_until_eof_and_repeat_once.yaml)
+
+Pairs `config.iterations: until_eof` with `0`-based index-to-name `columns: { 0: user_id, 2: email, 3: tier }` on `batch_users` so 2 concurrent VUs consume all 6 rows exactly once (`rows_consumed_ok_count == 6.0`), while enriching every request from a lookup CSV explicitly marked `repeat: forever`.
+
+---
+
 ## Fail-Loud Guardrails & Common Pitfalls
 
 Verified by `cookbook_chapter_05_fail_loud_guardrails` in [`tests/cookbook_test.rs`](../../tests/cookbook_test.rs):

@@ -3,13 +3,14 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  GitCompare,
   Loader2,
   Search,
   X,
   XCircle,
 } from 'lucide-react';
 import { replayRun } from '@/api/client';
-import type { BatchReplayItemResult, RunDetail } from '@/api/types';
+import type { BatchReplayItemResult, LiveStatsInterval, RunDetail } from '@/api/types';
 import type { ActiveTab } from '@/components/AppShell';
 import { ReplayTrafficIcon } from '@/components/icons/evento-icons';
 import { ReplayDialog } from '@/components/ReplayDialog';
@@ -39,6 +40,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import {
   extractBaseNamespace,
   formatDurationMs,
+  formatEtaMs,
   formatRelativeTime,
   formatTimestamp,
   parseRunState,
@@ -52,9 +54,11 @@ interface RunsPageProps {
   loading: boolean;
   error: string | null;
   selectedRunId: string | null;
+  defaultLiveInterval?: LiveStatsInterval;
   onSelectRun: (runId: string | null) => void;
   onRefreshRuns: () => void;
   onNavigateTab?: (tab: ActiveTab) => void;
+  onCompareRuns?: (leftRunId: string, rightRunId: string) => void;
 }
 
 export function RunsPage({
@@ -62,9 +66,11 @@ export function RunsPage({
   loading,
   error,
   selectedRunId,
+  defaultLiveInterval = '1m',
   onSelectRun,
   onRefreshRuns,
   onNavigateTab,
+  onCompareRuns,
 }: RunsPageProps) {
   const [searchQuery, setSearchQuery] = React.useState('');
   const [namespaceFilter, setNamespaceFilter] = React.useState('all');
@@ -294,6 +300,22 @@ export function RunsPage({
             {selectedIds.size} run{selectedIds.size === 1 ? '' : 's'} selected
           </div>
           <div className="flex items-center gap-2">
+            {selectedRunsForBatch.length === 2 && onCompareRuns && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-7 px-3 text-xs"
+                onClick={() =>
+                  onCompareRuns(
+                    selectedRunsForBatch[1].run_id,
+                    selectedRunsForBatch[0].run_id,
+                  )
+                }
+              >
+                <GitCompare className="size-3.5" />
+                Compare (2)
+              </Button>
+            )}
             <Button
               size="sm"
               className="h-7 px-3 text-xs bg-orange-600 text-white hover:bg-orange-500"
@@ -471,7 +493,36 @@ export function RunsPage({
                         </div>
                       </TableCell>
                       <TableCell>
-                        <RunStatusBadge run={run} />
+                        <div className="space-y-1">
+                          <RunStatusBadge run={run} />
+                          {run.progress && parseRunState(run.state).isActive && (
+                            <div className="min-w-[100px] space-y-0.5">
+                              <div className="flex items-center justify-between gap-1.5 text-[10px] text-muted-foreground tabular-nums">
+                                <span>
+                                  {run.progress.overall_percent !== null &&
+                                  run.progress.overall_percent !== undefined
+                                    ? `${Number(run.progress.overall_percent).toFixed(0)}%`
+                                    : run.progress.phase}
+                                </span>
+                                {run.progress.eta_ms !== null &&
+                                  run.progress.eta_ms !== undefined && (
+                                    <span>ETA {formatEtaMs(run.progress.eta_ms)}</span>
+                                  )}
+                              </div>
+                              {run.progress.overall_percent !== null &&
+                                run.progress.overall_percent !== undefined && (
+                                  <div className="h-1 w-full rounded-full bg-muted overflow-hidden">
+                                    <div
+                                      className="h-full bg-primary"
+                                      style={{
+                                        width: `${Math.max(0, Math.min(100, Number(run.progress.overall_percent))).toFixed(1)}%`,
+                                      }}
+                                    />
+                                  </div>
+                                )}
+                            </div>
+                          )}
+                        </div>
                       </TableCell>
                       <TableCell
                         className="text-xs text-muted-foreground whitespace-nowrap"
@@ -566,8 +617,10 @@ export function RunsPage({
             <RunInspector
               run={selectedRun}
               allRuns={runs}
+              defaultLiveInterval={defaultLiveInterval}
               onClose={() => onSelectRun(null)}
               onRunCancelled={onRefreshRuns}
+              onRefreshRuns={onRefreshRuns}
               onSelectRun={(id) => onSelectRun(id)}
               onQuickReplay={(r) => void handleQuickReplay(r)}
               isQuickReplaying={replayingIds.has(selectedRun.run_id)}

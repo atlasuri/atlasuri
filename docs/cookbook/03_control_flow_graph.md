@@ -754,3 +754,16 @@ scenario:
       }
       typed.loop_abort_recovered = true;
 ```
+
+---
+
+## Layer 11 — Loop `continue_on_failure` & `do`-Block Recovery
+
+### Recipe 3.11: Inner `do` Sibling `on_failure` Recovery & Partial Batch Continuation
+- **Status:** `Verified`
+- **Features Combined:** `do` sibling `on_failure`/`on_success`, `loop.continue_on_failure: true`, outer loop `on_failure` summary handler
+- **Recipe File:** [`11_loop_continue_on_failure_and_do_on_failure.yaml`](../../cookbook/recipes/03_control_flow/11_loop_continue_on_failure_and_do_on_failure.yaml)
+
+Demonstrates both recovery styles inside `loop` blocks:
+1. Inside `recoverable_do_loop`, a `409` on iteration 2 jumps to sibling `resolve_conflict` via `on_failure`, repairs state, and finishes every iteration cleanly (`StepStatus::Success`).
+2. Inside `batch_sweep_loop`, `continue_on_failure: true` ensures all 4 batch items execute even though items 2 and 4 fail with `422`; after completing all iterations, the loop summarizes `2/4 failed iteration(s)` as `StepStatus::Failed` and transfers control to outer `handle_partial_batch_failures`.

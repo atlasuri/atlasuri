@@ -2,16 +2,17 @@ use crate::cluster::manager_grpc::RunScopedBundle;
 use crate::cluster::proto::{
     ClaimShardRequest, ClusterServiceClient, CompleteShardRequest, DataChunk,
     DataSourceStreamRequest, DeregisterWorkerRequest, HeartbeatAndReportRequest,
-    LeaseDataBatchRequest, MetricBucketProto, RegisterWorkerRequest, StepTraceProto,
-    WorkerFeedMetricsDelta,
+    LeaseDataBatchRequest, MetricBucketProto, RegisterWorkerRequest, ShardLiveStateProto,
+    StepTraceProto, WorkerFeedMetricsDelta,
 };
 use crate::cluster::{HEARTBEAT_INTERVAL_SECS, WORKER_OVERLOAD_THRESHOLD_PCT, local_hostname};
 use crate::engine::data_source::{
     DataFeedLeaseClient, DistributedFeedSpec, LeasedSpanBatch, OnExhausted,
 };
+use crate::engine::elias_fano::SidecarOutcomeCounters;
 use crate::engine::feed_store::validate_sha256;
 use crate::engine::manager::{ShardExecutionSpec, execute_shard_stateless};
-use crate::engine::mapped_data_source::RowSpan;
+use crate::engine::mapped_data_source::{CsvColumnMapping, CsvParseOptions, RowSpan};
 use crate::engine::state::{ExecutionPlan, StepResult, StepStatus};
 use crate::engine::worker::{BoundedTraceBuffer, DEFAULT_WORKER_TRACE_BUFFER_BYTES};
 use crate::metrics::StepTelemetryCollector;
@@ -49,6 +50,8 @@ pub struct WorkerAgentConfig {
     pub dead_man_timeout: Duration,
     pub trace_buffer_max_bytes: usize,
     pub resource_override: Option<ResourceSampleHook>,
+    pub debug_port: Option<u16>,
+    pub debug_host: String,
 }
 
 impl std::fmt::Debug for WorkerAgentConfig {
@@ -67,6 +70,8 @@ impl std::fmt::Debug for WorkerAgentConfig {
             .field("dead_man_timeout", &self.dead_man_timeout)
             .field("trace_buffer_max_bytes", &self.trace_buffer_max_bytes)
             .field("resource_override", &self.resource_override.is_some())
+            .field("debug_port", &self.debug_port)
+            .field("debug_host", &self.debug_host)
             .finish()
     }
 }
@@ -86,6 +91,8 @@ impl WorkerAgentConfig {
             dead_man_timeout: Duration::from_secs(30),
             trace_buffer_max_bytes: DEFAULT_WORKER_TRACE_BUFFER_BYTES,
             resource_override: None,
+            debug_port: None,
+            debug_host: "127.0.0.1".to_string(),
         }
     }
 }
@@ -96,6 +103,7 @@ struct ActiveShardEntry {
     collector: Arc<StepTelemetryCollector>,
     trace_sink: Arc<BoundedTraceBuffer>,
     cancel_token: CancellationToken,
+    live_handle_slot: Arc<Mutex<Option<Arc<crate::metrics::LiveShardHandle>>>>,
 }
 
 /// Failover-capable gRPC client cycling across configured Manager endpoints on transport errors.
@@ -150,8 +158,24 @@ impl FailoverClusterClient {
         self.clients.write().await.remove(url);
     }
 
-    /// Streams a content-addressed data feed from an available Manager.
+    /// Streams a content-addressed data feed (`.data` or `.ef.v1` sidecar) from an available Manager.
     pub async fn stream_data_source(&self, sha256: &str) -> Result<tonic::Streaming<DataChunk>> {
+        self.stream_data_source_kind(sha256, false).await
+    }
+
+    /// Best-effort streams a content-addressed Elias-Fano sidecar index (`.ef.v1`) from an available Manager.
+    pub async fn stream_data_source_sidecar(
+        &self,
+        sha256: &str,
+    ) -> Result<tonic::Streaming<DataChunk>> {
+        self.stream_data_source_kind(sha256, true).await
+    }
+
+    async fn stream_data_source_kind(
+        &self,
+        sha256: &str,
+        sidecar: bool,
+    ) -> Result<tonic::Streaming<DataChunk>> {
         if self.urls.is_empty() {
             bail!("no manager URLs configured");
         }
@@ -172,6 +196,7 @@ impl FailoverClusterClient {
                 .stream_data_source(DataSourceStreamRequest {
                     sha256: sha256.to_string(),
                     offset_bytes: 0,
+                    sidecar,
                 })
                 .await
             {
@@ -283,6 +308,7 @@ pub struct WorkerFeedCache {
     cache_hit_local: AtomicU64,
     cache_miss: AtomicU64,
     stream_rx_bytes: AtomicU64,
+    sidecar_counters: Arc<SidecarOutcomeCounters>,
 }
 
 impl WorkerFeedCache {
@@ -324,6 +350,7 @@ impl WorkerFeedCache {
             cache_hit_local: AtomicU64::new(0),
             cache_miss: AtomicU64::new(0),
             stream_rx_bytes: AtomicU64::new(0),
+            sidecar_counters: Arc::new(SidecarOutcomeCounters::default()),
         }
     }
 
@@ -356,6 +383,7 @@ impl WorkerFeedCache {
             && meta.len() > 0
         {
             self.cache_hit_local.fetch_add(1, Ordering::Relaxed);
+            self.ensure_local_sidecar_best_effort(sha256, client).await;
             self.acquire_ref(sha256);
             return Ok((local_path, true));
         }
@@ -428,8 +456,57 @@ impl WorkerFeedCache {
             return Err(e.into());
         }
 
+        self.ensure_local_sidecar_best_effort(sha256, client).await;
         self.acquire_ref(sha256);
         Ok((local_path, true))
+    }
+
+    async fn ensure_local_sidecar_best_effort(&self, sha256: &str, client: &FailoverClusterClient) {
+        let sc_path = self.local_dir.join(format!("{sha256}.ef.v1"));
+        if let Ok(meta) = tokio::fs::metadata(&sc_path).await
+            && meta.len() > 0
+        {
+            return;
+        }
+        let Ok(mut stream) = client.stream_data_source_sidecar(sha256).await else {
+            return;
+        };
+        let _ = tokio::fs::create_dir_all(&self.local_dir).await;
+        let tmp_sc = self.local_dir.join(format!(".tmp-ef-{}", Uuid::new_v4()));
+        let Ok(mut sc_file) = tokio::fs::File::create(&tmp_sc).await else {
+            return;
+        };
+        let mut ok = true;
+        let mut written = 0u64;
+        while let Some(chunk_res) = stream.message().await.transpose() {
+            let Ok(chunk) = chunk_res else {
+                ok = false;
+                break;
+            };
+            written = written.saturating_add(u64::try_from(chunk.data.len()).unwrap_or(0));
+            if sc_file.write_all(&chunk.data).await.is_err() {
+                ok = false;
+                break;
+            }
+        }
+        if !ok || written == 0 || sc_file.flush().await.and(sc_file.sync_all().await).is_err() {
+            drop(sc_file);
+            let _ = tokio::fs::remove_file(&tmp_sc).await;
+            return;
+        }
+        drop(sc_file);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            if let Ok(meta) = tokio::fs::metadata(&tmp_sc).await {
+                let mut perms = meta.permissions();
+                perms.set_mode(0o444);
+                let _ = tokio::fs::set_permissions(&tmp_sc, perms).await;
+            }
+        }
+        if tokio::fs::rename(&tmp_sc, &sc_path).await.is_err() {
+            let _ = tokio::fs::remove_file(&tmp_sc).await;
+        }
     }
 
     /// Releases active shard references and removes unreferenced local cache files.
@@ -450,17 +527,28 @@ impl WorkerFeedCache {
         for sha in to_remove {
             let path = self.local_dir.join(format!("{sha}.data"));
             let _ = tokio::fs::remove_file(&path).await;
+            let sc_path = self.local_dir.join(format!("{sha}.ef.v1"));
+            let _ = tokio::fs::remove_file(&sc_path).await;
         }
     }
 
-    /// Drains accumulated cache and RX byte metric deltas for gRPC reporting.
+    /// Drains accumulated cache, sidecar, and RX byte metric deltas for gRPC reporting.
     #[must_use]
     pub fn drain_metrics_delta(&self) -> Option<WorkerFeedMetricsDelta> {
         let hit_shared = self.cache_hit_shared.swap(0, Ordering::Relaxed);
         let hit_local = self.cache_hit_local.swap(0, Ordering::Relaxed);
         let miss = self.cache_miss.swap(0, Ordering::Relaxed);
         let rx = self.stream_rx_bytes.swap(0, Ordering::Relaxed);
-        if hit_shared == 0 && hit_local == 0 && miss == 0 && rx == 0 {
+        let (sc_hit, sc_miss, sc_corrupt, sc_ver) = self.sidecar_counters.drain();
+        if hit_shared == 0
+            && hit_local == 0
+            && miss == 0
+            && rx == 0
+            && sc_hit == 0
+            && sc_miss == 0
+            && sc_corrupt == 0
+            && sc_ver == 0
+        {
             None
         } else {
             Some(WorkerFeedMetricsDelta {
@@ -468,6 +556,10 @@ impl WorkerFeedCache {
                 cache_hit_local: hit_local,
                 cache_miss: miss,
                 stream_rx_bytes: rx,
+                sidecar_hit: sc_hit,
+                sidecar_miss: sc_miss,
+                sidecar_corrupt: sc_corrupt,
+                sidecar_version_mismatch: sc_ver,
             })
         }
     }
@@ -527,6 +619,28 @@ impl WorkerAgent {
         let draining = Arc::new(AtomicBool::new(false));
         let last_manager_contact = Arc::new(Mutex::new(Instant::now()));
         let feed_cache = Arc::new(WorkerFeedCache::from_env(&self.config.worker_id));
+        let worker_metrics = Arc::new(crate::cluster::worker_debug::WorkerMetricsState::new(
+            self.config.worker_id.clone(),
+            self.config.max_vus,
+        ));
+        let debug_server_handle = if let Some(port) = self.config.debug_port {
+            let handle = crate::cluster::worker_debug::start_worker_debug_server(
+                &self.config.debug_host,
+                port,
+                self.config.worker_id.clone(),
+                self.config.worker_token.clone(),
+                Arc::clone(&worker_metrics),
+                cancel.clone(),
+            )?;
+            info!(
+                worker_id = %self.config.worker_id,
+                debug_addr = %handle.local_addr(),
+                "started worker debug & metrics HTTP listener"
+            );
+            Some(handle)
+        } else {
+            None
+        };
         let failover_client = Arc::new(FailoverClusterClient::new(
             &self.config.manager_url,
             self.config.worker_token.clone(),
@@ -544,6 +658,7 @@ impl WorkerAgent {
         let hb_draining = Arc::clone(&draining);
         let hb_last_contact = Arc::clone(&last_manager_contact);
         let hb_feed_cache = Arc::clone(&feed_cache);
+        let hb_worker_metrics = Arc::clone(&worker_metrics);
         let hb_cancel = cancel.clone();
         let hb_agent = WorkerAgent::new(self.config.clone());
         let hb_handle = tokio::spawn(async move {
@@ -564,29 +679,59 @@ impl WorkerAgent {
                             && mem_pct < WORKER_OVERLOAD_THRESHOLD_PCT
                             && avail_vus > 0;
 
-                        let snapshot: Vec<(String, String, Arc<StepTelemetryCollector>, Arc<BoundedTraceBuffer>)> = {
+                        struct ActiveShardSnapshot {
+                            run_id: String,
+                            shard_id: String,
+                            collector: Arc<StepTelemetryCollector>,
+                            trace_sink: Arc<BoundedTraceBuffer>,
+                            live_opt: Option<Arc<crate::metrics::LiveShardHandle>>,
+                        }
+
+                        let snapshot: Vec<ActiveShardSnapshot> = {
                             let guard = hb_shards.lock().unwrap_or_else(|e| e.into_inner());
                             guard
                                 .values()
                                 .map(|e| {
-                                    (
-                                        e.run_id.clone(),
-                                        e.shard_id.clone(),
-                                        Arc::clone(&e.collector),
-                                        Arc::clone(&e.trace_sink),
-                                    )
+                                    let live_opt = e
+                                        .live_handle_slot
+                                        .lock()
+                                        .unwrap_or_else(|err| err.into_inner())
+                                        .clone();
+                                    ActiveShardSnapshot {
+                                        run_id: e.run_id.clone(),
+                                        shard_id: e.shard_id.clone(),
+                                        collector: Arc::clone(&e.collector),
+                                        trace_sink: Arc::clone(&e.trace_sink),
+                                        live_opt,
+                                    }
                                 })
                                 .collect()
                         };
 
                         let active_shard_count = u32::try_from(snapshot.len()).unwrap_or(u32::MAX);
                         let active_shard_ids: Vec<String> =
-                            snapshot.iter().map(|(_, sid, _, _)| sid.clone()).collect();
-                        let now_ms = Utc::now().timestamp_millis();
+                            snapshot.iter().map(|s| s.shard_id.clone()).collect();
+                        hb_worker_metrics.update_heartbeat(
+                            cur_active_vus,
+                            active_shard_count,
+                            cpu_pct,
+                            mem_used_mb,
+                            mem_total_mb,
+                        );
+                        let now_dt = Utc::now();
+                        let now_ms = now_dt.timestamp_millis();
 
                         let mut metric_buckets = Vec::new();
                         let mut step_traces = Vec::new();
-                        for (run_id, shard_id, collector, trace_sink) in snapshot {
+                        let mut shard_live_states = Vec::new();
+                        for ActiveShardSnapshot {
+                            run_id,
+                            shard_id,
+                            collector,
+                            trace_sink,
+                            live_opt,
+                        } in snapshot
+                        {
                             if let Ok(drained) = collector.drain_metric_buckets(&shard_id, &hb_cfg.worker_id) {
                                 for sb in drained {
                                     metric_buckets.push(to_metric_bucket_proto(&run_id, now_ms, sb));
@@ -595,8 +740,27 @@ impl WorkerAgent {
                             for (trace_key, sr) in trace_sink.drain_batch(500) {
                                 step_traces.push(to_step_trace_proto(&run_id, trace_key, sr));
                             }
+                            if let Some(live) = live_opt {
+                                let art = live.capture_artifact(now_dt);
+                                shard_live_states.push(ShardLiveStateProto {
+                                    run_id,
+                                    shard_id,
+                                    vu_stats_json: serde_json::to_string(&art.vu_stats)
+                                        .unwrap_or_else(|_| "[]".to_string()),
+                                    resource_stats_json: serde_json::to_string(&art.resources)
+                                        .unwrap_or_else(|_| "{}".to_string()),
+                                    skip_reasons: art.skip_reasons,
+                                    step_traces_truncated: art.step_traces_truncated,
+                                    failure_groups_json: serde_json::to_string(&art.failure_groups)
+                                        .unwrap_or_else(|_| "[]".to_string()),
+                                });
+                            }
                         }
 
+                        let feed_delta = hb_feed_cache.drain_metrics_delta();
+                        if let Some(ref d) = feed_delta {
+                            hb_worker_metrics.add_feed_metrics(d);
+                        }
                         let req = HeartbeatAndReportRequest {
                             worker_id: hb_cfg.worker_id.clone(),
                             active_vus: cur_active_vus,
@@ -610,7 +774,8 @@ impl WorkerAgent {
                             active_shard_ids,
                             metric_buckets,
                             step_traces,
-                            feed_metrics: hb_feed_cache.drain_metrics_delta(),
+                            feed_metrics: feed_delta,
+                            shard_live_states,
                         };
 
                         let hb_rpc_timeout = hb_cfg
@@ -767,6 +932,7 @@ impl WorkerAgent {
                             );
                             let trace_sink = Arc::new(BoundedTraceBuffer::new(self.config.trace_buffer_max_bytes));
                             let shard_cancel = CancellationToken::new();
+                            let live_handle_slot = Arc::new(Mutex::new(None));
 
                             active_vus.fetch_add(vu_count, Ordering::SeqCst);
                             {
@@ -779,6 +945,7 @@ impl WorkerAgent {
                                         collector: Arc::clone(&collector),
                                         trace_sink: Arc::clone(&trace_sink),
                                         cancel_token: shard_cancel.clone(),
+                                        live_handle_slot: Arc::clone(&live_handle_slot),
                                     },
                                 );
                             }
@@ -788,6 +955,7 @@ impl WorkerAgent {
                             let active_shards_clone = Arc::clone(&active_shards);
                             let active_vus_clone = Arc::clone(&active_vus);
                             let shard_feed_cache = Arc::clone(&feed_cache);
+                            let shard_worker_metrics = Arc::clone(&worker_metrics);
                             let shard_failover_client = Arc::clone(&failover_client);
                             let data_feeds_manifest = claim.data_feeds;
                             let shard_id = claim.shard_id;
@@ -812,17 +980,41 @@ impl WorkerAgent {
                                                 plan.config.run_duration_ms.is_some(),
                                             )
                                             .unwrap_or(OnExhausted::StopVu);
+                                            let columns = if manifest.columns_json.trim().is_empty()
+                                            {
+                                                None
+                                            } else {
+                                                match serde_json::from_str::<CsvColumnMapping>(
+                                                    &manifest.columns_json,
+                                                ) {
+                                                    Ok(c) => Some(c),
+                                                    Err(e) => {
+                                                        feed_prep_err = Some(format!(
+                                                            "Failed parsing columns_json for feed '{}': {e}",
+                                                            manifest.source_name
+                                                        ));
+                                                        break;
+                                                    }
+                                                }
+                                            };
                                             distributed_feeds.insert(
                                                 manifest.source_name.clone(),
                                                 DistributedFeedSpec {
                                                     source_name: manifest.source_name,
                                                     local_path,
                                                     format: manifest.format,
+                                                    csv_options: CsvParseOptions {
+                                                        has_header: !manifest.headerless,
+                                                        columns,
+                                                    },
                                                     lease_batch_size: usize::try_from(
                                                         manifest.lease_batch_size.max(1),
                                                     )
                                                     .unwrap_or(5_000),
                                                     on_exhausted,
+                                                    sidecar_counters: Some(Arc::clone(
+                                                        &shard_feed_cache.sidecar_counters,
+                                                    )),
                                                 },
                                             );
                                         }
@@ -859,6 +1051,7 @@ impl WorkerAgent {
                                         collector: Arc::clone(&collector),
                                         trace_sink: Arc::clone(&trace_sink),
                                         cancellation: shard_cancel,
+                                        live_handle_slot: Some(Arc::clone(&live_handle_slot)),
                                     };
                                     execute_shard_stateless(spec).await
                                 };
@@ -878,6 +1071,19 @@ impl WorkerAgent {
                                     .map(|(k, sr)| to_step_trace_proto(&run_id, k, sr))
                                     .collect();
                                 let feed_metrics = shard_feed_cache.drain_metrics_delta();
+                                if let Some(ref d) = feed_metrics {
+                                    shard_worker_metrics.add_feed_metrics(d);
+                                }
+                                let (shard_passed, shard_failed) = collector.step_totals();
+                                let shard_is_failed = match &exec_res {
+                                    Ok(out) => out.terminal_status == "Failed",
+                                    Err(_) => true,
+                                };
+                                shard_worker_metrics.record_shard_finished(
+                                    shard_is_failed,
+                                    shard_passed as u64,
+                                    shard_failed as u64,
+                                );
 
                                 let complete_req = match exec_res {
                                     Ok(out) => CompleteShardRequest { skip_reasons:collector.skip_reasons(),
@@ -893,6 +1099,8 @@ impl WorkerAgent {
                                         final_metric_buckets,
                                         final_step_traces,
                                         feed_metrics,
+                                        failure_groups_json: serde_json::to_string(&out.failure_groups)
+                                            .unwrap_or_else(|_| "[]".to_string()),
                                     },
                                     Err(e) => CompleteShardRequest { skip_reasons:collector.skip_reasons(),
                                         worker_id: worker_id_clone.clone(),
@@ -907,6 +1115,8 @@ impl WorkerAgent {
                                         final_metric_buckets,
                                         final_step_traces,
                                         feed_metrics,
+                                        failure_groups_json: serde_json::to_string(&collector.failure_groups())
+                                            .unwrap_or_else(|_| "[]".to_string()),
                                     },
                                 };
 
@@ -965,6 +1175,9 @@ impl WorkerAgent {
         }
 
         hb_handle.abort();
+        if let Some(debug_handle) = debug_server_handle {
+            debug_handle.stop().await;
+        }
         let _ = client
             .deregister_worker(DeregisterWorkerRequest {
                 worker_id: self.config.worker_id.clone(),
@@ -1067,6 +1280,7 @@ async fn complete_shard_failure(
             final_metric_buckets: Vec::new(),
             final_step_traces: Vec::new(),
             feed_metrics: None,
+            failure_groups_json: "[]".to_string(),
         })
         .await;
     Ok(())

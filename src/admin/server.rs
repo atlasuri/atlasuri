@@ -4,11 +4,15 @@ use crate::cluster::coordinator::ClusterCoordinator;
 use crate::cluster::manager_grpc::{ManagerGrpcService, serve_manager_grpc};
 use crate::cluster::worker_agent::{WorkerAgent, WorkerAgentConfig};
 use crate::cluster::{ClusterServerConfig, LEADER_LEASE_TTL_SECS, LEASE_RETENTION, local_hostname};
-use crate::engine::config::StorageConfig;
+use crate::engine::config::{
+    LiveStatsInterval, MAX_ACTIVE_VUS_CAP, MAX_CONCURRENT_RUNS_CAP, StorageConfig,
+    validate_concurrency_limits,
+};
 use crate::engine::feed_store::FeedStore;
 use crate::engine::storage::ControlPlaneStore;
 use crate::engine::storage::sql_store::{SqlStore, StorageBackendKind};
 use crate::mcp::server::{McpBackend, McpServer, McpTransport};
+use crate::metrics::{LiveRunRegistry, refresh_active_runs_live_telemetry};
 use crate::profiles::SledProfileStore;
 use crate::testcases::scheduler::TestScheduler;
 use crate::testcases::store::SledTestCaseStore;
@@ -17,9 +21,9 @@ use actix_web::{
     App, HttpResponse, HttpServer, Responder, get, http::header, middleware::from_fn, web,
 };
 use anyhow::Result;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use rust_embed::Embed;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fmt;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -41,6 +45,7 @@ pub struct SystemStatus {
     pub mcp_server: String,
     pub uptime_seconds: u64,
     pub version: String,
+    pub live_stats_interval: String,
 }
 
 #[derive(Serialize, Clone)]
@@ -78,23 +83,144 @@ impl fmt::Display for LimitExceeded {
     }
 }
 
-pub struct RunLimiter {
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ConcurrencySettingsSnapshot {
     pub max_concurrent_runs: usize,
     pub max_active_vus: u32,
+    pub active_runs: usize,
+    pub active_vus: u32,
+    pub max_concurrent_runs_cap: usize,
+    pub max_active_vus_cap: u32,
+    pub over_limit: bool,
+    pub updated_at: Option<DateTime<Utc>>,
+    pub source: String,
+}
+
+#[derive(Debug, Clone)]
+struct LimiterMetadata {
+    updated_at: Option<DateTime<Utc>>,
+    source: String,
+}
+
+pub struct RunLimiter {
+    max_concurrent_runs: AtomicUsize,
+    max_active_vus: AtomicU32,
     pub active_runs: AtomicUsize,
     pub active_vus: AtomicU32,
     guard: Mutex<()>,
+    meta: Mutex<LimiterMetadata>,
 }
 
 impl RunLimiter {
     #[must_use]
     pub fn new(max_concurrent_runs: usize, max_active_vus: u32) -> Self {
         Self {
-            max_concurrent_runs,
-            max_active_vus,
+            max_concurrent_runs: AtomicUsize::new(max_concurrent_runs),
+            max_active_vus: AtomicU32::new(max_active_vus),
             active_runs: AtomicUsize::new(0),
             active_vus: AtomicU32::new(0),
             guard: Mutex::new(()),
+            meta: Mutex::new(LimiterMetadata {
+                updated_at: None,
+                source: "default".to_string(),
+            }),
+        }
+    }
+
+    #[must_use]
+    pub fn max_concurrent_runs(&self) -> usize {
+        self.max_concurrent_runs.load(Ordering::Acquire)
+    }
+
+    #[must_use]
+    pub fn max_active_vus(&self) -> u32 {
+        self.max_active_vus.load(Ordering::Acquire)
+    }
+
+    #[must_use]
+    pub fn active_runs(&self) -> usize {
+        self.active_runs.load(Ordering::Acquire)
+    }
+
+    #[must_use]
+    pub fn active_vus(&self) -> u32 {
+        self.active_vus.load(Ordering::Acquire)
+    }
+
+    #[must_use]
+    pub fn metadata(&self) -> (Option<DateTime<Utc>>, String) {
+        let guard = self.meta.lock().unwrap_or_else(|e| e.into_inner());
+        (guard.updated_at, guard.source.clone())
+    }
+
+    pub fn set_metadata(&self, updated_at: Option<DateTime<Utc>>, source: impl Into<String>) {
+        let mut guard = self.meta.lock().unwrap_or_else(|e| e.into_inner());
+        guard.updated_at = updated_at;
+        guard.source = source.into();
+    }
+
+    /// Validates and updates runtime concurrency limits without killing in-flight runs.
+    pub fn update_limits(
+        &self,
+        max_concurrent_runs: usize,
+        max_active_vus: u32,
+        updated_at: Option<DateTime<Utc>>,
+        source: impl Into<String>,
+    ) -> std::result::Result<(), String> {
+        validate_concurrency_limits(max_concurrent_runs, max_active_vus)?;
+        let _lock = self.guard.lock().unwrap_or_else(|e| e.into_inner());
+        self.max_concurrent_runs
+            .store(max_concurrent_runs, Ordering::Release);
+        self.max_active_vus.store(max_active_vus, Ordering::Release);
+        let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
+        meta.updated_at = updated_at;
+        meta.source = source.into();
+        Ok(())
+    }
+
+    /// Applies persisted limits from another Manager only if `updated_at` is newer.
+    pub fn sync_if_newer(
+        &self,
+        max_concurrent_runs: usize,
+        max_active_vus: u32,
+        updated_at: DateTime<Utc>,
+    ) -> bool {
+        if validate_concurrency_limits(max_concurrent_runs, max_active_vus).is_err() {
+            return false;
+        }
+        let _lock = self.guard.lock().unwrap_or_else(|e| e.into_inner());
+        let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(current_ts) = meta.updated_at
+            && updated_at <= current_ts
+        {
+            return false;
+        }
+        self.max_concurrent_runs
+            .store(max_concurrent_runs, Ordering::Release);
+        self.max_active_vus.store(max_active_vus, Ordering::Release);
+        meta.updated_at = Some(updated_at);
+        meta.source = "persisted".to_string();
+        true
+    }
+
+    #[must_use]
+    pub fn snapshot(&self) -> ConcurrencySettingsSnapshot {
+        let _lock = self.guard.lock().unwrap_or_else(|e| e.into_inner());
+        let max_runs = self.max_concurrent_runs.load(Ordering::Acquire);
+        let max_vus = self.max_active_vus.load(Ordering::Acquire);
+        let cur_runs = self.active_runs.load(Ordering::Acquire);
+        let cur_vus = self.active_vus.load(Ordering::Acquire);
+        let meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
+        ConcurrencySettingsSnapshot {
+            max_concurrent_runs: max_runs,
+            max_active_vus: max_vus,
+            active_runs: cur_runs,
+            active_vus: cur_vus,
+            max_concurrent_runs_cap: MAX_CONCURRENT_RUNS_CAP,
+            max_active_vus_cap: MAX_ACTIVE_VUS_CAP,
+            over_limit: cur_runs > max_runs || cur_vus > max_vus,
+            updated_at: meta.updated_at,
+            source: meta.source.clone(),
         }
     }
 
@@ -103,31 +229,33 @@ impl RunLimiter {
         requested_vus: u32,
     ) -> std::result::Result<RunPermit, LimitExceeded> {
         let _lock = self.guard.lock().unwrap_or_else(|e| e.into_inner());
-        let cur_runs = self.active_runs.load(Ordering::SeqCst);
-        let cur_vus = self.active_vus.load(Ordering::SeqCst);
+        let max_runs = self.max_concurrent_runs.load(Ordering::Acquire);
+        let max_vus = self.max_active_vus.load(Ordering::Acquire);
+        let cur_runs = self.active_runs.load(Ordering::Acquire);
+        let cur_vus = self.active_vus.load(Ordering::Acquire);
 
-        if cur_runs >= self.max_concurrent_runs {
+        if cur_runs >= max_runs {
             return Err(LimitExceeded {
                 reason: "Maximum concurrent runs reached".to_string(),
                 active_runs: cur_runs,
-                max_concurrent_runs: self.max_concurrent_runs,
+                max_concurrent_runs: max_runs,
                 active_vus: cur_vus,
-                max_active_vus: self.max_active_vus,
+                max_active_vus: max_vus,
             });
         }
 
-        if cur_vus.saturating_add(requested_vus) > self.max_active_vus {
+        if cur_vus.saturating_add(requested_vus) > max_vus {
             return Err(LimitExceeded {
                 reason: format!("Requested {} VUs exceeds available capacity", requested_vus),
                 active_runs: cur_runs,
-                max_concurrent_runs: self.max_concurrent_runs,
+                max_concurrent_runs: max_runs,
                 active_vus: cur_vus,
-                max_active_vus: self.max_active_vus,
+                max_active_vus: max_vus,
             });
         }
 
-        self.active_runs.fetch_add(1, Ordering::SeqCst);
-        self.active_vus.fetch_add(requested_vus, Ordering::SeqCst);
+        self.active_runs.fetch_add(1, Ordering::AcqRel);
+        self.active_vus.fetch_add(requested_vus, Ordering::AcqRel);
 
         Ok(RunPermit {
             limiter: Arc::clone(self),
@@ -143,11 +271,65 @@ pub struct RunPermit {
 
 impl Drop for RunPermit {
     fn drop(&mut self) {
-        self.limiter.active_runs.fetch_sub(1, Ordering::SeqCst);
+        self.limiter.active_runs.fetch_sub(1, Ordering::AcqRel);
         self.limiter
             .active_vus
-            .fetch_sub(self.vus, Ordering::SeqCst);
+            .fetch_sub(self.vus, Ordering::AcqRel);
     }
+}
+
+/// Initializes [`RunLimiter`] at startup applying CLI/env override precedence over persisted settings.
+pub async fn init_limiter_from_store(store: &SqlStore, config: &StorageConfig) -> Arc<RunLimiter> {
+    let persisted = match store.get_concurrency_limits_async().await {
+        Ok(val) => val,
+        Err(e) => {
+            warn!("failed loading persisted concurrency_limits from SQL store: {e}");
+            None
+        }
+    };
+
+    let any_override = config.max_concurrent_runs_override || config.max_active_vus_override;
+    let max_runs = if config.max_concurrent_runs_override {
+        config.max_concurrent_runs
+    } else if let Some(ref p) = persisted {
+        p.max_concurrent_runs
+    } else {
+        config.max_concurrent_runs
+    };
+    let max_vus = if config.max_active_vus_override {
+        config.max_active_vus
+    } else if let Some(ref p) = persisted {
+        p.max_active_vus
+    } else {
+        config.max_active_vus
+    };
+
+    let limiter = Arc::new(RunLimiter::new(max_runs, max_vus));
+    if any_override {
+        // Explicit CLI/env overrides take precedence over older persisted settings,
+        // while newer runtime PUT updates after startup continue syncing across Managers.
+        limiter.set_metadata(Some(Utc::now()), "cli_or_env");
+    } else if let Some(p) = persisted {
+        limiter.set_metadata(Some(p.updated_at), "persisted");
+    } else {
+        limiter.set_metadata(None, "default");
+    }
+    limiter
+}
+
+/// Synchronizes in-memory [`RunLimiter`] from persisted `server_settings` when a newer write exists.
+pub async fn sync_concurrency_limits_from_store(
+    store: &SqlStore,
+    limiter: &RunLimiter,
+) -> Result<bool> {
+    let Some(persisted) = store.get_concurrency_limits_async().await? else {
+        return Ok(false);
+    };
+    Ok(limiter.sync_if_newer(
+        persisted.max_concurrent_runs,
+        persisted.max_active_vus,
+        persisted.updated_at,
+    ))
 }
 
 pub struct AppState {
@@ -164,6 +346,8 @@ pub struct AppState {
     pub retention_max_runs: Option<usize>,
     pub distributed_dispatch: bool,
     pub run_runtime: tokio::runtime::Handle,
+    pub live_stats_interval: LiveStatsInterval,
+    pub live_registry: Arc<LiveRunRegistry>,
 }
 
 impl AppState {
@@ -200,6 +384,14 @@ async fn prometheus_metrics(data: web::Data<AppState>) -> impl Responder {
     {
         data.prometheus.set_cluster_topology(&topo.summary);
     }
+    refresh_active_runs_live_telemetry(
+        &data.store,
+        &data.live_registry,
+        &data.prometheus,
+        data.live_stats_interval,
+        false,
+    )
+    .await;
     let body = data.prometheus.render(&data.limiter);
     HttpResponse::Ok()
         .content_type("text/plain; version=0.0.4; charset=utf-8")
@@ -248,7 +440,12 @@ async fn serve_ui_asset(path: web::Path<String>) -> impl Responder {
     if tail.is_empty() {
         return serve_embedded_index();
     }
-    if tail == "api" || tail.starts_with("api/") || tail == ".gitkeep" {
+    if tail == "api"
+        || tail.starts_with("api/")
+        || tail == "debug"
+        || tail.starts_with("debug/")
+        || tail == ".gitkeep"
+    {
         return HttpResponse::NotFound().finish();
     }
     if let Some(asset) = AdminUiAssets::get(tail) {
@@ -276,6 +473,7 @@ pub fn configure_admin_routes(cfg: &mut web::ServiceConfig) {
     cfg.service(health)
         .service(prometheus_metrics)
         .service(status);
+    crate::admin::pprof::configure_pprof_routes(cfg);
     crate::admin::api::configure_api_routes(cfg);
     crate::admin::cluster_api::configure_cluster_routes(cfg);
     cfg.service(index).service(serve_ui_asset);
@@ -295,10 +493,7 @@ pub async fn start_admin_server(
     let feed_store = Arc::new(FeedStore::from_env(sql_store.data_dir())?);
     let profile_store = Arc::new(SledProfileStore::new(sql_store.clone())?);
     let testcase_store = Arc::new(SledTestCaseStore::new(sql_store.clone()));
-    let limiter = Arc::new(RunLimiter::new(
-        config.max_concurrent_runs,
-        config.max_active_vus,
-    ));
+    let limiter = init_limiter_from_store(&sql_store, &config).await;
     let prometheus = Arc::new(PrometheusMetrics::new());
     if let Ok(initial_runs) = sql_store.list_runs() {
         prometheus.set_sled_runs_stored(initial_runs.len() as u64);
@@ -332,6 +527,8 @@ pub async fn start_admin_server(
     let cluster_cancel = tokio_util::sync::CancellationToken::new();
     coordinator.spawn_background_tasks(None, cluster_cancel.clone());
 
+    let live_registry = Arc::new(LiveRunRegistry::new());
+
     let grpc_service = ManagerGrpcService::new(
         sql_store.clone(),
         profile_store.clone(),
@@ -339,7 +536,8 @@ pub async fn start_admin_server(
         cluster.worker_token.clone(),
         Some(prometheus.clone()),
     )
-    .with_feed_store(Arc::clone(&feed_store));
+    .with_feed_store(Arc::clone(&feed_store))
+    .with_live_registry(Arc::clone(&live_registry));
     let grpc_cancel = cluster_cancel.clone();
     tokio::spawn(async move {
         if let Err(e) = serve_manager_grpc(grpc_listener, grpc_service, grpc_cancel).await {
@@ -387,6 +585,7 @@ pub async fn start_admin_server(
         mcp_server: initial_mcp_status,
         uptime_seconds: 0,
         version: env!("CARGO_PKG_VERSION").to_string(),
+        live_stats_interval: config.live_stats_interval.as_str().to_string(),
     }));
 
     // Spawn Simulator Server on port + 1
@@ -444,6 +643,8 @@ pub async fn start_admin_server(
         retention_max_runs: config.retention_max_runs,
         distributed_dispatch: true,
         run_runtime: run_runtime.clone(),
+        live_stats_interval: config.live_stats_interval,
+        live_registry: Arc::clone(&live_registry),
     });
 
     let scheduler_coord = coordinator.clone();
@@ -588,6 +789,59 @@ pub async fn start_admin_server(
             });
         }
     });
+
+    // Spawn periodic live in-run telemetry snapshot & progress publisher
+    {
+        let live_store = sql_store.clone();
+        let live_reg = Arc::clone(&live_registry);
+        let live_prom = prometheus.clone();
+        let live_interval = config.live_stats_interval;
+        let live_cancel = cluster_cancel.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(live_interval.as_duration());
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            ticker.tick().await;
+            loop {
+                tokio::select! {
+                    _ = live_cancel.cancelled() => break,
+                    _ = ticker.tick() => {
+                        refresh_active_runs_live_telemetry(
+                            &live_store,
+                            &live_reg,
+                            &live_prom,
+                            live_interval,
+                            true,
+                        )
+                        .await;
+                    }
+                }
+            }
+        });
+    }
+
+    // Spawn periodic multi-Manager concurrency limit sync from SqlStore (5s interval)
+    {
+        let sync_store = sql_store.clone();
+        let sync_limiter = Arc::clone(&limiter);
+        let sync_cancel = cluster_cancel.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(5));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            ticker.tick().await;
+            loop {
+                tokio::select! {
+                    _ = sync_cancel.cancelled() => break,
+                    _ = ticker.tick() => {
+                        if let Err(e) =
+                            sync_concurrency_limits_from_store(&sync_store, &sync_limiter).await
+                        {
+                            warn!("failed syncing concurrency_limits from SQL store: {e}");
+                        }
+                    }
+                }
+            }
+        });
+    }
 
     // Spawn periodic retention sweeper when TTL or max_runs is enabled (leader-lease guarded)
     if config.retention_ttl.is_some() || config.retention_max_runs.is_some() {

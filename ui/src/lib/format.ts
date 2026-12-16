@@ -1,9 +1,26 @@
-import type { RunDetail, RunState, RunSummary, SystemMetricSnapshot } from '@/api/types';
+import type {
+  FailureGroup,
+  RunDetail,
+  RunState,
+  RunSummary,
+  SystemMetricSnapshot,
+} from '@/api/types';
 
 export interface StepProgressInfo {
   pct: number;
   passed: number;
   total: number;
+}
+
+export interface VuPassFailBreakdown {
+  total: number;
+  completed: number;
+  stopped: number;
+  succeeded: number;
+  failed: number;
+  cancelled: number;
+  active: number;
+  pending: number;
 }
 
 export type BadgeVariant =
@@ -62,6 +79,37 @@ export function formatUptime(seconds: number | null | undefined): string {
   if (hours > 0) return `${hours}h ${mins}m ${secs}s`;
   if (mins > 0) return `${mins}m ${secs}s`;
   return `${secs}s`;
+}
+
+export function formatEtaMs(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || Number.isNaN(Number(ms))) {
+    return '—';
+  }
+  const n = Math.max(0, Number(ms));
+  if (n < 1000) return '< 1s';
+  const totalSecs = Math.ceil(n / 1000);
+  const hours = Math.floor(totalSecs / 3600);
+  const mins = Math.floor((totalSecs % 3600) / 60);
+  const secs = totalSecs % 60;
+  if (hours > 0) return `${hours}h ${mins}m`;
+  if (mins > 0) return `${mins}m ${secs}s`;
+  return `${secs}s`;
+}
+
+export function formatAgeSeconds(
+  iso: string | null | undefined,
+  nowMs: number = Date.now(),
+): string {
+  if (!iso) return '—';
+  const ts = new Date(iso).getTime();
+  if (Number.isNaN(ts)) return '—';
+  const secs = Math.max(0, Math.floor((nowMs - ts) / 1000));
+  if (secs < 2) return 'just now';
+  if (secs < 60) return `${secs}s ago`;
+  const mins = Math.floor(secs / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  return `${hours}h ago`;
 }
 
 export function formatBytes(bytes: number | null | undefined): string {
@@ -187,6 +235,7 @@ export function vuStateToBadgeVariant(
 ): BadgeVariant {
   if (!vuState) return fallbackVariant;
   if (vuState === 'Completed') return 'success';
+  if (vuState === 'Stopped') return 'secondary';
   if (vuState === 'Failed' || vuState === 'TimedOut') return 'destructive';
   if (vuState === 'Cancelled') return 'warning';
   return 'info';
@@ -271,4 +320,156 @@ export function buildFailedGradientStyle(pct: number): string {
   const greenStop = Math.max(0, clamped - 6);
   const redStop = Math.min(100, clamped + 6);
   return `linear-gradient(90deg, rgba(16, 185, 129, 0.34) 0%, rgba(16, 185, 129, 0.28) ${greenStop}%, rgba(244, 63, 94, 0.34) ${redStop}%, rgba(244, 63, 94, 0.26) 100%)`;
+}
+
+export function computeVuPassFailBreakdown(
+  run: RunDetail,
+  summary?: RunSummary | null,
+): VuPassFailBreakdown | null {
+  const vuStats =
+    summary?.vu_stats && summary.vu_stats.length > 0
+      ? summary.vu_stats
+      : run.vu_stats && run.vu_stats.length > 0
+        ? run.vu_stats
+        : null;
+  if (!vuStats) {
+    if (summary?.progress?.vus) {
+      const v = summary.progress.vus;
+      return {
+        total: v.total,
+        completed: v.completed,
+        stopped: v.stopped,
+        succeeded: v.completed + v.stopped,
+        failed: v.failed,
+        cancelled: v.cancelled,
+        active: v.active,
+        pending: v.pending,
+      };
+    }
+    return null;
+  }
+
+  let completed = 0;
+  let stopped = 0;
+  let failed = 0;
+  let cancelled = 0;
+  let active = 0;
+  let pending = 0;
+  for (const vu of vuStats) {
+    if (vu.state === 'Completed') completed += 1;
+    else if (vu.state === 'Stopped') stopped += 1;
+    else if (vu.state === 'Failed' || vu.state === 'TimedOut') failed += 1;
+    else if (vu.state === 'Cancelled') cancelled += 1;
+    else if (vu.state === 'Pending') pending += 1;
+    else active += 1;
+  }
+  return {
+    total: vuStats.length,
+    completed,
+    stopped,
+    succeeded: completed + stopped,
+    failed,
+    cancelled,
+    active,
+    pending,
+  };
+}
+
+export function formatFailureHeadline(detail: string, maxLen = 180): string {
+  const withoutPrefix = detail.startsWith('Failed: ') ? detail.slice('Failed: '.length) : detail;
+  const singleLine = withoutPrefix.replace(/\s+/g, ' ').trim();
+  if (!singleLine) return 'Run failed';
+  if (singleLine.length <= maxLen) return singleLine;
+  return `${singleLine.slice(0, Math.max(0, maxLen - 3)).trimEnd()}...`;
+}
+
+export function normalizeFailureSignatureClient(raw: string): string {
+  let s = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0) ?? '';
+  if (!s) return '';
+
+  const multiIterMatch = s.match(
+    /^VU\s+\d+\s+recorded\s+\d+\s+unrecovered step failure\(s\)\s+across\s+\d+\s+iteration\(s\);\s*last:\s*(.+)$/i,
+  );
+  if (multiIterMatch && multiIterMatch[1]) {
+    s = multiIterMatch[1].trim();
+  }
+
+  s = s.replace(/^VU\s+\d+\s+iter\s+\d+\s+/i, '');
+  s = s.replace(/^VU\s+\d+\s+(step\s+')/i, '$1');
+  s = s.replace(/^VU\s+\d+\s+(timed out|failed)\b/i, 'VU $1');
+  s = s.replace(/\btask\s+\d+\s+(panicked|was cancelled)\b/g, 'task <id> $1');
+  s = s.replace(/\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b/g, '<uuid>');
+  s = s.replace(/\b(\d{1,3}(?:\.\d{1,3}){3}):\d{2,5}\b/g, '$1:<port>');
+  s = s.replace(/(\[[0-9a-fA-F:]+\]):\d{2,5}\b/g, '$1:<port>');
+  s = s.replace(/\b(?:0x)?[0-9a-fA-F]{16,}\b/g, (m) => (/\d/.test(m) ? '<hex>' : m));
+  s = s.replace(/\bVU\s+\d+\b/g, 'VU <id>');
+  s = s.replace(/\bvu_id([=:])\s*\d+\b/g, 'vu_id$1<id>');
+  s = s.replace(/\biter\s+\d+\b/gi, 'iter <n>');
+  s = s.replace(/\biteration\s+\d+\b/gi, 'iteration <n>');
+  s = s.replace(/\s+/g, ' ').trim();
+  if (s.length > 300) {
+    s = `${s.slice(0, 297).trimEnd()}...`;
+  }
+  return s;
+}
+
+export function deduplicateLegacyFailureString(raw: string): FailureGroup[] {
+  const cleaned = raw.startsWith('Failed: ') ? raw.slice('Failed: '.length) : raw;
+  const parts = cleaned
+    .split(/\s*;\s+(?=(?:VU\s+\d+|Business rule\b|Circuit breaker\b|Shard\b|Data source\b|step\s+'))/)
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0);
+  const items = parts.length > 0 ? parts : [cleaned.trim()].filter((p) => p.length > 0);
+
+  const grouped = new Map<
+    string,
+    {
+      stepName: string | null;
+      signature: string;
+      count: number;
+      vuIds: Set<number>;
+      sampleMessage: string | null;
+    }
+  >();
+
+  for (const item of items) {
+    const vuMatches = [...item.matchAll(/\bVU\s+(\d+)\b/g)];
+    const stepMatch = item.match(/\bstep\s+'([^']+)'/i);
+    const stepName = stepMatch?.[1] ?? null;
+    const signature = normalizeFailureSignatureClient(item) || 'Unknown error';
+    const key = `${stepName ?? ''}\0${signature}`;
+    let acc = grouped.get(key);
+    if (!acc) {
+      acc = {
+        stepName,
+        signature,
+        count: 0,
+        vuIds: new Set<number>(),
+        sampleMessage: item !== signature ? item : null,
+      };
+      grouped.set(key, acc);
+    }
+    acc.count += 1;
+    for (const m of vuMatches) {
+      const id = Number(m[1]);
+      if (!Number.isNaN(id)) acc.vuIds.add(id);
+    }
+  }
+
+  return [...grouped.values()]
+    .map((acc) => {
+      const sortedVus = [...acc.vuIds].sort((a, b) => a - b);
+      return {
+        signature: acc.signature,
+        step_name: acc.stepName,
+        count: acc.count,
+        affected_vu_count: sortedVus.length,
+        sample_vu_ids: sortedVus.slice(0, 10),
+        sample_message: acc.sampleMessage,
+      };
+    })
+    .sort((a, b) => b.count - a.count || a.signature.localeCompare(b.signature));
 }

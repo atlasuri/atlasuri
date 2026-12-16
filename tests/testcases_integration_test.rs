@@ -48,6 +48,7 @@ fn make_app_state(
             mcp_server: "Disabled".to_string(),
             uptime_seconds: 1,
             version: env!("CARGO_PKG_VERSION").to_string(),
+            live_stats_interval: "1m".to_string(),
         })),
         metrics_history: Arc::new(RwLock::new(VecDeque::<SystemMetricSnapshot>::new())),
         feed_store: Arc::new(
@@ -63,6 +64,8 @@ fn make_app_state(
         retention_max_runs: None,
         distributed_dispatch: false,
         run_runtime: evento::engine::manager::multi_thread_runtime_handle(),
+        live_stats_interval: evento::engine::config::LiveStatsInterval::OneMinute,
+        live_registry: Arc::new(evento::metrics::LiveRunRegistry::new()),
     });
     (state, temp)
 }

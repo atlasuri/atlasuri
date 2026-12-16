@@ -18,6 +18,8 @@ const LEASE_HISTOGRAM_BUCKETS: [f64; 12] = [
     0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5,
 ];
 
+const INDEX_BUILD_BUCKETS: [f64; 9] = [0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 30.0];
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct RunMetricKey {
     state: String,
@@ -61,9 +63,61 @@ struct SuiteRunMetricKey {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct CircuitBreakerTripKey {
+    namespace: String,
+    env: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct DataFeedRowsLeasedKey {
     namespace: String,
     source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct RunProgressKey {
+    namespace: String,
+    env: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct DataFeedRowsRemainingKey {
+    namespace: String,
+    source: String,
+}
+
+#[derive(Debug, Clone)]
+struct IndexBuildHistogramState {
+    bucket_counts: [u64; INDEX_BUILD_BUCKETS.len()],
+    count: u64,
+    sum: f64,
+}
+
+impl Default for IndexBuildHistogramState {
+    fn default() -> Self {
+        Self {
+            bucket_counts: [0; INDEX_BUILD_BUCKETS.len()],
+            count: 0,
+            sum: 0.0,
+        }
+    }
+}
+
+impl IndexBuildHistogramState {
+    fn observe(&mut self, value_secs: f64) {
+        let clamped = if value_secs.is_finite() && value_secs >= 0.0 {
+            value_secs
+        } else {
+            0.0
+        };
+        for (idx, bound) in INDEX_BUILD_BUCKETS.iter().enumerate() {
+            if clamped <= *bound {
+                self.bucket_counts[idx] += 1;
+            }
+        }
+        self.count += 1;
+        self.sum += clamped;
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -158,10 +212,16 @@ pub struct PrometheusMetrics {
     cluster_queued_runs: AtomicU64,
     cluster_queued_vus: AtomicU64,
     lost_shards_total: AtomicU64,
+    circuit_breaker_trips_total: RwLock<BTreeMap<CircuitBreakerTripKey, u64>>,
     data_feed_rows_leased_total: RwLock<BTreeMap<DataFeedRowsLeasedKey, u64>>,
     data_feed_cache_requests_total: RwLock<BTreeMap<String, u64>>,
     data_feed_lease_duration_seconds: RwLock<BTreeMap<String, LeaseHistogramState>>,
     data_feed_stream_bytes_total: RwLock<BTreeMap<String, u64>>,
+    run_progress_ratio: RwLock<BTreeMap<RunProgressKey, f64>>,
+    data_feed_rows_remaining: RwLock<BTreeMap<DataFeedRowsRemainingKey, u64>>,
+    data_feed_index_bytes: RwLock<BTreeMap<String, u64>>,
+    data_feed_index_build_seconds: RwLock<IndexBuildHistogramState>,
+    data_feed_sidecar_total: RwLock<BTreeMap<String, u64>>,
 }
 
 impl PrometheusMetrics {
@@ -283,6 +343,19 @@ impl PrometheusMetrics {
         *guard.entry(key).or_insert(0) += 1;
     }
 
+    /// Increments `evento_circuit_breaker_trips_total{namespace,env}`.
+    pub fn record_circuit_breaker_trip(&self, namespace: &str, env: &str) {
+        let key = CircuitBreakerTripKey {
+            namespace: namespace.to_string(),
+            env: env.to_string(),
+        };
+        let mut guard = self
+            .circuit_breaker_trips_total
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard.entry(key).or_insert(0) += 1;
+    }
+
     /// Updates `evento_process_*` resource gauges from the background `sysinfo` sampler.
     pub fn set_process_resources(&self, cpu_percent: f64, mem_used: u64, mem_total: u64) {
         let clean_cpu = if cpu_percent.is_finite() {
@@ -373,13 +446,83 @@ impl PrometheusMetrics {
         *guard.entry(direction.to_string()).or_insert(0) += bytes;
     }
 
+    /// Sets `evento_data_feed_index_bytes{format}` (`raw` or `elias_fano`).
+    pub fn set_data_feed_index_bytes(&self, format: &str, bytes: u64) {
+        let mut guard = self
+            .data_feed_index_bytes
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.insert(format.to_string(), bytes);
+    }
+
+    /// Observes index build/rebuild duration in `evento_data_feed_index_build_seconds`.
+    pub fn observe_data_feed_index_build(&self, duration_secs: f64) {
+        let mut guard = self
+            .data_feed_index_build_seconds
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.observe(duration_secs);
+    }
+
+    /// Increments `evento_data_feed_sidecar_total{result}` (`hit`, `miss`, `corrupt`, `version_mismatch`).
+    pub fn record_data_feed_sidecar(&self, result: &str, count: u64) {
+        if count == 0 {
+            return;
+        }
+        let mut guard = self
+            .data_feed_sidecar_total
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard.entry(result.to_string()).or_insert(0) += count;
+    }
+
+    /// Replaces active-run `evento_run_progress_ratio{namespace,env}` and
+    /// `evento_data_feed_rows_remaining{namespace,source}` gauges (bounded labels, no `run_id`).
+    pub fn set_live_run_telemetry(
+        &self,
+        progress_by_ns_env: BTreeMap<(String, String), f64>,
+        remaining_by_ns_source: BTreeMap<(String, String), u64>,
+    ) {
+        {
+            let mut guard = self
+                .run_progress_ratio
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            *guard = progress_by_ns_env
+                .into_iter()
+                .map(|((namespace, env), ratio)| {
+                    (
+                        RunProgressKey { namespace, env },
+                        if ratio.is_finite() {
+                            ratio.clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        },
+                    )
+                })
+                .collect();
+        }
+        {
+            let mut guard = self
+                .data_feed_rows_remaining
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            *guard = remaining_by_ns_source
+                .into_iter()
+                .map(|((namespace, source), rem)| {
+                    (DataFeedRowsRemainingKey { namespace, source }, rem)
+                })
+                .collect();
+        }
+    }
+
     /// Renders all metrics in Prometheus text exposition format (`0.0.4`).
     #[must_use]
     pub fn render(&self, limiter: &RunLimiter) -> String {
         let mut out = String::with_capacity(2048);
 
-        let active_runs = limiter.active_runs.load(Ordering::Relaxed);
-        let active_vus = limiter.active_vus.load(Ordering::Relaxed);
+        let active_runs = limiter.active_runs();
+        let active_vus = limiter.active_vus();
         write_gauge(
             &mut out,
             "evento_active_runs",
@@ -396,13 +539,13 @@ impl PrometheusMetrics {
             &mut out,
             "evento_max_concurrent_runs",
             "Configured maximum concurrent test runs",
-            limiter.max_concurrent_runs,
+            limiter.max_concurrent_runs(),
         );
         write_gauge(
             &mut out,
             "evento_max_active_vus",
             "Configured maximum concurrent active Virtual Users",
-            limiter.max_active_vus,
+            limiter.max_active_vus(),
         );
 
         let _ = writeln!(
@@ -525,6 +668,26 @@ impl PrometheusMetrics {
             "evento_retention_pruned_runs_total {}",
             self.retention_pruned_runs_total.load(Ordering::Relaxed)
         );
+
+        let _ = writeln!(
+            out,
+            "# HELP evento_circuit_breaker_trips_total Total runs stopped by system-failure moving-window circuit breaker"
+        );
+        let _ = writeln!(out, "# TYPE evento_circuit_breaker_trips_total counter");
+        for (k, v) in self
+            .circuit_breaker_trips_total
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+        {
+            let _ = writeln!(
+                out,
+                "evento_circuit_breaker_trips_total{{namespace=\"{}\",env=\"{}\"}} {}",
+                escape_label_value(&k.namespace),
+                escape_label_value(&k.env),
+                v
+            );
+        }
 
         let cpu_pct = f64::from_bits(self.process_cpu_percent_bits.load(Ordering::Relaxed));
         let _ = writeln!(
@@ -763,6 +926,118 @@ impl PrometheusMetrics {
             );
         }
 
+        let _ = writeln!(
+            out,
+            "# HELP evento_run_progress_ratio Current progress ratio (0.0-1.0) for active test runs by namespace and env"
+        );
+        let _ = writeln!(out, "# TYPE evento_run_progress_ratio gauge");
+        for (k, ratio) in self
+            .run_progress_ratio
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+        {
+            let _ = writeln!(
+                out,
+                "evento_run_progress_ratio{{namespace=\"{}\",env=\"{}\"}} {:.4}",
+                escape_label_value(&k.namespace),
+                escape_label_value(&k.env),
+                ratio
+            );
+        }
+
+        let _ = writeln!(
+            out,
+            "# HELP evento_data_feed_rows_remaining Remaining scheduled rows across active runs by namespace and source"
+        );
+        let _ = writeln!(out, "# TYPE evento_data_feed_rows_remaining gauge");
+        for (k, rem) in self
+            .data_feed_rows_remaining
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+        {
+            let _ = writeln!(
+                out,
+                "evento_data_feed_rows_remaining{{namespace=\"{}\",source=\"{}\"}} {}",
+                escape_label_value(&k.namespace),
+                escape_label_value(&k.source),
+                rem
+            );
+        }
+
+        let _ = writeln!(
+            out,
+            "# HELP evento_data_feed_index_bytes Memory footprint of active MappedDataSource byte-offset index by format"
+        );
+        let _ = writeln!(out, "# TYPE evento_data_feed_index_bytes gauge");
+        for (fmt, b) in self
+            .data_feed_index_bytes
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+        {
+            let _ = writeln!(
+                out,
+                "evento_data_feed_index_bytes{{format=\"{}\"}} {}",
+                escape_label_value(fmt),
+                b
+            );
+        }
+
+        let _ = writeln!(
+            out,
+            "# HELP evento_data_feed_index_build_seconds Time spent scanning and building Elias-Fano dataset indices in seconds"
+        );
+        let _ = writeln!(out, "# TYPE evento_data_feed_index_build_seconds histogram");
+        {
+            let hist = self
+                .data_feed_index_build_seconds
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
+            for (idx, bound) in INDEX_BUILD_BUCKETS.iter().enumerate() {
+                let _ = writeln!(
+                    out,
+                    "evento_data_feed_index_build_seconds_bucket{{le=\"{bound}\"}} {}",
+                    hist.bucket_counts[idx]
+                );
+            }
+            let _ = writeln!(
+                out,
+                "evento_data_feed_index_build_seconds_bucket{{le=\"+Inf\"}} {}",
+                hist.count
+            );
+            let _ = writeln!(
+                out,
+                "evento_data_feed_index_build_seconds_sum {:.6}",
+                hist.sum
+            );
+            let _ = writeln!(
+                out,
+                "evento_data_feed_index_build_seconds_count {}",
+                hist.count
+            );
+        }
+
+        let _ = writeln!(
+            out,
+            "# HELP evento_data_feed_sidecar_total Data feed Elias-Fano sidecar load outcomes"
+        );
+        let _ = writeln!(out, "# TYPE evento_data_feed_sidecar_total counter");
+        for (result, cnt) in self
+            .data_feed_sidecar_total
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+        {
+            let _ = writeln!(
+                out,
+                "evento_data_feed_sidecar_total{{result=\"{}\"}} {}",
+                escape_label_value(result),
+                cnt
+            );
+        }
+
         out
     }
 }
@@ -848,6 +1123,10 @@ mod tests {
         prom.observe_data_feed_lease_duration("postgres", 0.002);
         prom.record_data_feed_stream_bytes("tx", 65536);
         prom.record_data_feed_stream_bytes("rx", 65536);
+        prom.set_data_feed_index_bytes("elias_fano", 4400);
+        prom.observe_data_feed_index_build(0.012);
+        prom.record_data_feed_sidecar("hit", 3);
+        prom.record_data_feed_sidecar("corrupt", 1);
 
         let body = prom.render(&limiter);
         assert!(body.contains("# TYPE evento_runs_total counter"));
@@ -886,6 +1165,10 @@ mod tests {
         );
         assert!(body.contains("evento_data_feed_stream_bytes_total{direction=\"tx\"} 65536"));
         assert!(body.contains("evento_data_feed_stream_bytes_total{direction=\"rx\"} 65536"));
+        assert!(body.contains("evento_data_feed_index_bytes{format=\"elias_fano\"} 4400"));
+        assert!(body.contains("evento_data_feed_index_build_seconds_count 1"));
+        assert!(body.contains("evento_data_feed_sidecar_total{result=\"hit\"} 3"));
+        assert!(body.contains("evento_data_feed_sidecar_total{result=\"corrupt\"} 1"));
         assert!(
             !body.contains("run_id="),
             "run_id must never appear as a metric label"

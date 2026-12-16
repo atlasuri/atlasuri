@@ -31,6 +31,23 @@ pub enum RampUpStrategy {
     NormalDistribution,
 }
 
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CompiledIterations {
+    Fixed(u64),
+    UntilEof,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+pub struct CompiledCircuitBreaker {
+    pub enabled: bool,
+    pub window_ms: u64,
+    pub min_samples: usize,
+    pub failure_rate_threshold: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consecutive_failures: Option<usize>,
+}
+
 /// Compiled ramp-up schedule validated from `config.ramp_up`.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct CompiledRampUp {
@@ -79,6 +96,10 @@ pub struct ExecutionConfig {
     pub timeout_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iterations: Option<CompiledIterations>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub circuit_breaker: Option<CompiledCircuitBreaker>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ramp_up: Option<CompiledRampUp>,
     #[serde(default = "default_step_timeout_ms")]
@@ -205,6 +226,8 @@ pub struct StepResult {
     pub step_name: String,
     pub retry_attempt: u32,
     pub status: StepStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_class: Option<String>,
     pub latency_ms: u64,
     pub executed_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -307,6 +330,60 @@ pub struct BusinessRuleResult {
     pub passed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+/// Live or terminal progress for one configured data feed.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+pub struct DataFeedProgress {
+    pub source_name: String,
+    pub rows_used: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rows_total: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rows_remaining: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub percent_complete: Option<f64>,
+    pub exhausted: bool,
+}
+
+/// Live or terminal progress across a duration/ramp-up test window.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+pub struct DurationProgress {
+    pub elapsed_ms: u64,
+    pub target_duration_ms: u64,
+    pub ramp_up_ms: u64,
+    pub steady_state_ms: u64,
+    pub remaining_ms: u64,
+    pub percent_complete: f64,
+}
+
+/// Aggregate Virtual User execution counts for a run.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
+pub struct VuProgress {
+    pub total: u32,
+    pub pending: u32,
+    pub active: u32,
+    pub completed: u32,
+    pub failed: u32,
+    pub stopped: u32,
+    pub cancelled: u32,
+}
+
+/// Combined live progress, phase, and ETA for a test run.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+pub struct RunProgress {
+    pub phase: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overall_percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eta_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limiting_factor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration: Option<DurationProgress>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub data_feeds: Vec<DataFeedProgress>,
+    pub vus: VuProgress,
 }
 
 /// Run-level lifecycle timestamps, resource telemetry, and per-VU statistics persisted in Sled (`run:<id>:meta`).

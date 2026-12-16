@@ -488,6 +488,18 @@ describe('Evento Admin UI App', () => {
     fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url === '/api/status') return jsonResponse(mockStatus);
+      if (url === '/api/v1/admin/settings/concurrency') {
+        return jsonResponse({
+          max_concurrent_runs: 10,
+          max_active_vus: 500,
+          active_runs: 1,
+          active_vus: 2,
+          max_concurrent_runs_cap: 10000,
+          max_active_vus_cap: 100000,
+          over_limit: false,
+          source: 'default',
+        });
+      }
       if (url === '/api/v1/system/metrics/history') return jsonResponse(mockMetrics);
       if (url === '/api/v1/cluster/topology') return jsonResponse(mockClusterTopology);
       if (url === '/api/v1/environments') {
@@ -577,7 +589,7 @@ describe('Evento Admin UI App', () => {
         return jsonResponse(mockResultsCompleted);
       }
       if (
-        url === '/api/v1/tests/runs/run-active-2222/summary' ||
+        url.startsWith('/api/v1/tests/runs/run-active-2222/summary') ||
         url === '/api/v1/tests/runs/run-legacy-3333/summary' ||
         url === '/api/v1/tests/runs/run-failed-7777/summary'
       ) {
@@ -878,6 +890,18 @@ describe('Evento Admin UI App', () => {
       const url = typeof input === 'string' ? input : input.toString();
       const method = init?.method ?? 'GET';
       if (url === '/api/status') return jsonResponse(mockStatus);
+      if (url === '/api/v1/admin/settings/concurrency') {
+        return jsonResponse({
+          max_concurrent_runs: 10,
+          max_active_vus: 500,
+          active_runs: 1,
+          active_vus: 2,
+          max_concurrent_runs_cap: 10000,
+          max_active_vus_cap: 100000,
+          over_limit: false,
+          source: 'default',
+        });
+      }
       if (url === '/api/v1/system/metrics/history') return jsonResponse(mockMetrics);
       if (url === '/api/v1/cluster/topology') return jsonResponse(mockClusterTopology);
       if (url === '/api/v1/tests/runs') return jsonResponse([]);
@@ -1031,6 +1055,18 @@ describe('Evento Admin UI App', () => {
       const url = typeof input === 'string' ? input : input.toString();
       const method = init?.method ?? 'GET';
       if (url === '/api/status') return jsonResponse(mockStatus);
+      if (url === '/api/v1/admin/settings/concurrency') {
+        return jsonResponse({
+          max_concurrent_runs: 10,
+          max_active_vus: 500,
+          active_runs: 1,
+          active_vus: 2,
+          max_concurrent_runs_cap: 10000,
+          max_active_vus_cap: 100000,
+          over_limit: false,
+          source: 'default',
+        });
+      }
       if (url === '/api/v1/system/metrics/history') return jsonResponse(mockMetrics);
       if (url === '/api/v1/cluster/topology') return jsonResponse(mockClusterTopology);
       if (url === '/api/v1/tests/runs') return jsonResponse(['run-globals-3333']);

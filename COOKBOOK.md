@@ -92,7 +92,7 @@ Before authoring or modifying any eDSL plan, verify these high-impact rules:
 | `2.9` | Multi-Region Loop Aggregator & Business SLA | `loop`, stateful `mock.responses`, dimensional `track_metric`, `business_rules` | [`09_multi_region_aggregator_and_sla.yaml`](./cookbook/recipes/02_rhai/09_multi_region_aggregator_and_sla.yaml) | `Verified` |
 | `2.10` | Sandbox-Bounded Chunking & Backoff Helpers | `chunk_array`, `backoff_schedule`, `max_operations` sandbox safety | [`10_sandbox_bounded_algorithms.yaml`](./cookbook/recipes/02_rhai/10_sandbox_bounded_algorithms.yaml) | `Verified` |
 
-### [Chapter 3 — Control Flow Graph Permutations](./docs/cookbook/03_control_flow_graph.md) *(10/10 Verified)*
+### [Chapter 3 — Control Flow Graph Permutations](./docs/cookbook/03_control_flow_graph.md) *(11/11 Verified)*
 
 | ID | Recipe | Features Combined | YAML Fixture | Status |
 |----|--------|-------------------|--------------|--------|
@@ -106,6 +106,7 @@ Before authoring or modifying any eDSL plan, verify these high-impact rules:
 | `3.8` | Poll Exhaustion & `on_failure` Recovery | `poll` (`max_attempts: 2`) failure routing to cancellation | [`08_poll_exhaustion_and_on_failure_recovery.yaml`](./cookbook/recipes/03_control_flow/08_poll_exhaustion_and_on_failure_recovery.yaml) | `Verified` |
 | `3.9` | Async Fire-and-Forget & `wait_for` Barrier | `async: true` concurrent tasks + `wait_for` barrier | [`09_async_fire_and_forget_with_wait_for.yaml`](./cookbook/recipes/03_control_flow/09_async_fire_and_forget_with_wait_for.yaml) | `Verified` |
 | `3.10` | Structured `within` & Loop Abort Recovery | `within: { duration, since }`, outer loop `on_failure` | [`10_within_temporal_and_loop_failure_recovery.yaml`](./cookbook/recipes/03_control_flow/10_within_temporal_and_loop_failure_recovery.yaml) | `Verified` |
+| `3.11` | Loop `continue_on_failure` & `do` Recovery | `do` sibling `on_failure`, `loop.continue_on_failure: true`, outer summary fallback | [`11_loop_continue_on_failure_and_do_on_failure.yaml`](./cookbook/recipes/03_control_flow/11_loop_continue_on_failure_and_do_on_failure.yaml) | `Verified` |
 
 ### [Chapter 4 — Mocking, Contracts & Chaos Resilience](./docs/cookbook/04_mocking_and_chaos.md) *(10/10 Verified)*
 
@@ -122,7 +123,7 @@ Before authoring or modifying any eDSL plan, verify these high-impact rules:
 | `4.9` | Multi-VU Chaos Load Error Budget & SLA | 5 VUs, `duration`, `0.2` chaos + `uniform` latency, `business_rules` | [`09_chaos_load_sla_error_budget.yaml`](./cookbook/recipes/04_mocking_chaos/09_chaos_load_sla_error_budget.yaml) | `Verified` |
 | `4.10` | Pre-Implementation Distributed Saga | `402` payment failure → inventory release + Kafka `orders.cancelled` | [`10_pre_implementation_saga_compensation.yaml`](./cookbook/recipes/04_mocking_chaos/10_pre_implementation_saga_compensation.yaml) | `Verified` |
 
-### [Chapter 5 — Data Sources & Referential Integrity](./docs/cookbook/05_data_sources.md) *(9/9 Verified)*
+### [Chapter 5 — Data Sources & Referential Integrity](./docs/cookbook/05_data_sources.md) *(11/11 Verified)*
 
 | ID | Recipe | Features Combined | YAML Fixture | Status |
 |----|--------|-------------------|--------------|--------|
@@ -135,6 +136,8 @@ Before authoring or modifying any eDSL plan, verify these high-impact rules:
 | `5.7` | Chained `faker -> faker` & Whole-Row Binding | Two-hop `from_source(...)`, `${events}` whole JSON row embedding | [`07_full_row_object_and_chained_faker.yaml`](./cookbook/recipes/05_data_sources/07_full_row_object_and_chained_faker.yaml) | `Verified` |
 | `5.8` | Postgres `database` Seeding & `JSONB` Join | SQL seeding (`shuffle`), `JSONB` `from_source(pg_customers.metadata.region)`, redaction | [`08_postgres_database_data_source.yaml`](./cookbook/recipes/05_data_sources/08_postgres_database_data_source.yaml) | `Verified` |
 | `5.9` | Memory-Mapped Sampling, `max_uses` & `dataset://` | `sample_size`, `max_uses`, `lease_batch_size`, `on_exhausted: stop_vu`, MCP discovery | [`09_mmap_sampling_max_uses_and_dataset_uri.yaml`](./cookbook/recipes/05_data_sources/09_mmap_sampling_max_uses_and_dataset_uri.yaml) | `Verified` |
+| `5.10` | Headerless CSV Columns & Positional Keys | `has_header: false`, ordered `columns`, `name -> index` map, positional `col_0..` | [`10_headerless_csv_columns_and_positional_keys.yaml`](./cookbook/recipes/05_data_sources/10_headerless_csv_columns_and_positional_keys.yaml) | `Verified` |
+| `5.11` | Multi-VU `iterations: until_eof` & `repeat: forever` | `iterations: until_eof`, `index -> name` columns, `repeat: forever` lookup + SLA | [`11_iterations_until_eof_and_repeat_once.yaml`](./cookbook/recipes/05_data_sources/11_iterations_until_eof_and_repeat_once.yaml) | `Verified` |
 
 ### [Chapter 6 — Multi-Protocol Orchestration](./docs/cookbook/06_multi_protocol_orchestration.md) *(8/8 Verified)*
 
@@ -149,7 +152,7 @@ Before authoring or modifying any eDSL plan, verify these high-impact rules:
 | `6.7` | HTTP → Cassandra Eventual Consistency (`poll`/`within`) | `http`, `cassandra` CQL write/read, bounded `poll.until`, `within` SLA | [`07_http_to_cassandra_eventual_consistency.yaml`](./cookbook/recipes/06_multi_protocol/07_http_to_cassandra_eventual_consistency.yaml) | `Verified` |
 | `6.8` | 6-Protocol Enterprise Orchestration Capstone | `ldap` → `http` → `postgres` → `parallel` (`kafka` + `cassandra`) → `grpc` → SLA | [`08_five_protocol_enterprise_orchestration.yaml`](./cookbook/recipes/06_multi_protocol/08_five_protocol_enterprise_orchestration.yaml) | `Verified` |
 
-### [Chapter 7 — Load Pacing, Custom Metrics & Business SLA Gates](./docs/cookbook/07_load_metrics_and_sla.md) *(8/8 Verified)*
+### [Chapter 7 — Load Pacing, Custom Metrics & Business SLA Gates](./docs/cookbook/07_load_metrics_and_sla.md) *(9/9 Verified)*
 
 | ID | Recipe | Features Combined | YAML Fixture | Status |
 |----|--------|-------------------|--------------|--------|
@@ -161,6 +164,7 @@ Before authoring or modifying any eDSL plan, verify these high-impact rules:
 | `7.6` | Computed Formulas & Boolean Business Rules | `operator`+`threshold`, `${$metrics.*}` arithmetic, pure boolean rules | [`06_computed_formula_and_boolean_sla_gates.yaml`](./cookbook/recipes/07_load_metrics_sla/06_computed_formula_and_boolean_sla_gates.yaml) | `Verified` |
 | `7.7` | Recovered Failures vs `unrecovered_failures` | `mock.responses` `[503, 200]` + `retry`, `failures_only` trace retention contrast | [`07_recovered_failure_vs_unrecovered_sla_budget.yaml`](./cookbook/recipes/07_load_metrics_sla/07_recovered_failure_vs_unrecovered_sla_budget.yaml) | `Verified` |
 | `7.8` | Production Load Profile & Multi-SLA Gate | 6 VUs `step`, `shuffle` JSON + `csv`, chaos retries, 6 concurrent SLA gates | [`08_production_load_profile_with_multi_sla_gate.yaml`](./cookbook/recipes/07_load_metrics_sla/08_production_load_profile_with_multi_sla_gate.yaml) | `Verified` |
+| `7.9` | Fixed `iterations` & System `circuit_breaker` | `config.iterations: 3`, `circuit_breaker`, expected `404` tolerance, SLA | [`09_fixed_iterations_and_system_circuit_breaker.yaml`](./cookbook/recipes/07_load_metrics_sla/09_fixed_iterations_and_system_circuit_breaker.yaml) | `Verified` |
 
 ### [Chapter 8 — Modularity & Composition](./docs/cookbook/08_modularity_and_composition.md) *(5/5 Verified + 1 Module Fixture)*
 

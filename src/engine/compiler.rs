@@ -1,11 +1,12 @@
 use crate::dsl::dsl_parser::{
-    DelayConfig, DoBlock, PollConfig, RampUp, Step, TestPlan, ValidationBlock,
+    DelayConfig, DoBlock, IterationsConfig, PollConfig, RampUp, Step, TestPlan, ValidationBlock,
 };
 use crate::dsl::globals::inspect_yaml_header;
 use crate::engine::config::parse_duration;
 use crate::engine::context::redact_map;
 use crate::engine::state::{
-    CompiledRampUp, ExecutionConfig, ExecutionPlan, ExecutionTask, PlanMetadata, RampUpStrategy,
+    CompiledCircuitBreaker, CompiledIterations, CompiledRampUp, ExecutionConfig, ExecutionPlan,
+    ExecutionTask, PlanMetadata, RampUpStrategy,
 };
 use crate::profiles::{CompositeSecretResolver, ProfileRegistry, ResolvedVariables, normalize_env};
 use anyhow::{Result, bail};
@@ -65,6 +66,107 @@ impl Compiler {
                 None => bail!("Invalid duration value '{}'", dur_str),
             },
             None => None,
+        };
+
+        let iterations = match plan.config.as_ref().and_then(|c| c.iterations.as_ref()) {
+            None => None,
+            Some(IterationsConfig::Count(0)) => {
+                bail!("Invalid config.iterations '0': must be at least 1");
+            }
+            Some(IterationsConfig::Count(n)) => Some(CompiledIterations::Fixed(*n)),
+            Some(IterationsConfig::Mode(raw)) => {
+                let norm = raw.trim().to_ascii_lowercase();
+                if norm == "until_eof" {
+                    Some(CompiledIterations::UntilEof)
+                } else {
+                    bail!(
+                        "Invalid config.iterations '{}': expected a positive integer or 'until_eof'",
+                        raw
+                    );
+                }
+            }
+        };
+
+        if matches!(iterations, Some(CompiledIterations::UntilEof)) {
+            let has_finite_source = plan
+                .data_sources
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .any(|ds| {
+                    ds.source
+                        .as_deref()
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .is_some_and(|k| matches!(k.as_str(), "csv" | "json" | "database"))
+                });
+            if !has_finite_source {
+                bail!(
+                    "config.iterations 'until_eof' requires at least one finite data_sources entry ('csv', 'json', or 'database')"
+                );
+            }
+        }
+
+        let is_multi_iteration = run_duration_ms.is_some()
+            || matches!(iterations, Some(CompiledIterations::UntilEof))
+            || matches!(iterations, Some(CompiledIterations::Fixed(n)) if n > 1);
+        let default_cb_enabled = is_multi_iteration && mock_strategy != "required";
+
+        let circuit_breaker = match plan
+            .config
+            .as_ref()
+            .and_then(|c| c.circuit_breaker.as_ref())
+        {
+            None => Some(CompiledCircuitBreaker {
+                enabled: default_cb_enabled,
+                window_ms: 30_000,
+                min_samples: 10,
+                failure_rate_threshold: 0.5,
+                consecutive_failures: Some(5),
+            }),
+            Some(cb) => {
+                let window_ms = match cb.window.as_deref() {
+                    Some(raw) => match parse_duration(raw.trim()) {
+                        Some(d) if !d.is_zero() => d.as_millis() as u64,
+                        Some(_) => bail!(
+                            "Invalid config.circuit_breaker.window '{}': must be > 0",
+                            raw
+                        ),
+                        None => bail!("Invalid config.circuit_breaker.window '{}'", raw),
+                    },
+                    None => 30_000,
+                };
+                let min_samples = match cb.min_samples {
+                    Some(0) => {
+                        bail!("Invalid config.circuit_breaker.min_samples '0': must be >= 1")
+                    }
+                    Some(n) => n,
+                    None => 10,
+                };
+                let failure_rate_threshold = match cb.failure_rate_threshold {
+                    Some(r) if !r.is_finite() || r <= 0.0 || r > 1.0 => bail!(
+                        "Invalid config.circuit_breaker.failure_rate_threshold '{}': must be in (0.0, 1.0]",
+                        r
+                    ),
+                    Some(r) => r,
+                    None => 0.5,
+                };
+                let consecutive_failures = match cb.consecutive_failures {
+                    Some(0) => {
+                        bail!(
+                            "Invalid config.circuit_breaker.consecutive_failures '0': must be >= 1"
+                        )
+                    }
+                    Some(n) => Some(n),
+                    None => Some(5),
+                };
+                Some(CompiledCircuitBreaker {
+                    enabled: cb.enabled.unwrap_or(true),
+                    window_ms,
+                    min_samples,
+                    failure_rate_threshold,
+                    consecutive_failures,
+                })
+            }
         };
 
         let ramp_up = match plan.config.as_ref().and_then(|c| c.ramp_up.as_ref()) {
@@ -149,7 +251,12 @@ impl Compiler {
                 mode
             }
             None => {
-                if virtual_users <= 5 && run_duration_ms.is_none() {
+                let small_fixed_iters = match &iterations {
+                    None => true,
+                    Some(CompiledIterations::Fixed(n)) => *n <= 20,
+                    Some(CompiledIterations::UntilEof) => false,
+                };
+                if virtual_users <= 5 && run_duration_ms.is_none() && small_fixed_iters {
                     "full".to_string()
                 } else {
                     "failures_only".to_string()
@@ -209,6 +316,8 @@ impl Compiler {
             virtual_users,
             timeout_ms,
             run_duration_ms,
+            iterations,
+            circuit_breaker,
             ramp_up,
             step_timeout_ms,
             mock_strategy,
@@ -293,6 +402,7 @@ impl Compiler {
             validate_step_track_metrics(step)?;
             validate_step_rules(step)?;
             validate_step_delay_and_poll(step)?;
+            validate_nested_do_blocks(step)?;
         }
 
         if let Some(validation) = &plan.validation {
@@ -340,6 +450,76 @@ impl Compiler {
 
 fn yaml_to_json_value(val: &serde_yaml::Value) -> serde_json::Value {
     serde_json::to_value(val).unwrap_or(serde_json::Value::Null)
+}
+
+fn validate_nested_do_blocks(step: &Step) -> Result<()> {
+    if let Some(branches) = &step.parallel {
+        for branch in branches {
+            for inner in branch {
+                validate_nested_do_blocks(inner)?;
+            }
+        }
+    }
+    if let Some(do_block) = &step.do_steps {
+        match do_block {
+            DoBlock::Single(inner) => {
+                if let Some(target) = &inner.on_success {
+                    bail!(
+                        "Step '{}' single-step 'do' inner step '{}' references unknown on_success target '{}'",
+                        step.name,
+                        inner.name,
+                        target
+                    );
+                }
+                if let Some(target) = &inner.on_failure {
+                    bail!(
+                        "Step '{}' single-step 'do' inner step '{}' references unknown on_failure target '{}'",
+                        step.name,
+                        inner.name,
+                        target
+                    );
+                }
+                validate_nested_do_blocks(inner)?;
+            }
+            DoBlock::Multiple(steps) => {
+                let mut names = HashSet::with_capacity(steps.len());
+                for inner in steps {
+                    if !names.insert(inner.name.as_str()) {
+                        bail!(
+                            "Step '{}' loop 'do' block contains duplicate step name '{}'",
+                            step.name,
+                            inner.name
+                        );
+                    }
+                }
+                for inner in steps {
+                    if let Some(target) = &inner.on_success
+                        && !names.contains(target.as_str())
+                    {
+                        bail!(
+                            "Loop '{}' step '{}' references unknown on_success target '{}' inside 'do' block",
+                            step.name,
+                            inner.name,
+                            target
+                        );
+                    }
+                    if let Some(target) = &inner.on_failure
+                        && !names.contains(target.as_str())
+                    {
+                        bail!(
+                            "Loop '{}' step '{}' references unknown on_failure target '{}' inside 'do' block",
+                            step.name,
+                            inner.name,
+                            target
+                        );
+                    }
+                    validate_nested_do_blocks(inner)?;
+                }
+            }
+            DoBlock::Inline(_) => {}
+        }
+    }
+    Ok(())
 }
 
 fn validate_step_delay_and_poll(step: &Step) -> Result<()> {

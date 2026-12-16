@@ -6,10 +6,11 @@ use crate::dsl::globals::inspect_yaml_header;
 use crate::engine::compiler::{
     Compiler, prepare_execution_plan, scrub_plan_for_storage, validate_profile_references_with_vars,
 };
+use crate::engine::config::LiveStatsInterval;
 use crate::engine::manager::RunManager;
 use crate::engine::state::{RunOperationalStats, RunState, StepResult};
 use crate::engine::storage::{RunListFilter, SqlStore};
-use crate::metrics::summarize_results_with_meta;
+use crate::metrics::{build_live_summary_from_store, summarize_results_with_meta};
 use crate::profiles::{
     AuthProfile, CompositeSecretResolver, ConnectionProfile, ProfileKind, ProfileRegistry,
     SledProfileStore, TlsProfile, VariableProfile, VariableYamlObject, normalize_env,
@@ -81,6 +82,21 @@ fn tool_list_runs(req: CallToolRequest) -> Pin<Box<dyn Future<Output = CallToolR
 }
 fn tool_cancel_run(req: CallToolRequest) -> Pin<Box<dyn Future<Output = CallToolResponse> + Send>> {
     dispatch_tool("cancel_run", req)
+}
+fn tool_get_concurrency_limits(
+    req: CallToolRequest,
+) -> Pin<Box<dyn Future<Output = CallToolResponse> + Send>> {
+    dispatch_tool("get_concurrency_limits", req)
+}
+fn tool_update_concurrency_limits(
+    req: CallToolRequest,
+) -> Pin<Box<dyn Future<Output = CallToolResponse> + Send>> {
+    dispatch_tool("update_concurrency_limits", req)
+}
+fn tool_compare_results(
+    req: CallToolRequest,
+) -> Pin<Box<dyn Future<Output = CallToolResponse> + Send>> {
+    dispatch_tool("compare_results", req)
 }
 fn tool_list_profiles(
     req: CallToolRequest,
@@ -246,6 +262,18 @@ impl McpBackend {
                 }
             }
             "get_cluster_status" => match self.get_cluster_status().await {
+                Ok(val) => val.to_string(),
+                Err(e) => json!({ "error": e.to_string() }).to_string(),
+            },
+            "get_concurrency_limits" => match self.get_concurrency_limits().await {
+                Ok(val) => val.to_string(),
+                Err(e) => json!({ "error": e.to_string() }).to_string(),
+            },
+            "update_concurrency_limits" => match self.update_concurrency_limits(args).await {
+                Ok(val) => val.to_string(),
+                Err(e) => json!({ "error": e.to_string() }).to_string(),
+            },
+            "compare_results" => match self.compare_results(args).await {
                 Ok(val) => val.to_string(),
                 Err(e) => json!({ "error": e.to_string() }).to_string(),
             },
@@ -652,7 +680,12 @@ impl McpBackend {
                     .get_run_state(run_id)?
                     .unwrap_or_else(|| "\"Unknown\"".to_string());
                 let state_val: Value =
-                    serde_json::from_str(&state_str).unwrap_or(Value::String(state_str));
+                    serde_json::from_str(&state_str).unwrap_or(Value::String(state_str.clone()));
+                let is_active = state_str.contains("Submitted")
+                    || state_str.contains("Compiling")
+                    || state_str.contains("Pending")
+                    || state_str.contains("Queued")
+                    || state_str.contains("Running");
 
                 let meta_opt: Option<RunOperationalStats> = store
                     .get_run_meta(run_id)?
@@ -662,8 +695,22 @@ impl McpBackend {
                     .iter()
                     .filter_map(|r| serde_json::from_str(r).ok())
                     .collect();
-                let summary: crate::metrics::RunSummary = if let Ok(Some(raw_summary)) =
-                    store.get_run_summary(run_id)
+
+                let summary: crate::metrics::RunSummary = if is_active {
+                    let interval = LiveStatsInterval::from_env().unwrap_or_default();
+                    if let Ok(Some(live)) =
+                        build_live_summary_from_store(store, run_id, interval, chrono::Utc::now())
+                            .await
+                    {
+                        live
+                    } else if let Ok(Some(raw_summary)) = store.get_run_summary(run_id)
+                        && let Ok(parsed_summary) = serde_json::from_str(&raw_summary)
+                    {
+                        parsed_summary
+                    } else {
+                        summarize_results_with_meta(&parsed, meta_opt.as_ref())
+                    }
+                } else if let Ok(Some(raw_summary)) = store.get_run_summary(run_id)
                     && let Ok(parsed_summary) = serde_json::from_str(&raw_summary)
                 {
                     parsed_summary
@@ -694,12 +741,17 @@ impl McpBackend {
                     anyhow::bail!("Run '{}' not found (HTTP {})", run_id, run_resp.status());
                 }
                 let run_val: Value = run_resp.json().await?;
-                let summary_val: Value = client
-                    .get(format!("{}/api/v1/tests/runs/{}/summary", base, run_id))
-                    .send()
-                    .await?
-                    .json()
-                    .await?;
+                let state_str = run_val.get("state").and_then(|s| s.as_str()).unwrap_or("");
+                let is_active = matches!(
+                    state_str,
+                    "Submitted" | "Compiling" | "Pending" | "Queued" | "Running"
+                );
+                let summary_url = if is_active {
+                    format!("{}/api/v1/tests/runs/{}/summary?live=true", base, run_id)
+                } else {
+                    format!("{}/api/v1/tests/runs/{}/summary", base, run_id)
+                };
+                let summary_val: Value = client.get(summary_url).send().await?.json().await?;
                 let results_val: Value = client
                     .get(format!("{}/api/v1/tests/runs/{}/results", base, run_id))
                     .send()
@@ -744,6 +796,7 @@ impl McpBackend {
                 }
 
                 let run_ids = store.list_runs()?;
+                let interval = LiveStatsInterval::from_env().unwrap_or_default();
                 let mut entries = Vec::with_capacity(run_ids.len());
                 for id in run_ids {
                     let namespace = store
@@ -755,15 +808,45 @@ impl McpBackend {
                                 .map(str::to_string)
                         })
                         .unwrap_or_default();
-                    let state = store
-                        .get_run_state(&id)?
-                        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-                        .unwrap_or(Value::String("Unknown".to_string()));
-                    entries.push(json!({
+                    let state_raw = store.get_run_state(&id)?.unwrap_or_default();
+                    let state = serde_json::from_str::<Value>(&state_raw)
+                        .unwrap_or_else(|_| Value::String("Unknown".to_string()));
+                    let is_active = state.as_str().is_some_and(|s| {
+                        matches!(
+                            s,
+                            "Submitted" | "Compiling" | "Pending" | "Queued" | "Running"
+                        )
+                    });
+                    let mut entry = json!({
                         "run_id": id,
                         "namespace": namespace,
                         "state": state
-                    }));
+                    });
+                    if is_active {
+                        let prog =
+                            build_live_summary_from_store(store, &id, interval, chrono::Utc::now())
+                                .await
+                                .ok()
+                                .flatten()
+                                .and_then(|s| s.progress)
+                                .or_else(|| {
+                                    store
+                                        .get_run_summary(&id)
+                                        .ok()
+                                        .flatten()
+                                        .and_then(|raw| {
+                                            serde_json::from_str::<crate::metrics::RunSummary>(&raw)
+                                                .ok()
+                                        })
+                                        .and_then(|s| s.progress)
+                                });
+                        if let Some(p) = prog
+                            && let Some(obj) = entry.as_object_mut()
+                        {
+                            obj.insert("progress".to_string(), serde_json::to_value(p)?);
+                        }
+                    }
+                    entries.push(entry);
                 }
                 Ok(json!({ "runs": entries }))
             }
@@ -821,11 +904,18 @@ impl McpBackend {
                         .await
                         && let Ok(val) = resp.json::<Value>().await
                     {
-                        entries.push(json!({
+                        let mut entry = json!({
                             "run_id": id,
                             "namespace": val.get("plan").and_then(|p| p.get("namespace")).cloned().unwrap_or(Value::Null),
                             "state": val.get("state").cloned().unwrap_or(Value::Null)
-                        }));
+                        });
+                        if let Some(prog) = val.get("progress")
+                            && !prog.is_null()
+                            && let Some(obj) = entry.as_object_mut()
+                        {
+                            obj.insert("progress".to_string(), prog.clone());
+                        }
+                        entries.push(entry);
                         continue;
                     }
                     entries.push(json!({ "run_id": id }));
@@ -881,6 +971,200 @@ impl McpBackend {
                     .json()
                     .await?;
                 Ok(val)
+            }
+        }
+    }
+
+    async fn get_concurrency_limits(&self) -> Result<Value> {
+        match self {
+            McpBackend::Embedded { store, limiter, .. } => {
+                if let Err(e) =
+                    crate::admin::server::sync_concurrency_limits_from_store(store, limiter).await
+                {
+                    tracing::warn!("failed syncing concurrency_limits in MCP: {e}");
+                }
+                Ok(serde_json::to_value(limiter.snapshot())?)
+            }
+            McpBackend::Remote { server_url, client } => {
+                let base = server_url.trim_end_matches('/');
+                let resp = client
+                    .get(format!("{base}/api/v1/admin/settings/concurrency"))
+                    .send()
+                    .await?;
+                if !resp.status().is_success() {
+                    let status = resp.status();
+                    let body = resp.text().await.unwrap_or_default();
+                    anyhow::bail!("Failed to get concurrency limits ({status}): {body}");
+                }
+                Ok(resp.json().await?)
+            }
+        }
+    }
+
+    async fn update_concurrency_limits(&self, args: &HashMap<String, Value>) -> Result<Value> {
+        let max_runs = match args.get("max_concurrent_runs") {
+            Some(v) => {
+                let raw = v
+                    .as_i64()
+                    .ok_or_else(|| anyhow::anyhow!("'max_concurrent_runs' must be an integer"))?;
+                if raw <= 0 {
+                    anyhow::bail!(
+                        "invalid max_concurrent_runs {raw}: expected integer between 1 and {}",
+                        crate::engine::config::MAX_CONCURRENT_RUNS_CAP
+                    );
+                }
+                Some(usize::try_from(raw).map_err(|_| {
+                    anyhow::anyhow!(
+                        "invalid max_concurrent_runs {raw}: exceeds supported integer range"
+                    )
+                })?)
+            }
+            None => None,
+        };
+        let max_vus = match args.get("max_active_vus") {
+            Some(v) => {
+                let raw = v
+                    .as_i64()
+                    .ok_or_else(|| anyhow::anyhow!("'max_active_vus' must be an integer"))?;
+                if raw <= 0 {
+                    anyhow::bail!(
+                        "invalid max_active_vus {raw}: expected integer between 1 and {}",
+                        crate::engine::config::MAX_ACTIVE_VUS_CAP
+                    );
+                }
+                Some(u32::try_from(raw).map_err(|_| {
+                    anyhow::anyhow!(
+                        "invalid max_active_vus {raw}: expected integer between 1 and {}",
+                        crate::engine::config::MAX_ACTIVE_VUS_CAP
+                    )
+                })?)
+            }
+            None => None,
+        };
+        if max_runs.is_none() && max_vus.is_none() {
+            anyhow::bail!("Provide at least one of 'max_concurrent_runs' or 'max_active_vus'");
+        }
+
+        match self {
+            McpBackend::Embedded { store, limiter, .. } => {
+                let next_runs = max_runs.unwrap_or_else(|| limiter.max_concurrent_runs());
+                let next_vus = max_vus.unwrap_or_else(|| limiter.max_active_vus());
+                crate::engine::config::validate_concurrency_limits(next_runs, next_vus)
+                    .map_err(|e| anyhow::anyhow!(e))?;
+                let saved = store
+                    .set_concurrency_limits_async(next_runs, next_vus, chrono::Utc::now())
+                    .await?;
+                limiter
+                    .update_limits(
+                        saved.max_concurrent_runs,
+                        saved.max_active_vus,
+                        Some(saved.updated_at),
+                        "runtime",
+                    )
+                    .map_err(|e| anyhow::anyhow!(e))?;
+                Ok(serde_json::to_value(limiter.snapshot())?)
+            }
+            McpBackend::Remote { server_url, client } => {
+                let base = server_url.trim_end_matches('/');
+                let mut payload = serde_json::Map::new();
+                if let Some(r) = max_runs {
+                    payload.insert("max_concurrent_runs".to_string(), json!(r));
+                }
+                if let Some(v) = max_vus {
+                    payload.insert("max_active_vus".to_string(), json!(v));
+                }
+                let resp = client
+                    .put(format!("{base}/api/v1/admin/settings/concurrency"))
+                    .json(&Value::Object(payload))
+                    .send()
+                    .await?;
+                if !resp.status().is_success() {
+                    let status = resp.status();
+                    let body = resp.text().await.unwrap_or_default();
+                    anyhow::bail!("Failed to update concurrency limits ({status}): {body}");
+                }
+                Ok(resp.json().await?)
+            }
+        }
+    }
+
+    async fn compare_results(&self, args: &HashMap<String, Value>) -> Result<Value> {
+        let Some(kind) = args.get("kind").and_then(|v| v.as_str()) else {
+            anyhow::bail!(
+                "Missing required 'kind' string argument ('run', 'test_case', or 'suite')"
+            );
+        };
+        let Some(left_id) = args.get("left_id").and_then(|v| v.as_str()) else {
+            anyhow::bail!("Missing required 'left_id' string argument");
+        };
+        let Some(right_id) = args.get("right_id").and_then(|v| v.as_str()) else {
+            anyhow::bail!("Missing required 'right_id' string argument");
+        };
+        let left_version = args
+            .get("left_version")
+            .and_then(|v| v.as_u64())
+            .map(|n| n as u32);
+        let right_version = args
+            .get("right_version")
+            .and_then(|v| v.as_u64())
+            .map(|n| n as u32);
+        let left_run_id = args
+            .get("left_run_id")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let right_run_id = args
+            .get("right_run_id")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let include_ai_summary = args.get("include_ai_summary").and_then(|v| v.as_bool());
+
+        match self {
+            McpBackend::Embedded {
+                store,
+                profiles,
+                testcases,
+                ..
+            } => {
+                let (ai_cfg, _) =
+                    crate::metrics::load_ai_provider_settings(store, profiles.cipher()).await;
+                let req = crate::metrics::CompareRequest {
+                    kind: kind.to_string(),
+                    left_id: left_id.to_string(),
+                    right_id: right_id.to_string(),
+                    left_version,
+                    right_version,
+                    left_run_id,
+                    right_run_id,
+                    include_ai_summary,
+                    thresholds: None,
+                };
+                let report =
+                    crate::metrics::compare_targets(store, testcases, &ai_cfg, &req).await?;
+                Ok(serde_json::to_value(report)?)
+            }
+            McpBackend::Remote { server_url, client } => {
+                let base = server_url.trim_end_matches('/');
+                let body = json!({
+                    "kind": kind,
+                    "left_id": left_id,
+                    "right_id": right_id,
+                    "left_version": left_version,
+                    "right_version": right_version,
+                    "left_run_id": left_run_id,
+                    "right_run_id": right_run_id,
+                    "include_ai_summary": include_ai_summary,
+                });
+                let resp = client
+                    .post(format!("{base}/api/v1/tests/compare"))
+                    .json(&body)
+                    .send()
+                    .await?;
+                if !resp.status().is_success() {
+                    let status = resp.status();
+                    let err_body = resp.text().await.unwrap_or_default();
+                    anyhow::bail!("Comparison failed ({status}): {err_body}");
+                }
+                Ok(resp.json().await?)
             }
         }
     }
@@ -2165,6 +2449,74 @@ impl McpServer {
             annotations: None,
         };
 
+        let get_concurrency_limits_tool = Tool {
+            name: "get_concurrency_limits".to_string(),
+            description: Some(
+                "Read current vs configured server concurrency limits (max_concurrent_runs and max_active_vus)."
+                    .to_string(),
+            ),
+            input_schema: json!({
+                "type": "object",
+                "properties": {}
+            }),
+            annotations: None,
+        };
+
+        let update_concurrency_limits_tool = Tool {
+            name: "update_concurrency_limits".to_string(),
+            description: Some(
+                "Update runtime server concurrency limits (max_concurrent_runs and/or max_active_vus) without restarting the server."
+                    .to_string(),
+            ),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "max_concurrent_runs": {
+                        "type": "integer",
+                        "description": "Maximum concurrent runs allowed (1..=10000)."
+                    },
+                    "max_active_vus": {
+                        "type": "integer",
+                        "description": "Maximum concurrent active Virtual Users allowed (1..=100000)."
+                    }
+                }
+            }),
+            annotations: None,
+        };
+
+        let compare_results_tool = Tool {
+            name: "compare_results".to_string(),
+            description: Some(
+                "Compare two runs, test case versions (id[@version]), or suite runs across throughput, latency percentiles, errors, resources, custom metrics, business rules, config diffs, and AI/deterministic bottleneck inferences."
+                    .to_string(),
+            ),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "kind": {
+                        "type": "string",
+                        "enum": ["run", "test_case", "suite"],
+                        "description": "Target kind to compare."
+                    },
+                    "left_id": {
+                        "type": "string",
+                        "description": "Left run_id, test_case_id[@version], or suite_run_id."
+                    },
+                    "right_id": {
+                        "type": "string",
+                        "description": "Right run_id, test_case_id[@version], or suite_run_id."
+                    },
+                    "left_version": { "type": "integer", "description": "Optional explicit left test case version." },
+                    "right_version": { "type": "integer", "description": "Optional explicit right test case version." },
+                    "left_run_id": { "type": "string", "description": "Optional run_id override for left test_case target." },
+                    "right_run_id": { "type": "string", "description": "Optional run_id override for right test_case target." },
+                    "include_ai_summary": { "type": "boolean", "description": "Whether to invoke the configured local/external LLM narrative generator (default true)." }
+                },
+                "required": ["kind", "left_id", "right_id"]
+            }),
+            annotations: None,
+        };
+
         *backend_slot().write().await = Some(self.backend.clone());
 
         let mut builder = Server::builder(
@@ -2185,7 +2537,13 @@ impl McpServer {
         .register_tool(get_run_results_tool, tool_get_run_results)
         .register_tool(list_runs_tool, tool_list_runs)
         .register_tool(cancel_run_tool, tool_cancel_run)
-        .register_tool(get_cluster_status_tool, tool_get_cluster_status);
+        .register_tool(get_cluster_status_tool, tool_get_cluster_status)
+        .register_tool(get_concurrency_limits_tool, tool_get_concurrency_limits)
+        .register_tool(
+            update_concurrency_limits_tool,
+            tool_update_concurrency_limits,
+        )
+        .register_tool(compare_results_tool, tool_compare_results);
         for (tool, handler) in profile_and_variable_tool_registrations() {
             builder = builder.register_tool(tool, handler);
         }

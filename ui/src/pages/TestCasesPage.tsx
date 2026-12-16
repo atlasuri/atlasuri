@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Clock,
   FileCode2,
+  GitCompare,
   History,
   Layers,
   Pencil,
@@ -77,6 +78,14 @@ import { formatRelativeTime, formatTimestamp } from '@/lib/format';
 
 interface TestCasesPageProps {
   onInspectRun: (runId: string) => void;
+  onOpenCompare?: (preset: {
+    kind: 'run' | 'test_case' | 'suite';
+    leftId: string;
+    rightId: string;
+    leftVersion?: number;
+    rightVersion?: number;
+    autoRun?: boolean;
+  }) => void;
 }
 
 const DEFAULT_YAML = `test: shop.smoke.health
@@ -122,7 +131,7 @@ function runStateVariant(
   return 'secondary';
 }
 
-export function TestCasesPage({ onInspectRun }: TestCasesPageProps) {
+export function TestCasesPage({ onInspectRun, onOpenCompare }: TestCasesPageProps) {
   const [subTab, setSubTab] = React.useState<'cases' | 'suites' | 'schedules'>(
     'cases',
   );
@@ -721,6 +730,24 @@ export function TestCasesPage({ onInspectRun }: TestCasesPageProps) {
                             <Play className="size-3.5 mr-1" />
                             Run
                           </Button>
+                          {onOpenCompare && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() =>
+                                onOpenCompare({
+                                  kind: 'test_case',
+                                  leftId: tc.id,
+                                  rightId: tc.id,
+                                  leftVersion: tc.version > 1 ? tc.version - 1 : tc.version,
+                                  rightVersion: tc.version,
+                                })
+                              }
+                              title="Compare versions"
+                            >
+                              <GitCompare className="size-3.5" />
+                            </Button>
+                          )}
                           <Button
                             size="sm"
                             variant="ghost"
@@ -873,9 +900,33 @@ export function TestCasesPage({ onInspectRun }: TestCasesPageProps) {
                           </Badge>
                           <span className="font-mono">{selectedSuiteRun.suite_run_id}</span>
                         </div>
-                        <div className="font-mono">
-                          Total {selectedSuiteRun.total} · Passed {selectedSuiteRun.passed} · Failed{' '}
-                          {selectedSuiteRun.failed} · Skipped {selectedSuiteRun.skipped}
+                        <div className="flex items-center gap-2 font-mono">
+                          <span>
+                            Total {selectedSuiteRun.total} · Passed {selectedSuiteRun.passed} · Failed{' '}
+                            {selectedSuiteRun.failed} · Skipped {selectedSuiteRun.skipped}
+                          </span>
+                          {onOpenCompare && suiteRuns.length >= 2 && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 px-2 text-xs font-sans"
+                              onClick={() => {
+                                const other =
+                                  suiteRuns.find(
+                                    (s) => s.suite_run_id !== selectedSuiteRun.suite_run_id,
+                                  ) ?? selectedSuiteRun;
+                                onOpenCompare({
+                                  kind: 'suite',
+                                  leftId: other.suite_run_id,
+                                  rightId: selectedSuiteRun.suite_run_id,
+                                  autoRun: true,
+                                });
+                              }}
+                            >
+                              <GitCompare className="size-3.5 mr-1" />
+                              Compare Suite Runs
+                            </Button>
+                          )}
                         </div>
                       </div>
                       <Table>

@@ -125,6 +125,7 @@ fn build_app_state(
             mcp_server: "Disabled".to_string(),
             uptime_seconds: 1,
             version: env!("CARGO_PKG_VERSION").to_string(),
+            live_stats_interval: "1m".to_string(),
         })),
         metrics_history: Arc::new(RwLock::new(VecDeque::<SystemMetricSnapshot>::new())),
         store: Arc::clone(&store),
@@ -138,6 +139,8 @@ fn build_app_state(
         retention_max_runs: None,
         distributed_dispatch: false,
         run_runtime: evento::engine::manager::multi_thread_runtime_handle(),
+        live_stats_interval: evento::engine::config::LiveStatsInterval::OneMinute,
+        live_registry: Arc::new(evento::metrics::LiveRunRegistry::new()),
     });
     (state, store, feed_store)
 }
@@ -612,7 +615,7 @@ scenario:
     tokio::time::sleep(Duration::from_millis(120)).await;
 
     // Continue leasing remaining 22 spans; FailoverClusterClient automatically switches to Manager 2,
-    // which hydrates from SharedDirBlobStore, rebuilds ChaCha8Rng schedule from persisted rng_seed, and resumes!
+    // which hydrates from SharedDirBlobStore, reconstructs FeistelSchedule from persisted rng_seed, and resumes!
     let mut all_spans = Vec::new();
     all_spans.extend(b1.spans);
     all_spans.extend(b2.spans);

@@ -241,6 +241,7 @@ export function DataSourcesPage() {
                   <TableHead>Format</TableHead>
                   <TableHead className="text-right">Rows</TableHead>
                   <TableHead className="text-right">Size</TableHead>
+                  <TableHead>Index</TableHead>
                   <TableHead>Headers</TableHead>
                   <TableHead>Tags</TableHead>
                   <TableHead>SHA-256</TableHead>
@@ -265,6 +266,18 @@ export function DataSourcesPage() {
                     </TableCell>
                     <TableCell className="text-right font-mono text-xs">
                       {formatBytes(item.byte_size)}
+                    </TableCell>
+                    <TableCell className="text-xs">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge variant="outline" className="font-mono text-[11px]">
+                          {item.index_format ?? 'elias_fano'}
+                        </Badge>
+                        {item.index_byte_size && item.index_byte_size > 0 ? (
+                          <span className="font-mono text-muted-foreground">
+                            {formatBytes(item.index_byte_size)}
+                          </span>
+                        ) : null}
+                      </div>
                     </TableCell>
                     <TableCell className="max-w-xs truncate text-xs font-mono">
                       {item.headers.join(', ')}
@@ -330,6 +343,17 @@ export function DataSourcesPage() {
           </CardHeader>
           <CardContent className="space-y-3">
             <div className="flex flex-wrap gap-2">
+              <Badge variant="secondary" className="font-mono text-xs">
+                index: {inspected.index_format ?? inspected.data_source.index_format ?? 'elias_fano'}
+              </Badge>
+              {(inspected.index_byte_size ?? inspected.data_source.index_byte_size ?? 0) > 0 && (
+                <Badge variant="secondary" className="font-mono text-xs">
+                  index size:{' '}
+                  {formatBytes(
+                    inspected.index_byte_size ?? inspected.data_source.index_byte_size ?? 0,
+                  )}
+                </Badge>
+              )}
               {Object.entries(inspected.inferred_schema).map(([col, typ]) => (
                 <Badge key={col} variant="outline" className="font-mono text-xs">
                   {col}: {typ}

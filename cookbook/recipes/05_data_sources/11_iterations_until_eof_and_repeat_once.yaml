@@ -1,0 +1,57 @@
+test: cookbook.data.iterations_until_eof_and_repeat_once
+description: "Layer 11: Multi-VU config.iterations: until_eof single-pass consumption paired with explicit repeat: forever reference feed"
+config:
+  mode: realtime
+  mock_strategy: auto
+  virtual_users: 2
+  iterations: until_eof
+  timeout: 15s
+  strict_variables: true
+  trace_mode: full
+
+data_sources:
+  - name: batch_users
+    source: csv
+    path: cookbook/data/users_headerless.csv
+    has_header: false
+    sampling: sequential
+    columns:
+      0: user_id
+      2: email
+      3: tier
+
+  - name: lookup_roles
+    source: csv
+    path: cookbook/data/users.csv
+    repeat: forever
+    sampling: sequential
+
+scenario:
+  - name: process_user_once
+    description: Process each row from headerless batch_users once across 2 VUs and enrich with repeating lookup_roles
+    protocol: http
+    endpoint: http://localhost:8082/post
+    method: POST
+    body:
+      user_id: "${batch_users.user_id}"
+      tier: "${batch_users.tier}"
+      ref_region: "${lookup_roles.region}"
+    extract:
+      processed_id: json.json.user_id
+    validate:
+      - response.status == 200
+      - json.json.user_id == "${batch_users.user_id}"
+    track_metric:
+      name: rows_consumed_ok
+      value: "response.status == 200"
+
+validation:
+  business_rules:
+    - name: consumed_every_row_once
+      operator: "=="
+      threshold: 6.0
+      actual: "metrics.rows_consumed_ok_count"
+    - name: all_rows_succeeded
+      operator: "=="
+      threshold: 1.0
+      actual: "metrics.rows_consumed_ok_rate"

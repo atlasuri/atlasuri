@@ -2,6 +2,31 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::Duration;
 
+pub const DEFAULT_MAX_CONCURRENT_RUNS: usize = 10;
+pub const DEFAULT_MAX_ACTIVE_VUS: u32 = 500;
+pub const MAX_CONCURRENT_RUNS_CAP: usize = 10_000;
+pub const MAX_ACTIVE_VUS_CAP: u32 = 100_000;
+
+/// Validates runtime or startup concurrency limits (`1..=cap`).
+pub fn validate_concurrency_limits(
+    max_concurrent_runs: usize,
+    max_active_vus: u32,
+) -> Result<(), String> {
+    if max_concurrent_runs == 0 || max_concurrent_runs > MAX_CONCURRENT_RUNS_CAP {
+        return Err(format!(
+            "invalid max_concurrent_runs {}: expected integer between 1 and {}",
+            max_concurrent_runs, MAX_CONCURRENT_RUNS_CAP
+        ));
+    }
+    if max_active_vus == 0 || max_active_vus > MAX_ACTIVE_VUS_CAP {
+        return Err(format!(
+            "invalid max_active_vus {}: expected integer between 1 and {}",
+            max_active_vus, MAX_ACTIVE_VUS_CAP
+        ));
+    }
+    Ok(())
+}
+
 /// Parses human-readable duration strings such as `"250ms"`, `"5s"`, `"2m"`, `"1h"`, `"30d"`.
 #[must_use]
 pub fn parse_duration(s: &str) -> Option<Duration> {
@@ -55,6 +80,58 @@ pub fn parse_retention_ttl(s: &str) -> Result<Option<Duration>, String> {
     }
 }
 
+/// Allowed live in-run telemetry refresh/snapshot intervals (`1m`, `5m`, `10m`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum LiveStatsInterval {
+    #[default]
+    OneMinute,
+    FiveMinutes,
+    TenMinutes,
+}
+
+impl LiveStatsInterval {
+    /// Parses a live telemetry interval string (`"1m"`, `"5m"`, or `"10m"`), failing loudly on any other value.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim() {
+            "1m" => Ok(Self::OneMinute),
+            "5m" => Ok(Self::FiveMinutes),
+            "10m" => Ok(Self::TenMinutes),
+            other => Err(format!(
+                "invalid live stats interval '{}': expected one of '1m', '5m', or '10m'",
+                other
+            )),
+        }
+    }
+
+    /// Reads `EVENTO_LIVE_STATS_INTERVAL`, defaulting to `"1m"` when unset/empty and failing on invalid values.
+    pub fn from_env() -> Result<Self, String> {
+        match std::env::var("EVENTO_LIVE_STATS_INTERVAL") {
+            Ok(raw) if !raw.trim().is_empty() => Self::parse(&raw),
+            _ => Ok(Self::OneMinute),
+        }
+    }
+
+    /// Returns the canonical string representation (`"1m"`, `"5m"`, or `"10m"`).
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::OneMinute => "1m",
+            Self::FiveMinutes => "5m",
+            Self::TenMinutes => "10m",
+        }
+    }
+
+    /// Returns the interval as a [`Duration`].
+    #[must_use]
+    pub const fn as_duration(&self) -> Duration {
+        match self {
+            Self::OneMinute => Duration::from_secs(60),
+            Self::FiveMinutes => Duration::from_secs(300),
+            Self::TenMinutes => Duration::from_secs(600),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StorageConfig {
     /// Root directory for all persistent data (SQLite DB + master.key). Default: ~/.evento/data
@@ -70,8 +147,16 @@ pub struct StorageConfig {
     /// Maximum concurrent test runs permitted by the server limiter
     pub max_concurrent_runs: usize,
 
+    /// True if `EVENTO_MAX_CONCURRENT_RUNS` or `--max-concurrent-runs` explicitly overrode the limit
+    #[serde(default)]
+    pub max_concurrent_runs_override: bool,
+
     /// Maximum total active Virtual Users permitted concurrently
     pub max_active_vus: u32,
+
+    /// True if `EVENTO_MAX_ACTIVE_VUS` or `--max-active-vus` explicitly overrode the limit
+    #[serde(default)]
+    pub max_active_vus_override: bool,
 
     /// Retention TTL for terminal runs (`None` disables TTL pruning; default: 30d)
     pub retention_ttl: Option<Duration>,
@@ -81,6 +166,9 @@ pub struct StorageConfig {
 
     /// Background retention sweep interval (default: 10m)
     pub retention_sweep_interval: Duration,
+
+    /// Default interval for live in-run telemetry snapshots and SSE updates (`1m`, `5m`, or `10m`)
+    pub live_stats_interval: LiveStatsInterval,
 }
 
 impl Default for StorageConfig {
@@ -94,17 +182,29 @@ impl Default for StorageConfig {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
 
-        let max_concurrent_runs = std::env::var("EVENTO_MAX_CONCURRENT_RUNS")
-            .ok()
-            .and_then(|s| s.parse::<usize>().ok())
-            .filter(|&v| v > 0)
-            .unwrap_or(10);
+        let (max_concurrent_runs, max_concurrent_runs_override) =
+            match std::env::var("EVENTO_MAX_CONCURRENT_RUNS") {
+                Ok(raw) if !raw.trim().is_empty() => raw
+                    .trim()
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|&v| (1..=MAX_CONCURRENT_RUNS_CAP).contains(&v))
+                    .map(|v| (v, true))
+                    .unwrap_or((DEFAULT_MAX_CONCURRENT_RUNS, false)),
+                _ => (DEFAULT_MAX_CONCURRENT_RUNS, false),
+            };
 
-        let max_active_vus = std::env::var("EVENTO_MAX_ACTIVE_VUS")
-            .ok()
-            .and_then(|s| s.parse::<u32>().ok())
-            .filter(|&v| v > 0)
-            .unwrap_or(500);
+        let (max_active_vus, max_active_vus_override) = match std::env::var("EVENTO_MAX_ACTIVE_VUS")
+        {
+            Ok(raw) if !raw.trim().is_empty() => raw
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|&v| (1..=MAX_ACTIVE_VUS_CAP).contains(&v))
+                .map(|v| (v, true))
+                .unwrap_or((DEFAULT_MAX_ACTIVE_VUS, false)),
+            _ => (DEFAULT_MAX_ACTIVE_VUS, false),
+        };
 
         let retention_ttl = std::env::var("EVENTO_RETENTION_TTL")
             .ok()
@@ -122,20 +222,54 @@ impl Default for StorageConfig {
             .filter(|d| !d.is_zero())
             .unwrap_or(Duration::from_secs(600));
 
+        let live_stats_interval = LiveStatsInterval::from_env().unwrap_or_default();
+
         Self {
             data_dir,
             health_check_interval_ms: 60_000,
             database_url,
             max_concurrent_runs,
+            max_concurrent_runs_override,
             max_active_vus,
+            max_active_vus_override,
             retention_ttl,
             retention_max_runs,
             retention_sweep_interval,
+            live_stats_interval,
         }
     }
 }
 
 impl StorageConfig {
+    /// Strictly validates `EVENTO_MAX_CONCURRENT_RUNS` and `EVENTO_MAX_ACTIVE_VUS` at server startup.
+    pub fn validate_startup_concurrency_env() -> Result<(), String> {
+        if let Ok(raw) = std::env::var("EVENTO_MAX_CONCURRENT_RUNS") {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                let val = trimmed.parse::<usize>().map_err(|_| {
+                    format!(
+                        "invalid EVENTO_MAX_CONCURRENT_RUNS '{}': expected integer between 1 and {}",
+                        raw, MAX_CONCURRENT_RUNS_CAP
+                    )
+                })?;
+                validate_concurrency_limits(val, DEFAULT_MAX_ACTIVE_VUS)?;
+            }
+        }
+        if let Ok(raw) = std::env::var("EVENTO_MAX_ACTIVE_VUS") {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                let val = trimmed.parse::<u32>().map_err(|_| {
+                    format!(
+                        "invalid EVENTO_MAX_ACTIVE_VUS '{}': expected integer between 1 and {}",
+                        raw, MAX_ACTIVE_VUS_CAP
+                    )
+                })?;
+                validate_concurrency_limits(DEFAULT_MAX_CONCURRENT_RUNS, val)?;
+            }
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn sqlite_path(&self) -> PathBuf {
         self.data_dir.join("evento.db")
@@ -184,5 +318,37 @@ mod tests {
         assert_eq!(parse_retention_ttl(" 0d ").unwrap(), None);
         assert!(parse_retention_ttl("bogus").is_err());
         assert!(parse_retention_ttl("").is_err());
+    }
+
+    #[test]
+    fn test_live_stats_interval_parse_valid_and_invalid() {
+        assert_eq!(
+            LiveStatsInterval::parse("1m").unwrap(),
+            LiveStatsInterval::OneMinute
+        );
+        assert_eq!(
+            LiveStatsInterval::parse(" 5m ").unwrap(),
+            LiveStatsInterval::FiveMinutes
+        );
+        assert_eq!(
+            LiveStatsInterval::parse("10m").unwrap(),
+            LiveStatsInterval::TenMinutes
+        );
+        assert_eq!(
+            LiveStatsInterval::OneMinute.as_duration(),
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            LiveStatsInterval::FiveMinutes.as_duration(),
+            Duration::from_secs(300)
+        );
+        assert_eq!(
+            LiveStatsInterval::TenMinutes.as_duration(),
+            Duration::from_secs(600)
+        );
+        assert!(LiveStatsInterval::parse("2m").is_err());
+        assert!(LiveStatsInterval::parse("30s").is_err());
+        assert!(LiveStatsInterval::parse("0").is_err());
+        assert!(LiveStatsInterval::parse("").is_err());
     }
 }

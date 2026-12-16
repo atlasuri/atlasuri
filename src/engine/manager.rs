@@ -1,15 +1,19 @@
+use crate::engine::circuit_breaker::SystemFailureCircuitBreaker;
+use crate::engine::config::LiveStatsInterval;
 use crate::engine::context::scrub_secret_substrings;
 use crate::engine::data_source::{DataFeedLeaseClient, DataSourceRegistry, DistributedFeedSpec};
 use crate::engine::feed_store::FeedStore;
 use crate::engine::pool::{PoolManager, PoolScope};
 use crate::engine::state::{
-    CompiledRampUp, ExecutionPlan, RampUpStrategy, ResourceUsageStats, RunOperationalStats,
-    RunState, VuStats,
+    CompiledIterations, CompiledRampUp, ExecutionPlan, RampUpStrategy, ResourceUsageStats,
+    RunOperationalStats, RunState, VuStats,
 };
 use crate::engine::storage::sql_store::SqlStore;
 use crate::engine::worker::{BoundedTraceBuffer, VuWorker};
 use crate::metrics::{
-    MAX_STORED_TRACES_PER_RUN, StepTelemetryCollector, evaluate_business_rules,
+    ActiveLiveRun, FailureGroup, FailureGroupAggregator, LiveRunRegistry, LiveShardHandle,
+    LiveVuTracker, MAX_STORED_TRACES_PER_RUN, ResourceSnapshotFn, StepTelemetryCollector,
+    evaluate_business_rules, format_run_failed_headline, sanitize_single_line_headline,
     summarize_results_with_meta,
 };
 use crate::profiles::{
@@ -33,6 +37,8 @@ pub struct RunManager {
     pub resolved_variables: Option<Arc<ResolvedVariables>>,
     pub prometheus: Option<Arc<crate::admin::metrics::PrometheusMetrics>>,
     pub max_stored_traces: Option<usize>,
+    pub live_registry: Option<Arc<LiveRunRegistry>>,
+    pub live_stats_interval: LiveStatsInterval,
 }
 
 struct VuRunOutcome {
@@ -45,22 +51,31 @@ struct VuRunOutcome {
     is_hard_error: bool,
 }
 
+fn is_distinct_vu_summary_error(msg: &str) -> bool {
+    msg.contains("failed iteration(s)") || msg.contains("exhausted (max_uses reached)")
+}
+
 struct ResourceSamplerHandle {
+    acc: Arc<std::sync::Mutex<ResourceAccumulator>>,
     stop_tx: watch::Sender<bool>,
     join_handle: task::JoinHandle<ResourceUsageStats>,
 }
 
 impl ResourceSamplerHandle {
     fn start(sample_interval: Duration) -> Self {
+        let acc = Arc::new(std::sync::Mutex::new(ResourceAccumulator::default()));
+        let acc_task = Arc::clone(&acc);
         let (stop_tx, mut stop_rx) = watch::channel(false);
         let join_handle = task::spawn(async move {
             let pid = get_current_pid().ok();
             let mut sys = System::new();
             let mut networks = Networks::new_with_refreshed_list();
-            let mut acc = ResourceAccumulator::default();
 
             // Capture baseline resource reading at run start without pre-run network totals.
-            acc.record(&mut sys, pid, None);
+            {
+                let mut guard = acc_task.lock().unwrap_or_else(|e| e.into_inner());
+                guard.record(&mut sys, pid, None);
+            }
 
             let mut ticker = tokio::time::interval(sample_interval);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -71,23 +86,32 @@ impl ResourceSamplerHandle {
                 tokio::select! {
                     changed = stop_rx.changed() => {
                         if changed.is_err() || *stop_rx.borrow() {
-                            acc.record(&mut sys, pid, Some(&mut networks));
+                            let mut guard = acc_task.lock().unwrap_or_else(|e| e.into_inner());
+                            guard.record(&mut sys, pid, Some(&mut networks));
                             break;
                         }
                     }
                     _ = ticker.tick() => {
-                        acc.record(&mut sys, pid, Some(&mut networks));
+                        let mut guard = acc_task.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.record(&mut sys, pid, Some(&mut networks));
                     }
                 }
             }
 
-            acc.finish()
+            let guard = acc_task.lock().unwrap_or_else(|e| e.into_inner());
+            guard.snapshot()
         });
 
         Self {
+            acc,
             stop_tx,
             join_handle,
         }
+    }
+
+    fn snapshot_fn(&self) -> ResourceSnapshotFn {
+        let acc = Arc::clone(&self.acc);
+        Arc::new(move || acc.lock().unwrap_or_else(|e| e.into_inner()).snapshot())
     }
 
     async fn stop(self) -> ResourceUsageStats {
@@ -151,7 +175,7 @@ impl ResourceAccumulator {
         }
     }
 
-    fn finish(self) -> ResourceUsageStats {
+    fn snapshot(&self) -> ResourceUsageStats {
         let denom = self.samples.max(1) as f64;
         ResourceUsageStats {
             avg_cpu_pct: self.cpu_sum / denom,
@@ -289,7 +313,23 @@ impl RunManager {
             resolved_variables: None,
             prometheus: None,
             max_stored_traces: None,
+            live_registry: None,
+            live_stats_interval: LiveStatsInterval::OneMinute,
         }
+    }
+
+    /// Attaches a [`LiveRunRegistry`] for live in-run telemetry snapshots and SSE streaming.
+    #[must_use]
+    pub fn with_live_registry(mut self, live_registry: Arc<LiveRunRegistry>) -> Self {
+        self.live_registry = Some(live_registry);
+        self
+    }
+
+    /// Configures the default live telemetry snapshot interval for this run.
+    #[must_use]
+    pub fn with_live_stats_interval(mut self, interval: LiveStatsInterval) -> Self {
+        self.live_stats_interval = interval;
+        self
     }
 
     /// Attaches an explicit [`ProfileRegistry`] (with optional CLI/file overlay) for profile resolution.
@@ -342,7 +382,8 @@ impl RunManager {
     ) -> Result<()> {
         let resources = sampler.stop().await;
         let secret_values = resolved_vars.map_or(&[][..], |v| v.secret_values.as_slice());
-        let sanitized_reason = scrub_secret_substrings(&reason, secret_values);
+        let sanitized_reason =
+            sanitize_single_line_headline(&scrub_secret_substrings(&reason, secret_values));
         let run_id = &self.plan.run_id;
         let vus = self.plan.config.virtual_users;
 
@@ -431,6 +472,7 @@ impl RunManager {
         let running_state = serde_json::to_string(&RunState::Running)?;
         self.store.set_run_state(&run_id, &running_state)?;
 
+        let mut initial_vu_entries = Vec::with_capacity(vus as usize);
         let initial_vu_stats: Vec<VuStats> = (0..vus)
             .map(|vu_id| {
                 let delay = compute_vu_start_delay(vu_id, vus, self.plan.config.ramp_up.as_ref());
@@ -439,6 +481,7 @@ impl RunManager {
                 } else {
                     "Running".to_string()
                 };
+                initial_vu_entries.push((vu_id, state.clone(), run_started_at));
                 VuStats {
                     vu_id,
                     state,
@@ -451,6 +494,7 @@ impl RunManager {
                 }
             })
             .collect();
+        let vu_tracker = Arc::new(LiveVuTracker::new(initial_vu_entries));
         let initial_meta = RunOperationalStats {
             started_at: run_started_at,
             completed_at: None,
@@ -585,6 +629,21 @@ impl RunManager {
             ),
         );
 
+        let is_until_eof = matches!(
+            self.plan.config.iterations,
+            Some(CompiledIterations::UntilEof)
+        );
+        let is_multi_iteration = self.plan.config.run_duration_ms.is_some()
+            || is_until_eof
+            || matches!(
+                self.plan.config.iterations,
+                Some(CompiledIterations::Fixed(n)) if n > 1
+            );
+        let circuit_breaker = Arc::new(SystemFailureCircuitBreaker::from_config(
+            self.plan.config.circuit_breaker.as_ref(),
+            is_multi_iteration && self.plan.config.mock_strategy != "required",
+        ));
+
         // 1b. Load external and synthetic data sources before launching VUs
         let data_sources = if self.plan.data_sources.is_empty() {
             None
@@ -605,7 +664,7 @@ impl RunManager {
                 }
             };
             let empty_artifacts = std::collections::HashMap::new();
-            match DataSourceRegistry::load_all_for_run(
+            match DataSourceRegistry::load_all_for_run_with_metrics(
                 &self.plan.data_sources,
                 self.plan.config.strict_variables,
                 &self.plan.config.env,
@@ -615,8 +674,10 @@ impl RunManager {
                 Some(&feed_store),
                 self.plan.rng_seed,
                 self.plan.config.run_duration_ms.is_some(),
+                is_until_eof,
                 Some(&self.plan.run_id),
                 None,
+                self.prometheus.clone(),
             )
             .await
             {
@@ -637,6 +698,51 @@ impl RunManager {
         };
 
         // 2. Spawn VU Workers with ramp-up pacing and steady-state run deadline
+        if let Some(registry) = &self.live_registry {
+            registry.register_run(Arc::new(ActiveLiveRun {
+                run_id: run_id.clone(),
+                plan: Arc::clone(&self.plan),
+                started_at: run_started_at,
+                collector: Arc::clone(&collector),
+                vu_tracker: Arc::clone(&vu_tracker),
+                data_sources: data_sources.clone(),
+                resource_snapshot: sampler.snapshot_fn(),
+                replayed_from_run_id: self.plan.metadata.replayed_from_run_id.clone(),
+                resolved_global_variables: resolved_vars.non_secret_snapshot.clone(),
+                secret_variable_names: resolved_vars.secret_names.clone(),
+            }));
+        }
+
+        let live_snapshot_task = self.live_registry.as_ref().map(|registry| {
+            let reg = Arc::clone(registry);
+            let store_snap = Arc::clone(&self.store);
+            let run_id_snap = run_id.clone();
+            let interval = self.live_stats_interval;
+            let cancel_snap = cancel_token.clone();
+            task::spawn(async move {
+                let mut ticker = tokio::time::interval(interval.as_duration());
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                ticker.tick().await;
+                loop {
+                    tokio::select! {
+                        _ = cancel_snap.cancelled() => break,
+                        _ = ticker.tick() => {
+                            let now = Utc::now();
+                            if let Some(summary) = reg.snapshot_local(&run_id_snap, interval, now) {
+                                if let Ok(json) = serde_json::to_string(&summary) {
+                                    let _ = store_snap.set_live_summary_if_active(&run_id_snap, &json).await;
+                                    let _ = store_snap
+                                        .insert_live_snapshot(&run_id_snap, now, interval.as_str(), &json)
+                                        .await;
+                                }
+                                reg.publish(&run_id_snap, &summary);
+                            }
+                        }
+                    }
+                }
+            })
+        });
+
         let run_tokio_start = tokio::time::Instant::now();
         let ramp_up_ms = self
             .plan
@@ -663,6 +769,8 @@ impl RunManager {
             let prometheus_clone = self.prometheus.clone();
             let collector_clone = Arc::clone(&collector);
             let cancel_token_clone = cancel_token.clone();
+            let cb_clone = Arc::clone(&circuit_breaker);
+            let vu_tracker_clone = Arc::clone(&vu_tracker);
             let parent_span = tracing::Span::current();
             let start_delay =
                 compute_vu_start_delay(vu_id, vus, plan_clone.config.ramp_up.as_ref());
@@ -679,6 +787,7 @@ impl RunManager {
                         .await;
                         if let Some(early_state) = exit_state {
                             let now = Utc::now();
+                            vu_tracker_clone.mark_finished(vu_id, &early_state, now, now, 0);
                             let msg = if early_state == "TimedOut" {
                                 Some(format!(
                                     "VU {} timed out during ramp-up after {:?}",
@@ -701,6 +810,7 @@ impl RunManager {
                     }
 
                     let vu_started_at = Utc::now();
+                    vu_tracker_clone.mark_running(vu_id, vu_started_at);
                     let vu_instant = Instant::now();
                     let mut worker =
                         VuWorker::with_deadline(vu_id, plan_clone, store_clone, run_deadline)
@@ -709,7 +819,8 @@ impl RunManager {
                             .with_resolved_variables(Some(resolved_vars_clone))
                             .with_prometheus(prometheus_clone)
                             .with_collector(Some(collector_clone))
-                            .with_cancellation(cancel_token_clone);
+                            .with_cancellation(cancel_token_clone)
+                            .with_circuit_breaker(Some(cb_clone));
 
                     let timeout_duration = hard_timeout_deadline
                         .saturating_duration_since(tokio::time::Instant::now());
@@ -718,10 +829,14 @@ impl RunManager {
                     let vu_completed_at = Utc::now();
                     let vu_elapsed_ms = vu_instant.elapsed().as_millis() as u64;
 
-                    match outcome {
+                    let vu_outcome = match outcome {
                         Ok(Ok(None)) => VuRunOutcome {
                             vu_id,
-                            state: "Completed".to_string(),
+                            state: if worker.stopped_by_exhaustion() {
+                                "Stopped".to_string()
+                            } else {
+                                "Completed".to_string()
+                            },
                             started_at: vu_started_at,
                             completed_at: vu_completed_at,
                             elapsed_ms: vu_elapsed_ms,
@@ -759,7 +874,15 @@ impl RunManager {
                             )),
                             is_hard_error: true,
                         },
-                    }
+                    };
+                    vu_tracker_clone.mark_finished(
+                        vu_id,
+                        &vu_outcome.state,
+                        vu_started_at,
+                        vu_completed_at,
+                        vu_elapsed_ms,
+                    );
+                    vu_outcome
                 }
                 .instrument(parent_span),
             );
@@ -775,28 +898,53 @@ impl RunManager {
             match handle.await {
                 Ok(vu_outcome) => {
                     if let Some(msg) = &vu_outcome.error_msg {
-                        fatal_errors.push(msg.clone());
+                        let scrubbed = scrub_secret_substrings(msg, &resolved_vars.secret_values);
+                        let record_non_step = vu_outcome.state == "TimedOut"
+                            || vu_outcome.is_hard_error
+                            || collector.vu_step_counts(vu_outcome.vu_id).1 == 0
+                            || is_distinct_vu_summary_error(&scrubbed);
+                        if record_non_step {
+                            collector.record_non_step_failure(
+                                &scrubbed,
+                                Some(vu_outcome.vu_id),
+                                Some(vu_outcome.completed_at),
+                            );
+                        }
+                        fatal_errors.push(scrubbed.clone());
                         if vu_outcome.is_hard_error {
-                            hard_errors.push(msg.clone());
+                            hard_errors.push(scrubbed);
                         }
                     }
                     outcomes.push(vu_outcome);
                 }
                 Err(join_err) => {
                     let msg = format!("VU task panicked: {}", join_err);
+                    let completed_at = Utc::now();
+                    collector.record_non_step_failure(
+                        &msg,
+                        Some(fallback_vu_id),
+                        Some(completed_at),
+                    );
                     fatal_errors.push(msg.clone());
                     hard_errors.push(msg.clone());
                     outcomes.push(VuRunOutcome {
                         vu_id: fallback_vu_id,
                         state: "Failed".to_string(),
                         started_at: run_started_at,
-                        completed_at: Utc::now(),
+                        completed_at,
                         elapsed_ms: run_instant.elapsed().as_millis() as u64,
                         error_msg: Some(msg),
                         is_hard_error: true,
                     });
                 }
             }
+        }
+
+        if let Some(handle) = live_snapshot_task {
+            handle.abort();
+        }
+        if let Some(registry) = &self.live_registry {
+            registry.unregister_run(&run_id);
         }
 
         watcher.stop().await;
@@ -861,20 +1009,76 @@ impl RunManager {
             })
             .collect();
 
-        let sla_gates_duration =
-            self.plan.config.run_duration_ms.is_some() && !business_rules.is_empty();
-        let mut combined_errors = if sla_gates_duration {
-            hard_errors
+        let cb_tripped_reason = circuit_breaker.tripped_reason().map(|r| {
+            let scrubbed = scrub_secret_substrings(&r, &resolved_vars.secret_values);
+            collector.record_non_step_failure(&scrubbed, None, Some(run_completed_at));
+            scrubbed
+        });
+        if !is_cancelled
+            && cb_tripped_reason.is_some()
+            && let Some(prom) = &self.prometheus
+        {
+            prom.record_circuit_breaker_trip(&self.plan.namespace, &self.plan.config.env);
+        }
+
+        let scrubbed_rule_msgs: Vec<String> = failed_rule_msgs
+            .into_iter()
+            .map(|m| {
+                let scrubbed = scrub_secret_substrings(&m, &resolved_vars.secret_values);
+                collector.record_non_step_failure(&scrubbed, None, Some(run_completed_at));
+                scrubbed
+            })
+            .collect();
+
+        let sla_gates_run = is_multi_iteration && !business_rules.is_empty();
+        let mut priority_msgs = Vec::new();
+        if let Some(cb_reason) = &cb_tripped_reason {
+            priority_msgs.push(cb_reason.clone());
+        }
+        priority_msgs.extend(scrubbed_rule_msgs.iter().cloned());
+
+        let mut combined_errors = priority_msgs.clone();
+        if sla_gates_run {
+            combined_errors.extend(hard_errors.clone());
         } else {
-            fatal_errors.clone()
-        };
-        combined_errors.extend(failed_rule_msgs);
+            combined_errors.extend(fatal_errors.clone());
+        }
 
         let terminal_status_str = if is_cancelled {
             "Cancelled".to_string()
         } else if !combined_errors.is_empty() {
-            let reason =
-                scrub_secret_substrings(&combined_errors.join("; "), &resolved_vars.secret_values);
+            let headline_groups = if sla_gates_run {
+                let mut agg = FailureGroupAggregator::default();
+                for err in &hard_errors {
+                    agg.record(None, err, None, Some(run_completed_at));
+                }
+                for msg in &priority_msgs {
+                    agg.record(None, msg, None, Some(run_completed_at));
+                }
+                agg.to_groups()
+            } else {
+                let existing = collector.failure_groups();
+                if existing.is_empty() {
+                    let mut agg = FailureGroupAggregator::default();
+                    for err in &combined_errors {
+                        agg.record(None, err, None, Some(run_completed_at));
+                    }
+                    agg.to_groups()
+                } else {
+                    existing
+                }
+            };
+            let headline = format_run_failed_headline(
+                &interim_meta.vu_stats,
+                summary_for_rules.passed_steps,
+                summary_for_rules.total_steps,
+                &priority_msgs,
+                &headline_groups,
+            );
+            let reason = sanitize_single_line_headline(&scrub_secret_substrings(
+                &headline,
+                &resolved_vars.secret_values,
+            ));
             let failed_state = serde_json::to_string(&RunState::Failed(reason.clone()))?;
             self.store.set_run_state(&run_id, &failed_state)?;
             format!("Failed: {}", reason)
@@ -894,6 +1098,9 @@ impl RunManager {
         let final_summary = collector.to_run_summary(Some(&final_meta));
         if let Ok(summary_json) = serde_json::to_string(&final_summary) {
             self.store.set_run_summary(&run_id, &summary_json)?;
+        }
+        if let Some(registry) = &self.live_registry {
+            registry.publish(&run_id, &final_summary);
         }
 
         if let Some(prom) = &self.prometheus {
@@ -937,6 +1144,7 @@ pub struct ShardExecutionSpec {
     pub collector: Arc<StepTelemetryCollector>,
     pub trace_sink: Arc<BoundedTraceBuffer>,
     pub cancellation: CancellationToken,
+    pub live_handle_slot: Option<Arc<std::sync::Mutex<Option<Arc<LiveShardHandle>>>>>,
 }
 
 /// Terminal outcome returned from [`execute_shard_stateless`] for gRPC completion reporting.
@@ -948,6 +1156,7 @@ pub struct ShardExecutionOutcome {
     pub vu_stats: Vec<VuStats>,
     pub resources: ResourceUsageStats,
     pub step_traces_truncated: bool,
+    pub failure_groups: Vec<FailureGroup>,
 }
 
 /// Executes `[vu_start, vu_end)` in memory with zero SQLite/PostgreSQL credentials or connections.
@@ -989,10 +1198,12 @@ async fn execute_shard_stateless_inner(spec: ShardExecutionSpec) -> Result<Shard
     ) {
         pool_manager.shutdown().await;
         let resources = sampler.stop().await;
-        let reason = scrub_secret_substrings(
+        let reason = sanitize_single_line_headline(&scrub_secret_substrings(
             &format!("Invalid profile reference: {e:#}"),
             &spec.resolved_variables.secret_values,
-        );
+        ));
+        spec.collector
+            .record_non_step_failure(&reason, None, Some(Utc::now()));
         return Ok(ShardExecutionOutcome {
             terminal_status: "Failed".to_string(),
             error_message: Some(reason.clone()),
@@ -1000,8 +1211,24 @@ async fn execute_shard_stateless_inner(spec: ShardExecutionSpec) -> Result<Shard
             vu_stats: Vec::new(),
             resources,
             step_traces_truncated: spec.collector.is_truncated(),
+            failure_groups: spec.collector.failure_groups(),
         });
     }
+
+    let is_until_eof = matches!(
+        spec.plan.config.iterations,
+        Some(CompiledIterations::UntilEof)
+    );
+    let is_multi_iteration = spec.plan.config.run_duration_ms.is_some()
+        || is_until_eof
+        || matches!(
+            spec.plan.config.iterations,
+            Some(CompiledIterations::Fixed(n)) if n > 1
+        );
+    let circuit_breaker = Arc::new(SystemFailureCircuitBreaker::from_config(
+        spec.plan.config.circuit_breaker.as_ref(),
+        is_multi_iteration && spec.plan.config.mock_strategy != "required",
+    ));
 
     let data_sources = if spec.plan.data_sources.is_empty() {
         None
@@ -1021,6 +1248,7 @@ async fn execute_shard_stateless_inner(spec: ShardExecutionSpec) -> Result<Shard
             None,
             spec.plan.rng_seed,
             spec.plan.config.run_duration_ms.is_some(),
+            is_until_eof,
             Some(&spec.plan.run_id),
             distributed_feeds,
         )
@@ -1030,10 +1258,12 @@ async fn execute_shard_stateless_inner(spec: ShardExecutionSpec) -> Result<Shard
             Err(e) => {
                 pool_manager.shutdown().await;
                 let resources = sampler.stop().await;
-                let reason = scrub_secret_substrings(
+                let reason = sanitize_single_line_headline(&scrub_secret_substrings(
                     &format!("Failed to load data sources: {e:#}"),
                     &spec.resolved_variables.secret_values,
-                );
+                ));
+                spec.collector
+                    .record_non_step_failure(&reason, None, Some(Utc::now()));
                 return Ok(ShardExecutionOutcome {
                     terminal_status: "Failed".to_string(),
                     error_message: Some(reason.clone()),
@@ -1041,6 +1271,7 @@ async fn execute_shard_stateless_inner(spec: ShardExecutionSpec) -> Result<Shard
                     vu_stats: Vec::new(),
                     resources,
                     step_traces_truncated: spec.collector.is_truncated(),
+                    failure_groups: spec.collector.failure_groups(),
                 });
             }
         }
@@ -1065,6 +1296,29 @@ async fn execute_shard_stateless_inner(spec: ShardExecutionSpec) -> Result<Shard
     let hard_timeout_deadline = anchor_tokio + Duration::from_millis(spec.plan.config.timeout_ms);
 
     let shard_vu_count = spec.vu_end.saturating_sub(spec.vu_start) as usize;
+    let initial_shard_vus: Vec<(u32, String, DateTime<Utc>)> = (spec.vu_start..spec.vu_end)
+        .map(|vu_id| {
+            let delay =
+                compute_vu_start_delay(vu_id, spec.total_vus, spec.plan.config.ramp_up.as_ref())
+                    .saturating_sub(elapsed_since_start);
+            let st = if delay > Duration::ZERO {
+                "Pending".to_string()
+            } else {
+                "Running".to_string()
+            };
+            (vu_id, st, run_started_at)
+        })
+        .collect();
+    let shard_vu_tracker = Arc::new(LiveVuTracker::new(initial_shard_vus));
+    if let Some(slot) = &spec.live_handle_slot {
+        let live_handle = Arc::new(LiveShardHandle {
+            collector: Arc::clone(&spec.collector),
+            vu_tracker: Arc::clone(&shard_vu_tracker),
+            resource_snapshot: sampler.snapshot_fn(),
+        });
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(live_handle);
+    }
+
     let mut handles = Vec::with_capacity(shard_vu_count);
 
     for vu_id in spec.vu_start..spec.vu_end {
@@ -1075,6 +1329,8 @@ async fn execute_shard_stateless_inner(spec: ShardExecutionSpec) -> Result<Shard
         let collector_clone = Arc::clone(&spec.collector);
         let trace_sink_clone = Arc::clone(&spec.trace_sink);
         let cancel_token_clone = spec.cancellation.clone();
+        let cb_clone = Arc::clone(&circuit_breaker);
+        let vu_tracker_clone = Arc::clone(&shard_vu_tracker);
         let start_delay =
             compute_vu_start_delay(vu_id, spec.total_vus, plan_clone.config.ramp_up.as_ref())
                 .saturating_sub(elapsed_since_start);
@@ -1087,6 +1343,7 @@ async fn execute_shard_stateless_inner(spec: ShardExecutionSpec) -> Result<Shard
                         .await
                 {
                     let now = Utc::now();
+                    vu_tracker_clone.mark_finished(vu_id, &early_state, now, now, 0);
                     let msg = if early_state == "TimedOut" {
                         Some(format!(
                             "VU {} timed out during ramp-up after {:?}",
@@ -1109,6 +1366,7 @@ async fn execute_shard_stateless_inner(spec: ShardExecutionSpec) -> Result<Shard
             }
 
             let vu_started_at = Utc::now();
+            vu_tracker_clone.mark_running(vu_id, vu_started_at);
             let vu_instant = Instant::now();
             let mut worker = VuWorker::new_stateless(
                 vu_id,
@@ -1120,7 +1378,8 @@ async fn execute_shard_stateless_inner(spec: ShardExecutionSpec) -> Result<Shard
             .with_data_sources(data_sources_clone)
             .with_pool_manager(Some(pool_manager_clone))
             .with_resolved_variables(Some(resolved_vars_clone))
-            .with_cancellation(cancel_token_clone);
+            .with_cancellation(cancel_token_clone)
+            .with_circuit_breaker(Some(cb_clone));
 
             let timeout_duration =
                 hard_timeout_deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -1128,10 +1387,14 @@ async fn execute_shard_stateless_inner(spec: ShardExecutionSpec) -> Result<Shard
             let vu_completed_at = Utc::now();
             let vu_elapsed_ms = vu_instant.elapsed().as_millis() as u64;
 
-            match outcome {
+            let vu_outcome = match outcome {
                 Ok(Ok(None)) => VuRunOutcome {
                     vu_id,
-                    state: "Completed".to_string(),
+                    state: if worker.stopped_by_exhaustion() {
+                        "Stopped".to_string()
+                    } else {
+                        "Completed".to_string()
+                    },
                     started_at: vu_started_at,
                     completed_at: vu_completed_at,
                     elapsed_ms: vu_elapsed_ms,
@@ -1169,7 +1432,15 @@ async fn execute_shard_stateless_inner(spec: ShardExecutionSpec) -> Result<Shard
                     )),
                     is_hard_error: true,
                 },
-            }
+            };
+            vu_tracker_clone.mark_finished(
+                vu_id,
+                &vu_outcome.state,
+                vu_started_at,
+                vu_completed_at,
+                vu_elapsed_ms,
+            );
+            vu_outcome
         });
         handles.push(handle);
     }
@@ -1182,22 +1453,41 @@ async fn execute_shard_stateless_inner(spec: ShardExecutionSpec) -> Result<Shard
         match handle.await {
             Ok(vu_outcome) => {
                 if let Some(msg) = &vu_outcome.error_msg {
-                    fatal_errors.push(msg.clone());
+                    let scrubbed =
+                        scrub_secret_substrings(msg, &spec.resolved_variables.secret_values);
+                    let record_non_step = vu_outcome.state == "TimedOut"
+                        || vu_outcome.is_hard_error
+                        || spec.collector.vu_step_counts(vu_outcome.vu_id).1 == 0
+                        || is_distinct_vu_summary_error(&scrubbed);
+                    if record_non_step {
+                        spec.collector.record_non_step_failure(
+                            &scrubbed,
+                            Some(vu_outcome.vu_id),
+                            Some(vu_outcome.completed_at),
+                        );
+                    }
+                    fatal_errors.push(scrubbed.clone());
                     if vu_outcome.is_hard_error {
-                        hard_errors.push(msg.clone());
+                        hard_errors.push(scrubbed);
                     }
                 }
                 outcomes.push(vu_outcome);
             }
             Err(join_err) => {
                 let msg = format!("VU task panicked: {join_err}");
+                let completed_at = Utc::now();
+                spec.collector.record_non_step_failure(
+                    &msg,
+                    Some(fallback_vu_id),
+                    Some(completed_at),
+                );
                 fatal_errors.push(msg.clone());
                 hard_errors.push(msg.clone());
                 outcomes.push(VuRunOutcome {
                     vu_id: fallback_vu_id,
                     state: "Failed".to_string(),
                     started_at: run_started_at,
-                    completed_at: Utc::now(),
+                    completed_at,
                     elapsed_ms: run_instant.elapsed().as_millis() as u64,
                     error_msg: Some(msg),
                     is_hard_error: true,
@@ -1206,24 +1496,66 @@ async fn execute_shard_stateless_inner(spec: ShardExecutionSpec) -> Result<Shard
         }
     }
 
+    if let Some(slot) = &spec.live_handle_slot {
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
     let resources = sampler.stop().await;
     pool_manager.shutdown().await;
 
     let is_cancelled = spec.cancellation.is_cancelled();
     let vu_stats = build_vu_stats(outcomes, &spec.collector, is_cancelled);
+    let (passed_steps, failed_steps) = spec.collector.step_totals();
+    let cb_tripped_reason = circuit_breaker.tripped_reason().map(|r| {
+        let scrubbed = scrub_secret_substrings(&r, &spec.resolved_variables.secret_values);
+        spec.collector
+            .record_non_step_failure(&scrubbed, None, Some(Utc::now()));
+        scrubbed
+    });
+    if let Some(cb_reason) = &cb_tripped_reason {
+        fatal_errors.insert(0, cb_reason.clone());
+        hard_errors.insert(0, cb_reason.clone());
+    }
+    let failure_groups = spec.collector.failure_groups();
+    let cb_priority: Vec<String> = cb_tripped_reason.into_iter().collect();
     let error_message = (!fatal_errors.is_empty()).then(|| {
-        scrub_secret_substrings(
-            &fatal_errors.join("; "),
+        let groups_for_msg = if failure_groups.is_empty() {
+            let mut agg = FailureGroupAggregator::default();
+            for err in &fatal_errors {
+                agg.record(None, err, None, Some(Utc::now()));
+            }
+            agg.to_groups()
+        } else {
+            failure_groups.clone()
+        };
+        sanitize_single_line_headline(&scrub_secret_substrings(
+            &format_run_failed_headline(
+                &vu_stats,
+                passed_steps,
+                passed_steps + failed_steps,
+                &cb_priority,
+                &groups_for_msg,
+            ),
             &spec.resolved_variables.secret_values,
-        )
+        ))
     });
     let hard_error_message = (!hard_errors.is_empty()).then(|| {
-        scrub_secret_substrings(
-            &hard_errors.join("; "),
+        let mut hard_agg = FailureGroupAggregator::default();
+        for err in &hard_errors {
+            hard_agg.record(None, err, None, Some(Utc::now()));
+        }
+        let hard_groups = hard_agg.to_groups();
+        sanitize_single_line_headline(&scrub_secret_substrings(
+            &format_run_failed_headline(
+                &vu_stats,
+                passed_steps,
+                passed_steps + failed_steps,
+                &cb_priority,
+                &hard_groups,
+            ),
             &spec.resolved_variables.secret_values,
-        )
+        ))
     });
-    let sla_gates_duration = spec.plan.config.run_duration_ms.is_some()
+    let sla_gates_run = is_multi_iteration
         && spec
             .plan
             .validation
@@ -1233,7 +1565,7 @@ async fn execute_shard_stateless_inner(spec: ShardExecutionSpec) -> Result<Shard
 
     let terminal_status = if is_cancelled {
         "Cancelled".to_string()
-    } else if (!sla_gates_duration && error_message.is_some()) || hard_error_message.is_some() {
+    } else if (!sla_gates_run && error_message.is_some()) || hard_error_message.is_some() {
         "Failed".to_string()
     } else {
         "Completed".to_string()
@@ -1246,6 +1578,7 @@ async fn execute_shard_stateless_inner(spec: ShardExecutionSpec) -> Result<Shard
         vu_stats,
         resources,
         step_traces_truncated: spec.collector.is_truncated(),
+        failure_groups,
     })
 }
 

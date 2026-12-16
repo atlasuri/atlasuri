@@ -1,6 +1,8 @@
 //! Content-addressed dataset blob persistence with local/RWX PVC, AWS S3, and Azure Blob backends.
 
-use crate::engine::mapped_data_source::{MappedDataSource, MappedFormat};
+use crate::admin::metrics::PrometheusMetrics;
+use crate::engine::elias_fano::{SidecarOutcome, write_sidecar_atomic};
+use crate::engine::mapped_data_source::{CsvParseOptions, MappedDataSource, MappedFormat};
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt as _};
@@ -50,6 +52,8 @@ pub struct IngestedFeed {
     pub headers: Vec<String>,
     pub row_count: u64,
     pub byte_size: u64,
+    pub index_format: String,
+    pub index_byte_size: u64,
 }
 
 /// Pluggable durable blob store backing multi-Manager HA failover for datasets.
@@ -69,6 +73,26 @@ pub trait FeedBlobStore: Send + Sync + std::fmt::Debug {
     async fn delete_blob(&self, sha256: &str) -> Result<(), FeedStoreError>;
 
     async fn exists(&self, sha256: &str) -> Result<bool, FeedStoreError>;
+
+    async fn put_sidecar(&self, _sha256: &str, _local_path: &Path) -> Result<(), FeedStoreError> {
+        Ok(())
+    }
+
+    async fn stream_sidecar_to_file(
+        &self,
+        sha256: &str,
+        _file: &mut tokio::fs::File,
+    ) -> Result<u64, FeedStoreError> {
+        Err(FeedStoreError::NotFound(format!("{sha256}.ef.v1")))
+    }
+
+    async fn delete_sidecar(&self, _sha256: &str) -> Result<(), FeedStoreError> {
+        Ok(())
+    }
+
+    async fn sidecar_exists(&self, _sha256: &str) -> Result<bool, FeedStoreError> {
+        Ok(false)
+    }
 }
 
 #[derive(Debug)]
@@ -79,28 +103,32 @@ struct ObjectStoreFeedBackend {
 }
 
 impl ObjectStoreFeedBackend {
-    fn object_path(&self, sha256: &str) -> ObjectPath {
+    fn object_path_for(&self, filename: &str) -> ObjectPath {
         if self.prefix.is_empty() {
-            ObjectPath::from(format!("{sha256}.data"))
+            ObjectPath::from(filename.to_string())
         } else {
-            ObjectPath::from(format!("{}/{sha256}.data", self.prefix))
+            ObjectPath::from(format!("{}/{}", self.prefix, filename))
         }
     }
-}
 
-#[async_trait]
-impl FeedBlobStore for ObjectStoreFeedBackend {
-    fn backend_name(&self) -> &'static str {
-        self.backend_name
+    fn object_path(&self, sha256: &str) -> ObjectPath {
+        self.object_path_for(&format!("{sha256}.data"))
     }
 
-    async fn put_file(&self, sha256: &str, local_path: &Path) -> Result<(), FeedStoreError> {
+    fn sidecar_object_path(&self, sha256: &str) -> ObjectPath {
+        self.object_path_for(&format!("{sha256}.ef.v1"))
+    }
+
+    async fn put_object_from_file(
+        &self,
+        path: &ObjectPath,
+        local_path: &Path,
+    ) -> Result<(), FeedStoreError> {
         use tokio::io::AsyncReadExt as _;
 
-        let path = self.object_path(sha256);
         let mut file = tokio::fs::File::open(local_path).await?;
         let mut upload =
-            self.store.put_multipart(&path).await.map_err(|e| {
+            self.store.put_multipart(path).await.map_err(|e| {
                 FeedStoreError::Remote(format!("multipart upload init failed: {e}"))
             })?;
 
@@ -124,6 +152,18 @@ impl FeedBlobStore for ObjectStoreFeedBackend {
             FeedStoreError::Remote(format!("multipart upload complete failed: {e}"))
         })?;
         Ok(())
+    }
+}
+
+#[async_trait]
+impl FeedBlobStore for ObjectStoreFeedBackend {
+    fn backend_name(&self) -> &'static str {
+        self.backend_name
+    }
+
+    async fn put_file(&self, sha256: &str, local_path: &Path) -> Result<(), FeedStoreError> {
+        let path = self.object_path(sha256);
+        self.put_object_from_file(&path, local_path).await
     }
 
     async fn stream_to_file(
@@ -165,6 +205,56 @@ impl FeedBlobStore for ObjectStoreFeedBackend {
             Err(e) => Err(FeedStoreError::Remote(format!("remote head failed: {e}"))),
         }
     }
+
+    async fn put_sidecar(&self, sha256: &str, local_path: &Path) -> Result<(), FeedStoreError> {
+        let path = self.sidecar_object_path(sha256);
+        self.put_object_from_file(&path, local_path).await
+    }
+
+    async fn stream_sidecar_to_file(
+        &self,
+        sha256: &str,
+        file: &mut tokio::fs::File,
+    ) -> Result<u64, FeedStoreError> {
+        let path = self.sidecar_object_path(sha256);
+        let resp = self.store.get(&path).await.map_err(|e| match e {
+            object_store::Error::NotFound { .. } => {
+                FeedStoreError::NotFound(format!("{sha256}.ef.v1"))
+            }
+            other => FeedStoreError::Remote(format!("remote sidecar get failed: {other}")),
+        })?;
+        let mut stream = resp.into_stream();
+        let mut total = 0u64;
+        while let Some(chunk_res) = stream.next().await {
+            let chunk = chunk_res.map_err(|e| {
+                FeedStoreError::Remote(format!("remote sidecar stream read failed: {e}"))
+            })?;
+            file.write_all(&chunk).await?;
+            total = total.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
+        }
+        Ok(total)
+    }
+
+    async fn delete_sidecar(&self, sha256: &str) -> Result<(), FeedStoreError> {
+        let path = self.sidecar_object_path(sha256);
+        match self.store.delete(&path).await {
+            Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
+            Err(e) => Err(FeedStoreError::Remote(format!(
+                "remote sidecar delete failed: {e}"
+            ))),
+        }
+    }
+
+    async fn sidecar_exists(&self, sha256: &str) -> Result<bool, FeedStoreError> {
+        let path = self.sidecar_object_path(sha256);
+        match self.store.head(&path).await {
+            Ok(_) => Ok(true),
+            Err(object_store::Error::NotFound { .. }) => Ok(false),
+            Err(e) => Err(FeedStoreError::Remote(format!(
+                "remote sidecar head failed: {e}"
+            ))),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -172,15 +262,13 @@ struct DirectoryFeedBackend {
     dir: PathBuf,
 }
 
-#[async_trait]
-impl FeedBlobStore for DirectoryFeedBackend {
-    fn backend_name(&self) -> &'static str {
-        "file"
-    }
-
-    async fn put_file(&self, sha256: &str, local_path: &Path) -> Result<(), FeedStoreError> {
+impl DirectoryFeedBackend {
+    async fn copy_readonly_to(
+        &self,
+        target: &Path,
+        local_path: &Path,
+    ) -> Result<(), FeedStoreError> {
         tokio::fs::create_dir_all(&self.dir).await?;
-        let target = self.dir.join(format!("{sha256}.data"));
         if target == local_path || target.exists() {
             return Ok(());
         }
@@ -190,11 +278,23 @@ impl FeedBlobStore for DirectoryFeedBackend {
             return Err(FeedStoreError::Io(e));
         }
         set_readonly_permissions(&tmp).await;
-        if let Err(e) = tokio::fs::rename(&tmp, &target).await {
+        if let Err(e) = tokio::fs::rename(&tmp, target).await {
             let _ = tokio::fs::remove_file(&tmp).await;
             return Err(FeedStoreError::Io(e));
         }
         Ok(())
+    }
+}
+
+#[async_trait]
+impl FeedBlobStore for DirectoryFeedBackend {
+    fn backend_name(&self) -> &'static str {
+        "file"
+    }
+
+    async fn put_file(&self, sha256: &str, local_path: &Path) -> Result<(), FeedStoreError> {
+        let target = self.dir.join(format!("{sha256}.data"));
+        self.copy_readonly_to(&target, local_path).await
     }
 
     async fn stream_to_file(
@@ -235,6 +335,49 @@ impl FeedBlobStore for DirectoryFeedBackend {
 
     async fn exists(&self, sha256: &str) -> Result<bool, FeedStoreError> {
         Ok(self.dir.join(format!("{sha256}.data")).exists())
+    }
+
+    async fn put_sidecar(&self, sha256: &str, local_path: &Path) -> Result<(), FeedStoreError> {
+        let target = self.dir.join(format!("{sha256}.ef.v1"));
+        self.copy_readonly_to(&target, local_path).await
+    }
+
+    async fn stream_sidecar_to_file(
+        &self,
+        sha256: &str,
+        file: &mut tokio::fs::File,
+    ) -> Result<u64, FeedStoreError> {
+        use tokio::io::AsyncReadExt as _;
+
+        let src_path = self.dir.join(format!("{sha256}.ef.v1"));
+        if !src_path.exists() {
+            return Err(FeedStoreError::NotFound(format!("{sha256}.ef.v1")));
+        }
+        let mut src = tokio::fs::File::open(&src_path).await?;
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut total = 0u64;
+        loop {
+            let n = src.read(&mut buf).await?;
+            if n == 0 {
+                break;
+            }
+            file.write_all(&buf[..n]).await?;
+            total = total.saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
+        }
+        Ok(total)
+    }
+
+    async fn delete_sidecar(&self, sha256: &str) -> Result<(), FeedStoreError> {
+        let target = self.dir.join(format!("{sha256}.ef.v1"));
+        match tokio::fs::remove_file(&target).await {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(FeedStoreError::Io(e)),
+        }
+    }
+
+    async fn sidecar_exists(&self, sha256: &str) -> Result<bool, FeedStoreError> {
+        Ok(self.dir.join(format!("{sha256}.ef.v1")).exists())
     }
 }
 
@@ -436,6 +579,53 @@ impl FeedStore {
         Ok(self.feeds_dir.join(format!("{sha256}.data")))
     }
 
+    /// Returns the local Elias-Fano sidecar path `<sha256>.ef.v1` after validating digest format.
+    pub fn sidecar_path(&self, sha256: &str) -> Result<PathBuf, FeedStoreError> {
+        validate_sha256(sha256)?;
+        Ok(self.feeds_dir.join(format!("{sha256}.ef.v1")))
+    }
+
+    async fn write_and_replicate_sidecar(&self, sha256: &str, ds: &MappedDataSource) -> u64 {
+        let fallback = u64::try_from(ds.index_byte_size()).unwrap_or(0);
+        let Ok(sc_path) = self.sidecar_path(sha256) else {
+            return fallback;
+        };
+        let encoded = match ds.build_sidecar_bytes(sha256) {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::warn!(sha256 = %sha256, error = %e, "Failed encoding Elias-Fano sidecar (non-fatal)");
+                return fallback;
+            }
+        };
+        let sidecar_size = u64::try_from(encoded.len()).unwrap_or(fallback);
+        let sc_path_write = sc_path.clone();
+        let write_res =
+            tokio::task::spawn_blocking(move || write_sidecar_atomic(&sc_path_write, &encoded))
+                .await;
+        match write_res {
+            Ok(Ok(())) => {
+                if let Some(remote) = &self.remote
+                    && !matches!(remote.sidecar_exists(sha256).await, Ok(true))
+                    && let Err(e) = remote.put_sidecar(sha256, &sc_path).await
+                {
+                    tracing::warn!(
+                        sha256 = %sha256,
+                        backend = remote.backend_name(),
+                        error = %e,
+                        "Failed replicating Elias-Fano sidecar to remote store (non-fatal)"
+                    );
+                }
+            }
+            Ok(Err(e)) => {
+                tracing::warn!(sha256 = %sha256, error = %e, "Failed writing local Elias-Fano sidecar (non-fatal)");
+            }
+            Err(e) => {
+                tracing::warn!(sha256 = %sha256, error = %e, "Sidecar write task panicked (non-fatal)");
+            }
+        }
+        sidecar_size
+    }
+
     /// Allocates a unique temporary staging path inside `feeds_dir`.
     #[must_use]
     pub fn new_temp_path(&self) -> PathBuf {
@@ -486,6 +676,8 @@ impl FeedStore {
             remote.put_file(&sha256, &final_path).await?;
         }
 
+        let index_byte_size = self.write_and_replicate_sidecar(&sha256, &ds).await;
+
         Ok(IngestedFeed {
             sha256,
             local_path: final_path,
@@ -493,6 +685,8 @@ impl FeedStore {
             headers: ds.headers().to_vec(),
             row_count: u64::try_from(ds.row_count()).unwrap_or(0),
             byte_size: ds.byte_size(),
+            index_format: ds.index_format().to_string(),
+            index_byte_size,
         })
     }
 
@@ -565,6 +759,17 @@ impl FeedStore {
         &self,
         path: &Path,
         format_hint: &str,
+    ) -> Result<IngestedFeed, FeedStoreError> {
+        self.ingest_local_file_with_options(path, format_hint, CsvParseOptions::default())
+            .await
+    }
+
+    /// Streams an existing local file into content-addressed storage and indexes it using `csv_options`.
+    pub async fn ingest_local_file_with_options(
+        &self,
+        path: &Path,
+        format_hint: &str,
+        csv_options: CsvParseOptions,
     ) -> Result<IngestedFeed, FeedStoreError> {
         use tokio::io::AsyncReadExt as _;
 
@@ -641,10 +846,12 @@ impl FeedStore {
             let _ = tokio::fs::remove_file(&tmp_path).await;
         }
 
+        let has_header = csv_options.has_header;
+        let has_custom_cols = csv_options.columns.is_some();
         let path_for_index = final_path.clone();
         let hint_owned = format_hint.to_string();
         let ds = tokio::task::spawn_blocking(move || {
-            MappedDataSource::open(&path_for_index, &hint_owned)
+            MappedDataSource::open_with_options(&path_for_index, &hint_owned, csv_options)
         })
         .await
         .map_err(|e| FeedStoreError::Format(anyhow::anyhow!("index task panicked: {e}")))?
@@ -661,6 +868,12 @@ impl FeedStore {
             remote.put_file(&sha256, &final_path).await?;
         }
 
+        let index_byte_size = if has_header && !has_custom_cols {
+            self.write_and_replicate_sidecar(&sha256, &ds).await
+        } else {
+            u64::try_from(ds.index_byte_size()).unwrap_or(0)
+        };
+
         Ok(IngestedFeed {
             sha256,
             local_path: final_path,
@@ -668,6 +881,8 @@ impl FeedStore {
             headers: ds.headers().to_vec(),
             row_count: u64::try_from(ds.row_count()).unwrap_or(0),
             byte_size: ds.byte_size(),
+            index_format: ds.index_format().to_string(),
+            index_byte_size,
         })
     }
 
@@ -721,7 +936,124 @@ impl FeedStore {
         Ok(local_path)
     }
 
-    /// Removes local and remote blobs for `sha256` once no metadata row references it.
+    /// Best-effort hydrates `<feeds_dir>/<sha256>.ef.v1` from remote store without ever failing a run.
+    pub async fn ensure_local_sidecar(
+        &self,
+        sha256: &str,
+    ) -> Result<Option<PathBuf>, FeedStoreError> {
+        let sc_path = self.sidecar_path(sha256)?;
+        if let Ok(meta) = tokio::fs::metadata(&sc_path).await
+            && meta.len() > 0
+        {
+            return Ok(Some(sc_path));
+        }
+        let Some(remote) = &self.remote else {
+            return Ok(None);
+        };
+
+        let _ = tokio::fs::create_dir_all(&self.feeds_dir).await;
+        let tmp_path = self
+            .feeds_dir
+            .join(format!(".tmp-ef-hydrate-{}", Uuid::new_v4()));
+        let mut file = match tokio::fs::File::create(&tmp_path).await {
+            Ok(f) => f,
+            Err(e) => {
+                tracing::warn!(sha256 = %sha256, error = %e, "Failed staging remote sidecar temp file");
+                return Ok(None);
+            }
+        };
+        match remote.stream_sidecar_to_file(sha256, &mut file).await {
+            Ok(0) => {
+                drop(file);
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+                return Ok(None);
+            }
+            Ok(_) => {}
+            Err(FeedStoreError::NotFound(_)) => {
+                drop(file);
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+                return Ok(None);
+            }
+            Err(e) => {
+                drop(file);
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+                tracing::warn!(sha256 = %sha256, error = %e, "Remote sidecar stream failed; will rebuild locally");
+                return Ok(None);
+            }
+        }
+        if let Err(e) = file.flush().await.and(file.sync_all().await) {
+            drop(file);
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            tracing::warn!(sha256 = %sha256, error = %e, "Remote sidecar flush failed");
+            return Ok(None);
+        }
+        drop(file);
+        set_readonly_permissions(&tmp_path).await;
+        if tokio::fs::rename(&tmp_path, &sc_path).await.is_err() {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return Ok(None);
+        }
+        Ok(Some(sc_path))
+    }
+
+    /// Opens a registered `sha256` dataset via sidecar when valid, self-healing locally & remotely if corrupt/missing.
+    pub async fn open_mapped_with_self_heal(
+        &self,
+        sha256: &str,
+        format_hint: &str,
+        csv_options: CsvParseOptions,
+        prom: Option<Arc<PrometheusMetrics>>,
+    ) -> Result<MappedDataSource, FeedStoreError> {
+        let local_path = self.ensure_local(sha256).await?;
+        let allow_sc = csv_options.has_header && csv_options.columns.is_none();
+        let sc_path = if allow_sc {
+            self.ensure_local_sidecar(sha256).await?.unwrap_or_else(|| {
+                self.sidecar_path(sha256)
+                    .unwrap_or_else(|_| local_path.with_extension("ef.v1"))
+            })
+        } else {
+            self.sidecar_path(sha256)
+                .unwrap_or_else(|_| local_path.with_extension("ef.v1"))
+        };
+        let sha_owned = sha256.to_string();
+        let fmt_owned = format_hint.to_string();
+        let sc_clone = sc_path.clone();
+
+        let ds = tokio::task::spawn_blocking(move || {
+            MappedDataSource::open_with_sidecar(
+                &local_path,
+                &fmt_owned,
+                csv_options,
+                Some(&sha_owned),
+                Some(&sc_clone),
+                allow_sc,
+                prom.as_deref(),
+            )
+        })
+        .await
+        .map_err(|e| FeedStoreError::Format(anyhow::anyhow!("index task panicked: {e}")))??;
+
+        if allow_sc
+            && let Some(remote) = &self.remote
+            && matches!(
+                ds.sidecar_outcome(),
+                SidecarOutcome::Miss | SidecarOutcome::Corrupt | SidecarOutcome::VersionMismatch
+            )
+            && sc_path.exists()
+            && let Err(e) = remote.put_sidecar(sha256, &sc_path).await
+        {
+            tracing::warn!(
+                sha256 = %sha256,
+                backend = remote.backend_name(),
+                error = %e,
+                "Best-effort remote sidecar upload failed (non-fatal)"
+            );
+        }
+
+        Ok(ds)
+    }
+
+    /// Removes local and remote blobs and sidecar indexes for `sha256` once no metadata row references it.
     pub async fn delete_blob(&self, sha256: &str) -> Result<(), FeedStoreError> {
         let local_path = self.blob_path(sha256)?;
         match tokio::fs::remove_file(&local_path).await {
@@ -729,8 +1061,12 @@ impl FeedStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(FeedStoreError::Io(e)),
         }
+        if let Ok(sc_path) = self.sidecar_path(sha256) {
+            let _ = tokio::fs::remove_file(&sc_path).await;
+        }
         if let Some(remote) = &self.remote {
             remote.delete_blob(sha256).await?;
+            let _ = remote.delete_sidecar(sha256).await;
         }
         Ok(())
     }

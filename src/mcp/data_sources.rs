@@ -2,7 +2,7 @@
 
 use crate::admin::data_sources_api::{DataSourceView, MAX_INSPECT_SAMPLE_ROWS};
 use crate::engine::feed_store::FeedStore;
-use crate::engine::mapped_data_source::{MappedDataSource, infer_column_types};
+use crate::engine::mapped_data_source::{CsvParseOptions, infer_column_types};
 use crate::mcp::server::McpBackend;
 use anyhow::{Context, Result, anyhow, bail};
 use mcp_core::types::{CallToolRequest, CallToolResponse, Tool};
@@ -235,10 +235,21 @@ async fn inspect_data_source_impl(
             let view = DataSourceView::from(rec.clone());
             let feed_store = FeedStore::from_env(store.data_dir())
                 .context("Failed to initialize FeedStore for MCP inspect_data_source")?;
-            let local_path = feed_store.ensure_local(&rec.sha256).await?;
-            let fmt = rec.format.clone();
+            let ds = feed_store
+                .open_mapped_with_self_heal(
+                    &rec.sha256,
+                    &rec.format,
+                    CsvParseOptions::default(),
+                    None,
+                )
+                .await?;
+            let index_format = ds.index_format().to_string();
+            let index_byte_size = if rec.index_byte_size > 0 {
+                rec.index_byte_size
+            } else {
+                u64::try_from(ds.index_byte_size()).unwrap_or(0)
+            };
             let (rows, schema) = tokio::task::spawn_blocking(move || {
-                let ds = MappedDataSource::open(&local_path, &fmt)?;
                 let rows = ds.sample_rows(clamped)?;
                 let schema = infer_column_types(&rows, ds.headers());
                 Ok::<_, anyhow::Error>((rows, schema))
@@ -249,6 +260,8 @@ async fn inspect_data_source_impl(
             let mut out = json!({
                 "data_source": view,
                 "headers": view.headers,
+                "index_format": index_format,
+                "index_byte_size": index_byte_size,
                 "inferred_schema": schema,
                 "sample_rows": rows,
                 "sampled_count": rows.len(),

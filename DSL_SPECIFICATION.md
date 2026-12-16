@@ -71,10 +71,12 @@ The evento Domain-Specific Language (eDSL) provides a declarative, extensible, a
   - [9.1 Inline Scripts (Embedded Rhai; Python/Wasm Planned)](#91-inline-scripts-embedded-rhai-pythonwasm-planned) *(Implemented: Rhai)*
   - [9.2 Custom Functions and Transformers `[PLANNED / NOT YET IMPLEMENTED]`](#92-custom-functions-and-transformers-planned--not-yet-implemented) *(Planned)*
   - [9.3 The Plugin Architecture](#93-the-plugin-architecture) *(Planned)*
-- [10. Observability and Metrics](#10-observability-and-metrics) *(Partial)*
+- [10. Observability and Metrics](#10-observability-and-metrics) *(Implemented)*
   - [10.1 Built-in Metrics](#101-built-in-metrics)
   - [10.2 Custom Business Metrics (`track_metric`)](#102-custom-business-metrics-track_metric) *(Implemented)*
   - [10.3 Metric Exporting](#103-metric-exporting) *(Planned)*
+  - [10.4 Live In-Run Telemetry, Run Progress, and In-Process Profiling](#104-live-in-run-telemetry-run-progress-and-in-process-profiling) *(Implemented)*
+  - [10.5 Standardized Run, Test Case & Suite Comparison and AI Provider Settings](#105-standardized-run-test-case--suite-comparison-and-ai-provider-settings) *(Implemented)*
 - [11. Modularity and Composition](#11-modularity-and-composition) *(Partial)*
   - [11.1 Imports and Subflows](#111-imports-and-subflows)
   - [11.2 Inheritance (`extends`, `base`)](#112-inheritance-extends-base)
@@ -193,9 +195,13 @@ For load and stress testing, the framework spawns isolated execution contexts kn
         *   `normal_distribution`: Spaces VU launches densely around the midpoint of `ramp_up.duration` using symmetric inverse-normal quantiles across `[0, ramp_up.duration]`.
         *   Custom plugin strategies: `[PLANNED / NOT YET IMPLEMENTED]`.
 *   `duration` (duration string): Steady-state load duration starting *after* `ramp_up` completes (`steady_state_deadline = t0 + ramp_up + duration`).
-    *   If omitted, each VU executes the scenario once (`iteration: 0`) and exits.
-    *   If set, each VU loops the scenario until `steady_state_deadline` expires, stopping immediately at `steady_state_deadline` even if an iteration is in progress (cancelling any in-flight step and pending async tasks cleanly and marking the VU `Completed`), and resets `VuContext.variables`, HTTP cookies, and per-VU mock call counters between iterations while keeping HTTP/gRPC/DB/Kafka connection pools warm.
-    *   During a `duration` run, an unrecovered step failure (no `on_failure` transition after retries) records the failure, aborts the current iteration, resets context, and continues looping until `steady_state_deadline`; the VU and run are marked `Failed` at completion if any unrecovered failures occurred.
+    *   If neither `duration` nor `iterations` is set, each VU executes the scenario once (`iteration: 0`) and exits.
+    *   If set, each VU loops the scenario until `steady_state_deadline` expires (or stops earlier if `iterations` is also set and completes/exhausts first), stopping immediately at `steady_state_deadline` even if an iteration is in progress (cancelling any in-flight step and pending async tasks cleanly and marking the VU `Completed`), and resets `VuContext.variables`, HTTP cookies, and per-VU mock call counters between iterations while keeping HTTP/gRPC/DB/Kafka connection pools warm.
+    *   During a multi-iteration run (`duration` or `iterations`), an unrecovered step failure (no `on_failure` transition after retries) records the failure, aborts the current iteration, resets context, and continues looping until the stop bound unless tripped by `circuit_breaker`; the VU and run are marked `Failed` at completion if any unrecovered failures occurred.
+*   `iterations` (integer `>= 1` or string `"until_eof"`): Fixed per-VU iteration count or finite-feed exhaustion bound.
+    *   When set to an integer *N* (`>= 1`), each VU runs at most *N* iterations (or stops earlier if `duration` expires first or a `repeat: once` / finite `on_exhausted: stop_vu` source runs out of rows).
+    *   When set to `"until_eof"`, VUs loop across iterations until every single-pass finite source reaches EOF and exhausts cleanly with `StopVu` (stopping earlier if `duration` is also set and expires first).
+    *   **Compile-Time Guardrail:** `iterations: until_eof` requires at least one finite file/DB data source (`csv`, `json`, or `database`; not `faker` alone or empty `data_sources`), and cannot leave all finite sources forced to `repeat: forever`. Finite sources without an explicit `repeat` or `on_exhausted` automatically default to single-pass exhaustion (`StopVu`) under `iterations: until_eof`.
 
 ```yaml
 config:
@@ -243,10 +249,20 @@ config:
     *   Use `$${literal}` to emit a literal `${literal}` string without triggering an unresolved-variable error.
     *   Defined context variables or JSON fields whose value is `""` (empty string) or `null` count as resolved and do not trigger an error.
     *   Strict unresolved-variable step failures fail fast without consuming `retry` attempts while still honoring `on_failure` branching.
-*   `trace_mode` (enum): Controls per-step trace persistence and `request`/`response` payload capture in results. All modes (both local and distributed across Worker shards) use a streaming `HDRHistogram` collector so full step counts, latency percentiles (`min`/`avg`/`p50`/`p95`/`p99`/`max`), `vu_stats`, `custom_metrics`, and `validation.business_rules` are merged into `RunSummary` without holding raw step vectors in RAM.
-    *   `full` (default when `virtual_users <= 5` and `config.duration` is omitted): Persists full `StepResult` rows including redacted request/response headers and bodies (masking sensitive JSON keys as `"[REDACTED]"`), up to a safety cap of `10,000` stored rows per run (`EVENTO_MAX_STORED_TRACES_PER_RUN`), setting `step_traces_truncated: true` if exceeded while continuing metric aggregation.
-    *   `failures_only` (default when `virtual_users > 5` or `config.duration` is set): Persists zero passing `StepResult` rows and stores up to `5` sampled failure traces (with request/response payloads) per `(step_name, error_signature)`, bounded by the `10,000`-row per-run cap (`step_traces_truncated: true` if exceeded).
-    *   `off`: Persists zero `StepResult` rows (`results` is empty) and retains only the streaming `HDRHistogram` run summary and operational metadata.
+*   `trace_mode` (enum): Controls per-step trace persistence and `request`/`response` payload capture in results. All modes (`full`, `failures_only`, and `off`, both local and distributed across Worker shards) use a streaming `HDRHistogram` collector and `FailureGroupAggregator` (`src/metrics/failure_summary.rs`) so full step counts, latency percentiles (`min`/`avg`/`p50`/`p95`/`p99`/`max`), `vu_stats`, `custom_metrics`, `validation.business_rules`, and deduplicated `failure_groups` are merged into `RunSummary` without holding raw step vectors in RAM.
+    *   `full` (default when `virtual_users <= 5`, `config.duration` is omitted, and `config.iterations` is omitted or `1`): Persists full `StepResult` rows including redacted request/response headers and bodies (masking sensitive JSON keys as `"[REDACTED]"`), up to a safety cap of `10,000` stored rows per run (`EVENTO_MAX_STORED_TRACES_PER_RUN`), setting `step_traces_truncated: true` if exceeded while continuing metric aggregation.
+    *   `failures_only` (default when `virtual_users > 5`, `config.duration` is set, `config.iterations > 1`, or `config.iterations: until_eof`): Persists zero passing `StepResult` rows and stores up to `5` sampled failure traces (with request/response payloads) per `(step_name, error_signature)`, bounded by the `10,000`-row per-run cap (`step_traces_truncated: true` if exceeded).
+    *   `off`: Persists zero `StepResult` rows (`results` is empty) and retains the streaming `HDRHistogram` run summary, operational metadata, and deduplicated `failure_groups` (counts, affected VUs, sample VU IDs, and first/last seen timestamps).
+*   `circuit_breaker` (object): Moving-window **System vs Business Failure Circuit Breaker** preventing wasted iterations when the System Under Test suffers a transport or server outage, while letting expected business errors (`4xx`, validation mismatches, script errors, or recovered `retry`/`on_failure` steps) continue across remaining iterations.
+    *   Defaults to `enabled: true` on multi-iteration live runs (`config.duration` set, `config.iterations: until_eof`, or `config.iterations > 1` when `mock_strategy` is `auto` or `disabled`), and `enabled: false` on single-iteration runs or offline mock-only runs (`mock_strategy: required`) unless explicitly configured via `config.circuit_breaker`.
+    *   **Fields:**
+        *   `enabled` (boolean): Explicitly enable or disable the circuit breaker.
+        *   `window` (duration string, default `"30s"`): Sliding lookback horizon for failure-rate calculation.
+        *   `min_samples` (integer `>= 1`, default `10`): Minimum non-recovered steps inside the active window before evaluating `failure_rate_threshold`.
+        *   `failure_rate_threshold` (float in `(0.0, 1.0]`, default `0.50`): Trip if `(system_failures_in_window / samples_in_window) >= failure_rate_threshold` once `samples_in_window >= min_samples`.
+        *   `consecutive_failures` (optional integer `>= 1`, default `5`; set `0` or omit only if using rate-only or default behavior — validated `>= 1` when specified): Trip immediately after this many consecutive **system** failures even before `min_samples` is reached.
+    *   **Classification:** Unrecovered transport/connection/timeout errors, HTTP `>= 500`, gRPC status codes `DEADLINE_EXCEEDED (4)`, `RESOURCE_EXHAUSTED (8)`, `INTERNAL (13)`, `UNAVAILABLE (14)`, `UNKNOWN (2)`, and LDAP server-outage codes classify as `FailureClass::System`. Unrecovered HTTP `4xx`, assertion/validation mismatches, `strict_variables` errors, and script failures classify as `FailureClass::Business`. Steps recovered by `retry` or `on_failure` count as healthy successes against consecutive system failure streaks.
+    *   **Trip Behavior:** Cancels all VUs immediately, marks the run `Failed("Circuit breaker tripped: ...")`, and increments the Prometheus counter `evento_circuit_breaker_trips_total`.
 
 ### 3.6 gRPC Defaults (`config.grpc`)
 
@@ -360,7 +376,7 @@ eDSL integrates deeply with a faker library for generating synthetic data. In an
 
 ### 4.2 Database and External File Feeds
 
-eDSL supports loading data feeds from Postgres databases, RFC-4180 CSV files, and JSON files (JSON arrays of objects, single objects, or NDJSON) prior to VU launch. File-backed feeds (`csv`, `json`) are indexed via memory-mapped `MappedDataSource` byte-offset spans without loading the dataset into heap RAM, and can reference either a local file path or a registered dataset URI (`path: "dataset://<id_or_name>"`) uploaded via `POST /api/v1/data-sources`. If any file/dataset is missing/empty or a database is unreachable, the run fails loudly (`RunState::Failed`) before spawning VUs.
+eDSL supports loading data feeds from Postgres databases, RFC-4180 CSV files, and JSON files (JSON arrays of objects, single objects, or NDJSON) prior to VU launch. File-backed feeds (`csv`, `json`) are indexed via memory-mapped `MappedDataSource` **Elias-Fano quasi-succinct byte-offset indices** (`2 + ceil(log2(U/n))` bits/row; `CsvContiguousStarts` for contiguous CSV and `InterleavedStartEnd` for JSON/NDJSON or gapped CSV) without loading rows or `16`-byte `RowSpan` tables into heap RAM, and can reference either a local file path or a registered dataset URI (`path: "dataset://<id_or_name>"`) uploaded via `POST /api/v1/data-sources`. Uploaded datasets also generate a checksummed, little-endian `<sha256>.ef.v1` sidecar index (`0444`, replicated in `FeedBlobStore` and streamed via `StreamDataSource`); Managers and Workers load `<sha256>.ef.v1` directly to skip full-file scans, falling back gracefully (with single-pass rebuild, self-healing on writable Manager caches, and `evento_data_feed_sidecar_total` / `evento_data_feed_index_*` Prometheus metrics) if the sidecar is missing, corrupt, or version-mismatched. `GET /api/v1/data-sources` and `inspect_data_source` report `index_format` (`"elias_fano"`) and `index_byte_size`. If any file/dataset is missing/empty or a database is unreachable, the run fails loudly (`RunState::Failed`) before spawning VUs.
 
 ```yaml
 data_sources:
@@ -377,13 +393,20 @@ data_sources:
 *   `source` (enum): Specifies the feed type (`database`, `csv`, `json`).
 *   `connection`: URI string pointing to the Postgres data source (supports `${ENV_VAR}` interpolation) OR the name of a `postgres` connection profile in the active environment (§3.8).
 *   `query` or `path`: SQL query string, local file path (supports `${ENV_VAR}` interpolation), or `dataset://<id_or_name>` URI pointing to a dataset registered in `data_sources`.
-*   `sampling`: Determines how records are handed out per VU iteration (`sequential` default, `random`, or `shuffle`). Deterministic `ChaCha8Rng` schedules ensure identical sampling and permutations across Primary and Secondary Managers during HA failover.
-*   `sample_size` (optional integer >= `1`): Deterministically samples `sample_size` unique rows before building the dispatch schedule (clamped to total rows when `sample_size > total_rows`).
-*   `max_uses` (optional integer >= `1`): Caps total global dispatches per sampled row across all VUs and distributed workers. When `max_uses` is combined with `random`, the engine uses a seeded permutation of `max_uses` copies so persisted `next_cursor` alone guarantees zero-duplicate HA failover.
+*   `sampling`: Determines how records are handed out per VU iteration (`sequential` default, `random`, or `shuffle`). Deterministic zero-memory cycle-walking Feistel schedules (`FeistelSchedule`) ensure identical sampling and permutations across Primary and Secondary Managers during HA failover without allocating index arrays.
+    *   `sequential` without `sample_size` dispatches rows in exact file/query order. `sequential` with `sample_size` dispatches the deterministically sampled subset in Feistel slot order (`f_K(0), f_K(1), ...`) rather than sorted file order.
+    *   > **Statistical & Versioning Note:** `FeistelSchedule` uses a keyed pseudorandom permutation family (not a uniform draw over all `N!` permutations), designed for load-test data feeds rather than statistical or cryptographic applications. An explicit `seed` guarantees identical row selection only within the same Evento version.
+*   `sample_size` (optional integer >= `1`): Deterministically samples `sample_size` unique rows without replacement via a keyed Feistel bijection (clamped to total rows when `sample_size > total_rows`).
+*   `max_uses` (optional integer >= `1`): Caps total global dispatches per sampled row across all VUs and distributed workers. When `max_uses` is combined with `random` or `shuffle`, the engine evaluates a cycle-walking Feistel bijection over `[0, k * max_uses)` modulo `k` in `O(1)` space so persisted `next_cursor` alone guarantees zero-duplicate HA failover.
 *   `lease_batch_size` (optional integer >= `1`, default `5000`): Number of row spans leased atomically per Manager `LeaseDataBatch` gRPC call in distributed runs.
-*   `on_exhausted` (optional enum: `stop_vu` | `fail`): Action when `max_uses` is reached (`stop_vu` finishes the VU cleanly; `fail` marks the run failed). Defaults to `stop_vu` when `config.duration` is set, and `fail` otherwise.
-*   `seed` (optional `u64`): Explicit deterministic `ChaCha8Rng` seed override for reproducible sampling and shuffling.
-*   **Namespaced Variable Seeding & Redaction:** Each VU draws a fresh row on iteration `0` and at every subsequent iteration boundary into namespaced context variables `<name>.<column>` and `<name>` (full JSON row string). Both namespaced sensitive keys (e.g., `customers.password`) and nested sensitive JSON keys inside `<name>` are automatically redacted as `"[REDACTED]"` in traces and `context_before`/`context_after` snapshots (which power the Admin UI `Initial VU Variables` panel).
+*   `has_header` (optional boolean, default `true`, CSV-only): Controls whether row 1 of a `source: csv` feed is parsed as column names (`true`) or treated directly as data row `0` (`false`). Rejects `has_header` on non-CSV sources (`json`, `database`, `faker`).
+*   `columns` (optional ordered list `["col_a", "col_b"]`, name-to-index map `{ user_id: 0, tier: 2 }`, or index-to-name map `{ 0: "user_id", 2: "tier" }`, valid only when `source: csv` and `has_header: false`): Explicit column names for headerless CSV files.
+    *   When `has_header: false` and `columns` is omitted, Evento assigns zero-based positional keys `col_0`, `col_1`, ..., `col_{W-1}` inferred from row 1's column count `W`.
+    *   Both `MappedDataSource` and `FeedStore` enforce uniform row width across all rows of a headerless CSV file (`columns.len()` for an ordered list, or the max declared index + 1 when sparse index mapping is used) and reject empty, duplicate, whitespace-only, or out-of-bounds column declarations at schema/compile time.
+*   `repeat` (optional enum: `forever` | `once`, default `forever` unless `config.iterations: until_eof` applies): Controls whether a finite feed (`csv`, `json`, `database`) wraps around after reaching EOF (`forever`) or stops cleanly after consuming every row once (`once`, defaulting `on_exhausted` to `stop_vu` unless `on_exhausted: fail` is explicitly specified). `repeat: once` cannot be used with `source: faker`.
+*   `on_exhausted` (optional enum: `stop_vu` | `fail`): Action when `max_uses`, `repeat: once`, or `until_eof` exhaustion is reached (`stop_vu` finishes the VU cleanly; `fail` marks the run failed). Defaults to `stop_vu` when `config.duration` is set, `config.iterations: until_eof` is set, or `repeat: once` is set; defaults to `fail` otherwise.
+*   `seed` (optional `u64`): Explicit deterministic schedule seed override for reproducible sampling and shuffling within the same Evento version.
+*   **Namespaced Variable Seeding & Redaction:** Each VU draws a fresh row on iteration `0` and at every subsequent iteration boundary into namespaced context variables `<name>.<column>` and `<name>` (full JSON row string). Both namespaced sensitive keys (e.g., `customers.password` or headerless `users_ordered.api_secret`) and nested sensitive JSON keys inside `<name>` are automatically redacted as `"[REDACTED]"` in traces and `context_before`/`context_after` snapshots (which power the Admin UI `Initial VU Variables` panel).
 *   **Full-Dataset Access (`$data_sources.<name>` / Rhai Helpers):** Tabular data sources (`csv`, `json`, `database`) can also be accessed via `${$data_sources.<name>}` or inside Rhai scripts via `data_source_len("<name>")` (O(1)) and `data_source_rows("<name>")` (capped at `10,000` rows on `MappedDataSource` feeds, failing loudly above that cap).
 
 ### 4.3 Referential Integrity across Data Sources
@@ -456,6 +479,8 @@ Loops allow repeated execution of steps, either numerically or over collections.
 
 *   `count`: Execute exactly *N* times.
 *   `over` and `from`: Iterate over a collection (e.g., an array from a `data_source` or `context`).
+*   `continue_on_failure` (optional boolean, default `false`): When `false`, the first unrecovered failure inside an iteration stops the loop immediately. When `true`, failed iterations record their `StepResult` entries and the loop continues through all remaining iterations; once every iteration completes, if any iteration failed, the outer loop step finishes with `StepStatus::Failed("Loop '<name>' recorded X/Y failed iteration(s); last: ...")`, triggering the outer loop step's `on_failure` handler if configured or failing the run cleanly.
+*   **Sibling `on_failure` / `on_success` inside `do:` Blocks:** Steps inside a `do:` array support sibling `on_failure` and `on_success` transitions referencing other named steps within that same `do:` block (validated at compile time for uniqueness, non-empty loops, and dangling targets). Like top-level scenario steps, explicit `on_success`/`on_failure` jumps redirect control flow to the named sibling step (otherwise a succeeding step advances sequentially to the next `do` step, so branches should converge via `on_success` onto a terminal step), recovering errors per iteration before `continue_on_failure` or loop abort logic evaluates.
 
 ```yaml
 - name: add_to_cart
@@ -1173,16 +1198,19 @@ The execution engine MUST automatically track standard technical telemetry witho
 *   `latency`: p50, p90, p95, p99 per step and scenario (persisted in `RunSummary` and streamed live to Prometheus via `evento_step_duration_seconds`).
 *   `throughput`: requests/messages per second (`RunSummary.throughput_steps_per_sec` and `rate(evento_steps_total[...])`).
 *   `error_rate`: percentage of failed steps (`RunSummary` and `status="failed"` on `evento_steps_total`).
+*   `failure_groups`: deduplicated error signatures (`RunSummary.failure_groups`) accumulated across all `trace_mode` settings, non-step VU timeouts/panics, circuit breaker trips, business rules, and distributed worker shards. Each `FailureGroup` records `(signature, step_name, count, affected_vu_count, sample_vu_ids [up to 10], first_seen, last_seen, sample_message)`, normalizing volatile per-VU (`VU <id>`), iteration (`iter <n>`), Tokio task IDs, UUIDs (`<uuid>`), 16+ char hex tokens (`<hex>`), and ephemeral IPv4/IPv6 ports (`:<port>`), while preserving status codes, step/rule names, and secret redaction. Distinct groups per run are bounded at `MAX_FAILURE_GROUPS = 200`, folding overflow into `"Other errors (<N> distinct)"`. Top-level `RunState::Failed` carries a single-line capped headline (up to `600` chars) with VU/step pass/fail counts plus up to `3` prioritized failure groups and `+<M> more error group(s)`.
 *   `protocol_specific`: e.g., Kafka consumer lag, DB connection pool usage.
 
 When running `evento server`, `GET /metrics` exposes live Prometheus `0.0.4` text exposition metrics with bounded label cardinality (`run_id` is never emitted as a label; loops use the static YAML `step` name rather than per-iteration task IDs):
-*   **Run & VU Concurrency Gauges:** `evento_active_runs`, `evento_active_vus`, `evento_max_concurrent_runs`, `evento_max_active_vus`.
+*   **Run & VU Concurrency Gauges:** `evento_active_runs`, `evento_active_vus`, `evento_max_concurrent_runs`, `evento_max_active_vus` (dynamically editable at runtime via `GET`/`PUT /api/v1/admin/settings/concurrency`, `1..=10000` runs and `1..=100000` VUs, persisted in `server_settings` with CLI/env startup precedence).
 *   **Test Lifecycle Counters:** `evento_runs_total{state,namespace,env}` (where `namespace` is derived from `test` by replacing `.` with `/`).
 *   **Live Per-Step Counters & Histograms:** Recorded immediately as each VU finishes a step (`evento_steps_total{protocol,status,namespace,step,env}` and `evento_step_duration_seconds_{bucket,sum,count}{protocol,namespace,step,env}`), enabling real-time moving quantile graphs in Grafana during load tests.
 *   **Admin HTTP, Storage & Process Telemetry:** `evento_http_requests_total{route,status}`, `evento_sled_runs_stored` (stored runs gauge retained for dashboard compatibility), `evento_retention_pruned_runs_total`, `evento_process_cpu_percent`, `evento_process_memory_used_bytes` (process RSS), and `evento_process_memory_total_bytes` (host RAM).
 *   **Distributed Cluster & Queue Telemetry:** `evento_managers_online`, `evento_workers_online`, `evento_cluster_vu_capacity`, `evento_cluster_active_vus`, `evento_queued_runs`, `evento_queued_vus`, and `evento_lost_shards_total`.
 *   **Managed Test Cases, Suites & Scheduler Telemetry:** `evento_test_cases_total{status}`, `evento_suites_total`, `evento_schedules_enabled`, `evento_scheduled_runs_total{target_type,outcome}`, and `evento_suite_runs_total{suite,state}`.
 *   **Data Feed Leasing & Worker Cache Telemetry:** `evento_data_feed_rows_leased_total{namespace,source}`, `evento_data_feed_cache_requests_total{result}` (`hit_shared`, `hit_local`, `miss`), `evento_data_feed_lease_duration_seconds{backend}` (`sqlite`, `postgres` histogram), and `evento_data_feed_stream_bytes_total{direction}` (`tx`, `rx`).
+*   **Circuit Breaker Telemetry:** `evento_circuit_breaker_trips_total{namespace,env}` (monotonically incremented whenever `SystemFailureCircuitBreaker` halts a run due to consecutive or moving-window system failures).
+*   **Live In-Run Progress Gauges:** `evento_run_progress_ratio{namespace,env}` (`0.0`..`1.0` active run progress ratio) and `evento_data_feed_rows_remaining{namespace,source}` (remaining scheduled dataset rows across active runs, bounded without `run_id`).
 
 ### 10.2 Custom Business Metrics (`track_metric`)
 
@@ -1212,6 +1240,27 @@ outputs:
   - format: datadog
     api_key: ${DATADOG_API_KEY}
 ```
+
+### 10.4 Live In-Run Telemetry, Run Progress, and In-Process Profiling
+
+*   **Live Telemetry Interval (`EVENTO_LIVE_STATS_INTERVAL`):** Operators configure server-wide default intervals via `--live-stats-interval` or `EVENTO_LIVE_STATS_INTERVAL` (`1m` default, `5m`, or `10m`); invalid values fail loudly at `evento server` startup.
+*   **Live Summary & SSE Push Endpoints:**
+    *   `GET /api/v1/tests/runs/{run_id}/summary?live=true&interval=1m|5m|10m` returns a live `RunSummary` snapshot containing `is_live`, `snapshot_at`, `live_interval`, `elapsed_ms`, `throughput_steps_per_sec`, `rolling_throughput_steps_per_sec`, HDRHistogram percentiles (`min`/`avg`/`p50`/`p95`/`p99`/`max`), `error_rate`, `custom_metrics`, live `resources`, `vu_stats` (including `"Stopped"` VUs on `on_exhausted: stop_vu`), and `progress`.
+    *   `GET /api/v1/tests/runs/{run_id}/stream?interval=1m|5m|10m` opens a `text/event-stream` SSE feed emitting an initial `snapshot` event, periodic interval snapshots (merging distributed worker `shard_live:*` deltas and `data_feed_leases`), `25s` keepalives, and a terminal `done` event. Invalid `interval` query parameters return `400 Bad Request`.
+*   **`RunProgress` & ETA Model:** Active `RunSummary.progress` and `GET /api/v1/tests/runs/{run_id}` (`progress`) report `phase` (`ramp_up` | `steady_state` | `draining`), `overall_percent`, `eta_ms` (computed from rolling throughput, taking the earlier of duration end and finite data-feed exhaustion across `sample_size * max_uses`), `limiting_factor`, `duration`, per-feed `data_feeds` (`rows_used`, `rows_total`, `rows_remaining`, `percent_complete`, `exhausted`), and `vus` (`total`, `pending`, `active`, `completed`, `failed`, `stopped`, `cancelled`).
+*   **In-Process Profiling:** Both Manager (`GET /debug/pprof/profile`, `GET /debug/pprof/heap`, protected by `ServerAuthConfig`) and Worker (`evento worker --debug-port <PORT> --debug-host 127.0.0.1` serving `/health`, `/metrics`, and `EVENTO_WORKER_TOKEN`-protected `/debug/pprof/*` without DB or master-key access) support bounded on-demand CPU (`seconds=1..=300`, `frequency=1..=1000`, `format=proto|flamegraph`, single-flight `409 Conflict`), memory stats (`?format=stats`), optional `profiling-heap` jemalloc dumps, and optional `tokio-console` instrumentation (`--features tokio-console` + `--cfg tokio_unstable`).
+
+### 10.5 Standardized Run, Test Case & Suite Comparison and AI Provider Settings
+
+*   **Comparison Endpoints:**
+    *   `POST /api/v1/tests/compare` compares two targets of the same `kind` (`run` | `test_case` | `suite`) given `left_id`, `right_id`, optional `left_version`/`right_version` (or `@version` suffixes on `test_case` IDs), optional `left_run_id`/`right_run_id` overrides, configurable `thresholds`, and `include_ai_summary` (`true` default), returning `RunComparisonReport` (metric deltas, latency percentiles, custom metric & business rule diffs, host resource deltas, redacted `config_diffs`, per-member `suite_members`, deterministic bottleneck `inferences`, and `ai_summary`).
+    *   `GET /api/v1/tests/compare?kind=run|test_case|suite&a=...&b=...&format=json|markdown` provides quick JSON or Markdown export comparisons (`left_version`, `right_version`, `left_run_id`, `right_run_id`, and `include_ai_summary` supported as query parameters).
+*   **Target Resolution Rules:** Missing run/test-case/suite targets or `test_case` versions with zero executed runs return `404 Not Found`; invalid `kind` or `left_run_id`/`right_run_id` belonging to a different test case return `400 Bad Request`; live/active runs compare against their latest snapshot and attach an explicit warning on `RunComparisonReport.warnings`.
+*   **AI Provider Configuration Endpoints:**
+    *   `GET /api/v1/admin/settings/ai-provider` returns the active settings (`mode`: `disabled` | `local` | `external`, `endpoint_url`, `model`, `timeout_ms`, `has_api_key`, `api_key_masked`, `source`) with API keys masked as `"[REDACTED]"`.
+    *   `PUT /api/v1/admin/settings/ai-provider` persists settings in `server_settings` (`key = "ai_provider"`, encrypting `api_key` at rest with `Aes256GcmCipher` as `enc:v1:...` and falling back to `EVENTO_AI_*` environment variables when unset), supporting `clear_api_key: true`.
+    *   `POST /api/v1/admin/settings/ai-provider/test` validates candidate or saved provider connectivity against the OpenAI-compatible `/v1/chat/completions` or Ollama endpoint.
+*   **Redaction & Graceful Fallback:** LLM requests include only redacted aggregate comparison deltas and deterministic rule diagnostics—never raw request/response payloads or credentials. When no AI provider is configured, or when the provider is offline, returns an error, or exceeds `timeout_ms`, comparison succeeds (`200 OK`) with deterministic inferences and `ai_summary.status = "fallback"`.
 
 ---
 
@@ -1304,7 +1353,7 @@ This structured format allows agents to immediately digest the feedback loop, mo
 ### 12.3 MCP Server Tools
 
 The embedded MCP server (`evento mcp` and Manager `--mcp-port`) exposes discovery, validation, execution, profile, test case, and data feed tools:
-*   **DSL & Execution:** `get_dsl_specification`, `get_test_templates`, `validate_dsl`, `run_test`, `get_run_results`, `list_runs`, `cancel_run`, `get_cluster_status`.
+*   **DSL & Execution:** `get_dsl_specification`, `get_test_templates`, `validate_dsl`, `run_test`, `get_run_results` (returns live `RunSummary` + `progress` when run state is `Running`), `list_runs` (includes `progress` for active runs), `cancel_run`, `compare_results`, `get_cluster_status`, `get_concurrency_limits`, `update_concurrency_limits`.
 *   **Data Source Discovery & Sizing:** `list_data_sources(namespace?, tag?)`, `inspect_data_source(id_or_name, sample_rows?)` (default `5`, hard-capped at `20` using zero-copy `MappedDataSource` slicing and schema inference), and `suggest_data_feed_config(id_or_name, target_vus, expected_rps?)` (computes `sample_size`, `max_uses`, `lease_batch_size`, `on_exhausted`, and a compilable `dataset://` YAML snippet).
 *   **Profiles & Variables:** `list_profiles`, `create_profile`, `update_profile`, `delete_profile`, `list_variables`, `set_variable`, `bulk_set_variables`, `delete_variable`, `validate_tls_profile`.
 *   **Test Cases, Suites & Schedules:** `create_test_case`, `update_test_case`, `get_test_case`, `list_test_cases`, `delete_test_case`, `run_test_case`, `create_suite`, `list_suites`, `run_suite`, `create_schedule`, `list_schedules`, `update_schedule`, `toggle_schedule`, `delete_schedule`.

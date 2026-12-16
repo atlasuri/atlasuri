@@ -2,7 +2,7 @@
 
 use crate::admin::server::AppState;
 use crate::engine::feed_store::{FeedStoreError, validate_dataset_name};
-use crate::engine::mapped_data_source::{MappedDataSource, infer_column_types};
+use crate::engine::mapped_data_source::{CsvParseOptions, infer_column_types};
 use crate::engine::storage::DataSourceRecord;
 use actix_multipart::Multipart;
 use actix_web::{HttpRequest, HttpResponse, Responder, delete, get, http::header, post, web};
@@ -55,6 +55,8 @@ pub struct DataSourceView {
     pub byte_size: u64,
     pub headers: Vec<String>,
     pub tags: Vec<String>,
+    pub index_format: String,
+    pub index_byte_size: u64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -73,6 +75,8 @@ impl From<DataSourceRecord> for DataSourceView {
             byte_size: rec.byte_size,
             headers,
             tags,
+            index_format: rec.index_format,
+            index_byte_size: rec.index_byte_size,
             created_at: rec.created_at,
             updated_at: rec.updated_at,
         }
@@ -376,6 +380,8 @@ async fn upload_data_source(
         byte_size: ingested.byte_size,
         headers_json: serde_json::to_string(&ingested.headers).unwrap_or_else(|_| "[]".to_string()),
         tags_json: serde_json::to_string(&tags).unwrap_or_else(|_| "[]".to_string()),
+        index_format: ingested.index_format,
+        index_byte_size: ingested.index_byte_size,
         created_at: now,
         updated_at: now,
     };
@@ -446,13 +452,26 @@ async fn get_data_source(
 
     let limit = requested_rows.clamp(1, MAX_INSPECT_SAMPLE_ROWS);
     let capped = requested_rows > MAX_INSPECT_SAMPLE_ROWS;
-    let local_path = match data.feed_store.ensure_local(&rec.sha256).await {
-        Ok(p) => p,
+    let ds = match data
+        .feed_store
+        .open_mapped_with_self_heal(
+            &rec.sha256,
+            &rec.format,
+            CsvParseOptions::default(),
+            Some(std::sync::Arc::clone(&data.prometheus)),
+        )
+        .await
+    {
+        Ok(ds) => ds,
         Err(e) => return feed_error_response(e),
     };
-    let fmt = rec.format.clone();
+    let index_format = ds.index_format().to_string();
+    let index_byte_size = if rec.index_byte_size > 0 {
+        rec.index_byte_size
+    } else {
+        u64::try_from(ds.index_byte_size()).unwrap_or(0)
+    };
     let sampled_res = tokio::task::spawn_blocking(move || {
-        let ds = MappedDataSource::open(&local_path, &fmt)?;
         let rows = ds.sample_rows(limit)?;
         let schema = infer_column_types(&rows, ds.headers());
         Ok::<(Vec<serde_json::Map<String, Value>>, _), anyhow::Error>((rows, schema))
@@ -464,6 +483,8 @@ async fn get_data_source(
             let mut payload = json!({
                 "data_source": view,
                 "headers": view.headers,
+                "index_format": index_format,
+                "index_byte_size": index_byte_size,
                 "inferred_schema": schema,
                 "sample_rows": rows,
                 "sampled_count": rows.len(),

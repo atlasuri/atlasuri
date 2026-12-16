@@ -18,22 +18,25 @@ use crate::cluster::{
 use crate::engine::compiler::scrub_plan_for_storage;
 use crate::engine::context::{VuContext, scrub_secret_substrings};
 use crate::engine::data_source::{
-    DEFAULT_LEASE_BATCH_SIZE, OnExhausted, SamplingMode, derive_source_seed,
+    DEFAULT_LEASE_BATCH_SIZE, OnExhausted, SamplingMode, derive_source_seed, effective_csv_options,
+    effective_exhaustion_policy,
 };
 use crate::engine::feed_store::{
     FeedStore, FeedStoreError, validate_dataset_name, validate_sha256,
 };
-use crate::engine::mapped_data_source::{MappedDataSource, MappedSchedule};
+use crate::engine::mapped_data_source::MappedSchedule;
 use crate::engine::state::{
-    ExecutionPlan, ResourceUsageStats, RunOperationalStats, RunState, StepResult, StepStatus,
-    VuStats,
+    CompiledIterations, ExecutionPlan, ResourceUsageStats, RunOperationalStats, RunState,
+    StepResult, StepStatus, VuStats,
 };
 use crate::engine::storage::{
     ArtifactStore, ControlPlaneStore, DataFeedLeaseRecord, MetricBucketRecord, MetricsStore,
     SqlStore, StepTraceRecord, WorkerRecord,
 };
 use crate::metrics::{
-    FailureDetail, MAX_STORED_TRACES_PER_RUN, StepTelemetryCollector, evaluate_business_rules,
+    FailureDetail, FailureGroup, FailureGroupAggregator, MAX_STORED_TRACES_PER_RUN,
+    StepTelemetryCollector, evaluate_business_rules, format_run_failed_headline,
+    sanitize_single_line_headline,
 };
 use crate::profiles::{
     CompositeSecretResolver, ProfileRegistry, ProfilesFile, ResolvedVariables, SledProfileStore,
@@ -77,6 +80,8 @@ struct ShardMetaArtifact {
     step_traces_truncated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hard_error_message: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    failure_groups: Vec<FailureGroup>,
 }
 
 /// Prepares CSV/JSON `data_sources` into `FeedStore`, inserts `data_feed_leases`, persists plan/YAML/meta, and queues the run FIFO.
@@ -111,6 +116,10 @@ pub async fn enqueue_distributed_run_with_feed_store(
 ) -> Result<()> {
     let run_id = &exec_plan.run_id;
     let is_duration_run = exec_plan.config.run_duration_ms.is_some();
+    let is_until_eof = matches!(
+        exec_plan.config.iterations,
+        Some(CompiledIterations::UntilEof)
+    );
     let mut pending_leases: Vec<DataFeedLeaseRecord> = Vec::new();
 
     if !exec_plan.data_sources.is_empty() {
@@ -144,59 +153,48 @@ pub async fn enqueue_distributed_run_with_feed_store(
                 env_ctx.interpolate(&after_globals)
             };
 
-            let (sha256, local_path, format_hint) =
-                if let Some(dataset_ref) = path.strip_prefix("dataset://") {
-                    let dataset_key = validate_dataset_name(dataset_ref).map_err(|e| {
-                        anyhow::anyhow!("Invalid dataset:// URI on data_source '{}': {}", name, e)
-                    })?;
-                    let rec = store.get_data_source(&dataset_key).await?.ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "Registered dataset '{}' referenced by data_source '{}' was not found",
-                            dataset_key,
-                            name
-                        )
-                    })?;
-                    let local_blob = feed_store.ensure_local(&rec.sha256).await.with_context(|| {
-                    format!(
-                        "Failed to hydrate registered dataset '{}' ({}) for data_source '{}'",
-                        rec.name, rec.sha256, name
+            let csv_options = effective_csv_options(ds)?;
+            let (sha256, format_hint) = if let Some(dataset_ref) = path.strip_prefix("dataset://") {
+                let dataset_key = validate_dataset_name(dataset_ref).map_err(|e| {
+                    anyhow::anyhow!("Invalid dataset:// URI on data_source '{}': {}", name, e)
+                })?;
+                let rec = store.get_data_source(&dataset_key).await?.ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "Registered dataset '{}' referenced by data_source '{}' was not found",
+                        dataset_key,
+                        name
                     )
                 })?;
-                    (rec.sha256, local_blob, rec.format)
-                } else {
-                    let ingested = feed_store
-                        .ingest_local_file(Path::new(&path), &kind_lower)
-                        .await
-                        .with_context(|| {
-                            format!(
-                                "Failed to ingest {kind_lower} data_source '{name}' at '{path}'"
-                            )
-                        })?;
-                    (
-                        ingested.sha256,
-                        ingested.local_path,
-                        ingested.format.as_str().to_string(),
+                (rec.sha256, rec.format)
+            } else {
+                let ingested = feed_store
+                    .ingest_local_file_with_options(
+                        Path::new(&path),
+                        &kind_lower,
+                        csv_options.clone(),
                     )
-                };
+                    .await
+                    .with_context(|| {
+                        format!("Failed to ingest {kind_lower} data_source '{name}' at '{path}'")
+                    })?;
+                (ingested.sha256, ingested.format.as_str().to_string())
+            };
 
             let sampling = SamplingMode::parse(ds.sampling.as_deref())?;
-            OnExhausted::parse(ds.on_exhausted.as_deref(), is_duration_run)?;
+            let (max_uses, _) = effective_exhaustion_policy(ds, is_duration_run, is_until_eof)?;
             let source_seed = derive_source_seed(exec_plan.rng_seed, ds.seed, name);
             let sample_size = ds.sample_size;
-            let max_uses = ds.max_uses;
-            let total_scheduled = tokio::task::spawn_blocking(move || {
-                let mapped = MappedDataSource::open(&local_path, &format_hint)?;
-                let sched = MappedSchedule::new(
-                    Arc::new(mapped),
-                    sampling,
-                    sample_size,
-                    max_uses,
-                    source_seed,
-                )?;
-                Ok::<u64, anyhow::Error>(sched.total_scheduled())
-            })
-            .await
-            .map_err(|e| anyhow::anyhow!("Data source index task panicked: {e}"))??;
+            let mapped = feed_store
+                .open_mapped_with_self_heal(&sha256, &format_hint, csv_options, None)
+                .await?;
+            let sched = MappedSchedule::new(
+                Arc::new(mapped),
+                sampling,
+                sample_size,
+                max_uses,
+                source_seed,
+            )?;
+            let total_scheduled = sched.total_scheduled();
 
             pending_leases.push(DataFeedLeaseRecord {
                 run_id: run_id.clone(),
@@ -267,6 +265,7 @@ pub struct ManagerGrpcService {
     pub prometheus: Option<Arc<PrometheusMetrics>>,
     pub max_stored_traces: usize,
     pub feed_store: Arc<FeedStore>,
+    pub live_registry: Option<Arc<crate::metrics::LiveRunRegistry>>,
     schedule_cache: Arc<tokio::sync::RwLock<HashMap<(String, String), CachedScheduleEntry>>>,
 }
 
@@ -302,6 +301,7 @@ impl ManagerGrpcService {
             prometheus,
             max_stored_traces,
             feed_store: Arc::new(feed_store),
+            live_registry: None,
             schedule_cache: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
         }
     }
@@ -310,6 +310,16 @@ impl ManagerGrpcService {
     #[must_use]
     pub fn with_feed_store(mut self, feed_store: Arc<FeedStore>) -> Self {
         self.feed_store = feed_store;
+        self
+    }
+
+    /// Attaches a [`crate::metrics::LiveRunRegistry`] so distributed finalization pushes terminal SSE events.
+    #[must_use]
+    pub fn with_live_registry(
+        mut self,
+        live_registry: Arc<crate::metrics::LiveRunRegistry>,
+    ) -> Self {
+        self.live_registry = Some(live_registry);
         self
     }
 
@@ -324,6 +334,10 @@ impl ManagerGrpcService {
         prom.record_data_feed_cache_request("hit_local", d.cache_hit_local);
         prom.record_data_feed_cache_request("miss", d.cache_miss);
         prom.record_data_feed_stream_bytes("rx", d.stream_rx_bytes);
+        prom.record_data_feed_sidecar("hit", d.sidecar_hit);
+        prom.record_data_feed_sidecar("miss", d.sidecar_miss);
+        prom.record_data_feed_sidecar("corrupt", d.sidecar_corrupt);
+        prom.record_data_feed_sidecar("version_mismatch", d.sidecar_version_mismatch);
     }
 
     async fn get_or_rebuild_schedule(
@@ -368,6 +382,8 @@ impl ManagerGrpcService {
                 ))
             })?;
 
+        let is_duration_run = plan.config.run_duration_ms.is_some();
+        let is_until_eof = matches!(plan.config.iterations, Some(CompiledIterations::UntilEof));
         let format_hint = ds_def
             .source
             .as_deref()
@@ -376,13 +392,21 @@ impl ManagerGrpcService {
             .to_ascii_lowercase();
         let sampling = SamplingMode::parse(ds_def.sampling.as_deref())
             .map_err(|e| Status::internal(format!("invalid sampling config: {e}")))?;
+        let (max_uses, _) = effective_exhaustion_policy(ds_def, is_duration_run, is_until_eof)
+            .map_err(|e| Status::internal(format!("invalid exhaustion policy: {e}")))?;
+        let csv_options = effective_csv_options(ds_def)
+            .map_err(|e| Status::internal(format!("invalid CSV options: {e}")))?;
         let sample_size = ds_def.sample_size;
-        let max_uses = ds_def.max_uses;
         let rng_seed = lease.rng_seed;
 
-        let local_path = self
+        let mapped = self
             .feed_store
-            .ensure_local(&lease.file_sha256)
+            .open_mapped_with_self_heal(
+                &lease.file_sha256,
+                &format_hint,
+                csv_options,
+                self.prometheus.clone(),
+            )
             .await
             .map_err(|e| match e {
                 FeedStoreError::NotFound(m) => Status::not_found(m),
@@ -390,13 +414,9 @@ impl ManagerGrpcService {
                 other => Status::internal(format!("failed hydrating feed blob: {other}")),
             })?;
 
-        let schedule = tokio::task::spawn_blocking(move || {
-            let mapped = MappedDataSource::open(&local_path, &format_hint)?;
+        let schedule =
             MappedSchedule::new(Arc::new(mapped), sampling, sample_size, max_uses, rng_seed)
-        })
-        .await
-        .map_err(|e| Status::internal(format!("schedule build task panicked: {e}")))?
-        .map_err(|e| Status::internal(format!("failed building feed schedule: {e}")))?;
+                .map_err(|e| Status::internal(format!("failed building feed schedule: {e}")))?;
 
         let entry = CachedScheduleEntry {
             namespace: plan.namespace,
@@ -591,6 +611,7 @@ impl ManagerGrpcService {
             }
             if let Ok(meta) = serde_json::from_slice::<ShardMetaArtifact>(&art.bytes) {
                 collector.merge_skips(meta.skip_reasons);
+                collector.merge_failure_groups(&meta.failure_groups);
                 merged_vu_stats.extend(meta.vu_stats);
                 step_traces_truncated |= meta.step_traces_truncated;
                 if let Some(h) = meta.hard_error_message
@@ -711,17 +732,54 @@ impl ManagerGrpcService {
             })
             .collect();
 
+        let scrubbed_rule_msgs: Vec<String> = failed_rule_msgs
+            .into_iter()
+            .map(|m| {
+                let scrubbed = scrub_secret_substrings(&m, &[]);
+                collector.record_non_step_failure(&scrubbed, None, Some(now));
+                scrubbed
+            })
+            .collect();
+
         let sla_gates_duration =
             plan.config.run_duration_ms.is_some() && !business_rules.is_empty();
         let mut combined_errors = if sla_gates_duration {
-            shard_hard_errors
+            shard_hard_errors.clone()
         } else {
-            shard_fatal_errors
+            shard_fatal_errors.clone()
         };
-        combined_errors.extend(failed_rule_msgs);
+        combined_errors.extend(scrubbed_rule_msgs.iter().cloned());
 
         let final_state = if !combined_errors.is_empty() && !is_already_cancelled {
-            let scrubbed = scrub_secret_substrings(&combined_errors.join("; "), &[]);
+            let headline_groups = if sla_gates_duration {
+                let mut agg = FailureGroupAggregator::default();
+                for err in &shard_hard_errors {
+                    agg.record(None, err, None, Some(now));
+                }
+                for msg in &scrubbed_rule_msgs {
+                    agg.record(None, msg, None, Some(now));
+                }
+                agg.to_groups()
+            } else {
+                let existing = collector.failure_groups();
+                if existing.is_empty() {
+                    let mut agg = FailureGroupAggregator::default();
+                    for err in &combined_errors {
+                        agg.record(None, err, None, Some(now));
+                    }
+                    agg.to_groups()
+                } else {
+                    existing
+                }
+            };
+            let headline = format_run_failed_headline(
+                &interim_meta.vu_stats,
+                summary_for_rules.passed_steps,
+                summary_for_rules.total_steps,
+                &scrubbed_rule_msgs,
+                &headline_groups,
+            );
+            let scrubbed = sanitize_single_line_headline(&scrub_secret_substrings(&headline, &[]));
             RunState::Failed(scrubbed)
         } else if any_cancelled {
             RunState::Cancelled
@@ -755,6 +813,9 @@ impl ManagerGrpcService {
         final_summary.step_traces_truncated |= step_traces_truncated;
         if let Ok(summary_json) = serde_json::to_string(&final_summary) {
             let _ = self.store.set_run_summary(run_id, &summary_json);
+        }
+        if let Some(reg) = &self.live_registry {
+            reg.publish(run_id, &final_summary);
         }
         if let Some(prom) = &self.prometheus {
             prom.record_run(state_label, &plan.namespace, &plan.config.env);
@@ -969,6 +1030,7 @@ impl ClusterService for ManagerGrpcService {
             .map(|l| (l.source_name.clone(), l))
             .collect();
         let is_duration_run = plan.config.run_duration_ms.is_some();
+        let is_until_eof = matches!(plan.config.iterations, Some(CompiledIterations::UntilEof));
         let mut data_feeds = Vec::new();
         for ds in &plan.data_sources {
             let name = ds.name.trim();
@@ -990,16 +1052,24 @@ impl ClusterService for ManagerGrpcService {
             let lease_batch_size =
                 u32::try_from(ds.lease_batch_size.unwrap_or(DEFAULT_LEASE_BATCH_SIZE))
                     .unwrap_or(u32::MAX);
-            let on_exhausted = OnExhausted::parse(ds.on_exhausted.as_deref(), is_duration_run)
-                .map_or("stop_vu", OnExhausted::as_str)
-                .to_string();
+            let (_, eff_on_exhausted) =
+                effective_exhaustion_policy(ds, is_duration_run, is_until_eof)
+                    .unwrap_or((None, OnExhausted::StopVu));
+            let csv_opts = effective_csv_options(ds).unwrap_or_default();
+            let columns_json = csv_opts
+                .columns
+                .as_ref()
+                .and_then(|c| serde_json::to_string(c).ok())
+                .unwrap_or_default();
             data_feeds.push(DataFeedManifest {
                 source_name: name.to_string(),
                 sha256: lease.file_sha256.clone(),
                 format,
                 byte_size,
                 lease_batch_size,
-                on_exhausted,
+                on_exhausted: eff_on_exhausted.as_str().to_string(),
+                headerless: !csv_opts.has_header,
+                columns_json,
             });
         }
 
@@ -1111,6 +1181,49 @@ impl ClusterService for ManagerGrpcService {
         self.persist_telemetry_batch(&req.metric_buckets, &req.step_traces)
             .await?;
 
+        for live in &req.shard_live_states {
+            let vu_stats: Vec<VuStats> = if live.vu_stats_json.trim().is_empty() {
+                Vec::new()
+            } else {
+                serde_json::from_str(&live.vu_stats_json).unwrap_or_default()
+            };
+            let resources: ResourceUsageStats = if live.resource_stats_json.trim().is_empty() {
+                ResourceUsageStats::default()
+            } else {
+                serde_json::from_str(&live.resource_stats_json).unwrap_or_default()
+            };
+            let failure_groups: Vec<FailureGroup> = if live.failure_groups_json.trim().is_empty() {
+                Vec::new()
+            } else {
+                serde_json::from_str(&live.failure_groups_json).unwrap_or_default()
+            };
+            let artifact = crate::metrics::ShardLiveMetaArtifact {
+                skip_reasons: live.skip_reasons.clone(),
+                vu_stats,
+                resources,
+                step_traces_truncated: live.step_traces_truncated,
+                failure_groups,
+            };
+            if let Ok(bytes) = serde_json::to_vec(&artifact)
+                && let Err(e) = self
+                    .store
+                    .put_run_artifact(
+                        &live.run_id,
+                        &format!("shard_live:{}", live.shard_id),
+                        "application/json",
+                        &bytes,
+                    )
+                    .await
+            {
+                warn!(
+                    run_id = %live.run_id,
+                    shard_id = %live.shard_id,
+                    error = %e,
+                    "failed persisting live shard state artifact"
+                );
+            }
+        }
+
         let lease_expires_at = now + ChronoDuration::seconds(SHARD_LEASE_TIMEOUT_SECS);
         let decisions = self
             .store
@@ -1154,6 +1267,11 @@ impl ClusterService for ManagerGrpcService {
         } else {
             serde_json::from_str(&req.resource_stats_json).unwrap_or_default()
         };
+        let failure_groups: Vec<FailureGroup> = if req.failure_groups_json.trim().is_empty() {
+            Vec::new()
+        } else {
+            serde_json::from_str(&req.failure_groups_json).unwrap_or_default()
+        };
         let shard_meta = ShardMetaArtifact {
             skip_reasons: req.skip_reasons,
             vu_stats,
@@ -1161,6 +1279,7 @@ impl ClusterService for ManagerGrpcService {
             step_traces_truncated: req.step_traces_truncated,
             hard_error_message: (!req.hard_error_message.trim().is_empty())
                 .then_some(req.hard_error_message.clone()),
+            failure_groups,
         };
         if let Ok(meta_bytes) = serde_json::to_vec(&shard_meta) {
             self.store
@@ -1247,15 +1366,30 @@ impl ClusterService for ManagerGrpcService {
         let req = request.into_inner();
         validate_sha256(&req.sha256).map_err(|e| Status::invalid_argument(e.to_string()))?;
 
-        let local_path = self
-            .feed_store
-            .ensure_local(&req.sha256)
-            .await
-            .map_err(|e| match e {
-                FeedStoreError::NotFound(m) => Status::not_found(m),
-                FeedStoreError::InvalidInput(m) => Status::invalid_argument(m),
-                other => Status::internal(format!("failed hydrating data source: {other}")),
-            })?;
+        let local_path = if req.sidecar {
+            match self.feed_store.ensure_local_sidecar(&req.sha256).await {
+                Ok(Some(p)) => p,
+                Ok(None) => {
+                    return Err(Status::not_found(format!("{}.ef.v1", req.sha256)));
+                }
+                Err(FeedStoreError::NotFound(m)) => return Err(Status::not_found(m)),
+                Err(FeedStoreError::InvalidInput(m)) => return Err(Status::invalid_argument(m)),
+                Err(other) => {
+                    return Err(Status::internal(format!(
+                        "failed hydrating data source sidecar: {other}"
+                    )));
+                }
+            }
+        } else {
+            self.feed_store
+                .ensure_local(&req.sha256)
+                .await
+                .map_err(|e| match e {
+                    FeedStoreError::NotFound(m) => Status::not_found(m),
+                    FeedStoreError::InvalidInput(m) => Status::invalid_argument(m),
+                    other => Status::internal(format!("failed hydrating data source: {other}")),
+                })?
+        };
 
         let mut file = tokio::fs::File::open(&local_path)
             .await

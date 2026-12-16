@@ -59,3 +59,81 @@ Before merging a feature or cutting a release:
 3. **Edge-Case & Multi-VU Coverage**: Verify leading-zero strings, Unicode/escaping, non-JSON payloads where applicable, and multi-VU isolation when modifying `VuContext`, loops, or extractors.
 4. **Real Wire Verification**: Protocol or HTTP client changes include a `mock_strategy: disabled` live-transport test.
 5. **Clean Verification Gate**: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all-targets`, and release binary smoke checks (`evento --version`, `evento run`) all pass after the final edit.
+
+## 4. Agent development and verification loop
+
+Use managed Evento test cases as the review record for application behavior. A test case preserves the scenario and its versions. A test run records one execution of a test case version.
+
+### Name the test case
+
+1. Use `<system>.<capability>.<scenario>` in the eDSL `test` field.
+2. Use lowercase words joined by hyphens within each segment.
+3. Name the scenario for the behavior under test.
+4. Use the slash form `<system>/<capability>/<scenario>` when looking up the test case or filtering runs.
+5. Keep the same namespace for all versions and runs of a test case.
+6. Put the user story ID in the managed test case's `story_ref` field.
+7. Put the target environment in `env`.
+8. Use the Evento run ID to identify a test run.
+
+| Field | RDT example |
+|---|---|
+| eDSL `test` | `rdt.device-change.same-tier-skips-order` |
+| Test case and run namespace | `rdt/device-change/same-tier-skips-order` |
+| Display name | Same-tier device change skips order creation |
+| Managed `story_ref` | `US-02` |
+| Test case identity | Evento test case UUID |
+| Test run identity | Evento run UUID |
+
+### Describe the scenario
+
+1. State the observable behavior in the hypothesis.
+2. State the initial data and dependencies under **Given**.
+3. State the action that starts the scenario under **When**.
+4. State the business outcome and observable side effects under **Then**.
+5. Include counts, expected values, and observation windows where they affect the verdict.
+6. Give each assertion a name or step description that explains what it proves.
+7. Use the eDSL `description` as the source for the managed test case description.
+8. Put review notes about a revision in `change_note`.
+
+Example eDSL header for the RDT same-tier scenario:
+
+```yaml
+test: rdt.device-change.same-tier-skips-order
+description: |
+  Hypothesis: A device change within the same tier keeps insurance unchanged.
+  Given: An insured test account has two devices in tier A.
+  When: Kafka receives a device.change event with a fresh event ID.
+  Then: The exact Temporal workflow returns SKIPPED.
+  Then: The mock order service records zero orders for the test account.
+  Then: Kafka records zero matching rdt.failures events within 52 seconds of publish.
+```
+
+### Save, run, and verify
+
+1. Read the current acceptance criteria and identify the evidence for each expected result.
+2. Look up the test case with MCP `get_test_case` by its exact namespace.
+3. Write the assertions before changing the application.
+4. Validate the plan with `validate_dsl`.
+5. Save a new test case with `create_test_case` and include its `story_ref`.
+6. Use `update_test_case` with the existing test case UUID when you revise its assertions or description.
+7. Use `draft` while dependencies are incomplete.
+8. Validate required profiles before setting the test case to `active`.
+9. Run the saved case with `run_test_case` using the test case UUID and explicit version.
+10. Use fresh fixture IDs and the same test case namespace for each run.
+11. Read the run with `get_run_results` and confirm its test case UUID and version.
+12. Record the expected failure before changing the application.
+13. Resolve setup or transport failures before you use a run as evidence of an application defect.
+14. Change the application code that owns the failed behavior.
+15. Rerun the same test case version to verify the fix.
+16. Run the related test cases to check for regressions.
+17. Record the test case namespace, UUID, version, and red and green run IDs.
+18. Verify that a reviewer can find the case by namespace and its runs by ID in Evento.
+
+Use direct `run_test` for a temporary investigation. Save and run a managed test case when you use its result as acceptance evidence. If the baseline already passes, record that result and the behavior it proves.
+
+### Apply the convention to existing cases
+
+1. Map each existing identifier to the new namespace before you change it.
+2. Move the user story ID into `story_ref` and add the scenario description.
+3. Verify that the original test case versions and run IDs remain accessible.
+4. Use the new namespace in future runs and record the old namespace for historical lookup.

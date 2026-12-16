@@ -1,5 +1,54 @@
 # evento Product Backlog
 
+## Index
+
+### Not Started
+- **15.** [Async Observation & Additional Protocols](#15-async-observation--additional-protocols--partially-completed-kafka-observe--grpc-unaryserver-streaming-completed) *(Partially Completed: Cassandra `json.rows`, gRPC client/bidi streaming, and JMS/AMQP remain; Kafka `mode: observe` and gRPC unary/server-streaming are completed)*
+- **17.** [Packaging & Developer Experience](#17-packaging--developer-experience)
+- **29.** [MCP Dataset Upload Tool (`upload_data_source`)](#29-mcp-dataset-upload-tool-upload_data_source)
+- **38.** [Poll Timeout and Run Limit Diagnostics](#38-poll-timeout-and-run-limit-diagnostics)
+- **39.** [Admin UI Page Titles, Tables, Cards & Theme Styling](#39-admin-ui-page-titles-tables-cards--theme-styling)
+
+### Deferred
+- **28.** [Time-Series Graphs for Load Tests in Admin UI — DEFERRED](#28-time-series-graphs-for-load-tests-in-admin-ui--deferred)
+- **35.** [Geometric / Exponential Skip Reservoir Sampling for Streaming Feeds — DEFERRED](#35-geometric--exponential-skip-reservoir-sampling-for-streaming-feeds--deferred)
+
+### Completed
+- **1.** [Run-Level Wall-Clock Duration & Lifecycle Timestamps](#1-run-level-wall-clock-duration--lifecycle-timestamps--completed)
+- **2.** [Per-Run Resource Utilization Stats (CPU, Memory, Network, Storage)](#2-per-run-resource-utilization-stats-cpu-memory-network-storage--completed)
+- **3.** [Real Per-VU Progress & Operational Breakdown](#3-real-per-vu-progress--operational-breakdown--completed)
+- **4.** [Run-Level Throughput & Latency Summary Card in Admin UI](#4-run-level-throughput--latency-summary-card-in-admin-ui--completed)
+- **5.** [Duration-Based VU Looping & Ramp-Up Pacing](#5-duration-based-vu-looping--ramp-up-pacing--completed)
+- **6.** [Strict YAML Unknown-Key Warnings](#6-strict-yaml-unknown-key-warnings--completed)
+- **7.** [Data Sources (`csv`, `json`, `database`) & Initial Variable Seeding](#7-data-sources-csv-json-database--initial-variable-seeding--completed)
+- **8.** [End-of-Run Business Rules (`validation.business_rules`) & `track_metric`](#8-end-of-run-business-rules-validationbusiness_rules--track_metric--completed)
+- **9.** [Typed Context Values or Rhai Type Helpers](#9-typed-context-values-or-rhai-type-helpers--completed)
+- **10.** [Configurable Non-2xx Handling (`extract` & `validate` on 4xx/5xx)](#10-configurable-non-2xx-handling-extract--validate-on-4xx5xx--completed)
+- **11.** [Strict Unresolved-Variable Mode](#11-strict-unresolved-variable-mode--completed)
+- **12.** [Comprehensive Test Matrix Expansion (`TESTING_GUIDELINES.md`)](#12-comprehensive-test-matrix-expansion-testing_guidelinesmd--completed)
+- **13.** [Compound `validate` Expressions (`&&`, `||`, Regex, and `null` Assertions)](#13-compound-validate-expressions---regex-and-null-assertions--completed)
+- **14.** [Non-Blocking `delay` & Conditional `poll` (`until`) Steps](#14-non-blocking-delay--conditional-poll-until-steps--completed)
+- **16.** [Security, Auth, API Pagination & Sled Retention](#16-security-auth-api-pagination--sled-retention--completed-apimcp-auth-pagination-retention--prometheus-metrics-admin-ui-sso-login-deferred) *(Admin UI SSO login follow-up remains)*
+- **18.** [Headerless CSV Data Sources](#18-headerless-csv-data-sources--completed)
+- **19.** [Admin UI Run Replay](#19-admin-ui-run-replay--completed)
+- **20.** [Table of Contents for eDSL Specification](#20-table-of-contents-for-edsl-specification--completed)
+- **21.** [Iteration Controls, Data-Source Exhaustion & Loop Failure Continuation](#21-iteration-controls-data-source-exhaustion--loop-failure-continuation--completed)
+- **22.** [Centralized Named Auth, Certificate & Connection Profiles](#22-centralized-named-auth-certificate--connection-profiles--completed)
+- **23.** [Managed Test Cases, Suites & Scheduled Execution](#23-managed-test-cases-suites--scheduled-execution--completed)
+- **24.** [Namespaced Scoped Global Variables (`ProfileKind::Variables`)](#24-namespaced-scoped-global-variables-profilekindvariables--completed)
+- **25.** [In-Process Continuous & On-Demand Profiling (Manager & Worker)](#25-in-process-continuous--on-demand-profiling-manager--worker--completed)
+- **26.** [Memory-Mapped `data_sources` (HA Leasing), Pluggable Blob Store, MCP Discovery & Grafana Observability](#26-memory-mapped-data_sources-ha-leasing-pluggable-blob-store-mcp-discovery--grafana-observability--completed)
+- **27.** [Live In-Run Telemetry & Test Run Progress (Run Duration, Throughput/Latency, Resource Usage)](#27-live-in-run-telemetry--test-run-progress-run-duration-throughputlatency-resource-usage--completed)
+- **30.** [Bug: `RunInspector` Does Not Re-Fetch `/summary` When a Run Transitions from `Running` to `Completed`](#30-bug-runinspector-does-not-re-fetch-summary-when-a-run-transitions-from-running-to-completed--completed)
+- **31.** [Runtime-Editable Server Concurrency Limits (`max_active_vus`, `max_concurrent_runs`) in Admin UI](#31-runtime-editable-server-concurrency-limits-max_active_vus-max_concurrent_runs-in-admin-ui--completed)
+- **32.** [Standardized Run, Test Case & Suite Comparison with AI-Generated Inferences (Admin UI + REST + MCP)](#32-standardized-run-test-case--suite-comparison-with-ai-generated-inferences-admin-ui--rest--mcp--completed)
+- **33.** [Zero-Memory Shuffling with Small-Domain Feistel Bijections (Cycle-Walking FPE)](#33-zero-memory-shuffling-with-small-domain-feistel-bijections-cycle-walking-fpe--completed)
+- **34.** [Elias-Fano Quasi-Succinct Byte-Offset Index for `MappedDataSource` (+ On-Disk Sidecar)](#34-elias-fano-quasi-succinct-byte-offset-index-for-mappeddatasource--on-disk-sidecar--completed)
+- **36.** [Readable, Deduplicated Run Failure Summary & Pass/Fail Breakdown in Admin UI](#36-readable-deduplicated-run-failure-summary--passfail-breakdown-in-admin-ui--completed)
+- **37.** [Bug: `can call blocking only when running on the multi-threaded runtime` Panic in `evento server` (LDAP / `RunManager`)](#37-bug-can-call-blocking-only-when-running-on-the-multi-threaded-runtime-panic-in-evento-server-ldap--runmanager--completed)
+
+---
+
 ## P0 — Run & VU Operational Telemetry (Admin UI + API + MCP) — COMPLETED
 
 ### 1. Run-Level Wall-Clock Duration & Lifecycle Timestamps — COMPLETED
@@ -64,10 +113,10 @@
 
 ## P2 — Enterprise Protocols, Security & Distribution
 
-### 15. Async Observation & Additional Protocols
-- Implement Kafka `mode: observe` (consumer/CDC matching with `within` temporal assertions).
+### 15. Async Observation & Additional Protocols — PARTIALLY COMPLETED (Kafka Observe & gRPC Unary/Server-Streaming Completed)
+- **COMPLETED** — Implemented Kafka `mode: observe` (`src/engine/kafka_observe.rs`, `within` temporal assertions, `since:` anchors, `expect:` matching, `max_scan_records`, and `tests/kafka_observe_container_test.rs` covering PLAIN, SCRAM-SHA-256, SCRAM-SHA-512, SSL, mTLS, and OAUTHBEARER).
 - Extract full rows (`json.rows`) in `CassandraExecutor`.
-- Generic `gRPC` unary & server-streaming (`tonic`, `prost-reflect`, `protox`, Server Reflection, `DescriptorPool` cache, `config.grpc` defaults, TLS/mTLS, `grpc-status-details-bin` decoding) is COMPLETED; add client/bidirectional gRPC streaming and `JMS`/`AMQP` protocol executors.
+- Generic `gRPC` unary & server-streaming (`tonic`, `prost-reflect`, `protox`, Server Reflection, `DescriptorPool` cache, `config.grpc` defaults, TLS/mTLS, `grpc-status-details-bin` decoding) is **COMPLETED**; add client/bidirectional gRPC streaming and `JMS`/`AMQP` protocol executors.
 
 ### 16. Security, Auth, API Pagination & Sled Retention — COMPLETED (API/MCP Auth, Pagination, Retention & Prometheus `/metrics`; Admin UI SSO Login Deferred)
 - **COMPLETED** — Added opt-in static Bearer tokens (`--auth-token` / `EVENTO_AUTH_TOKEN`, comma-separated rotation with constant-time `subtle::ConstantTimeEq` matching) and OIDC RS256/ES256 JWT validation (`--oidc-issuer` / `--oidc-audience`, `.well-known/openid-configuration` + cached `jwks_uri` auto-refresh on unknown `kid`) in `src/admin/auth.rs`, enforcing `401 Unauthorized` on REST `/api/*` while keeping `/health`, `/metrics`, and UI assets public, plus an Actix-web streaming auth proxy for MCP SSE (`src/mcp/server.rs`) and Bearer token forwarding across CLI `evento profiles`, `evento mcp`, and `evento-client`.
@@ -81,10 +130,10 @@
 - Publish `evento` to `crates.io` (`cargo install evento`).
 - Add `x86_64-apple-darwin` cross-compiled binary target on `ubuntu-latest` or `macos-latest` so Intel Macs also get pre-built Homebrew binaries.
 
-### 18. Headerless CSV Data Sources
-- Add `has_header` (boolean, default `true`) and optional `columns` list (`Vec<String>`) to `DataSource` in `src/dsl/dsl_parser.rs` for `source: csv`.
-- Support positional fallback keys (`col_0`, `col_1`, ...) in `src/engine/data_source.rs` when `has_header: false` and `columns` is omitted.
-- Validate `has_header` and `columns` in `src/dsl/schema_check.rs` (including empty column names, duplicate column names, and `columns` mismatch with row width), add `RunManager` runtime tests, and document the fields in `DSL_SPECIFICATION.md`.
+### 18. Headerless CSV Data Sources — COMPLETED
+- Added `has_header` (boolean, default `true`) and optional `columns` (`Vec<String>`, `{ name: idx }`, or `{ idx: name }`) to `DataSource` in `src/dsl/dsl_parser.rs` for `source: csv`.
+- Implemented positional fallback keys (`col_0`, `col_1`, ...) and strict uniform row-width validation across `src/engine/mapped_data_source.rs`, `src/engine/feed_store.rs`, `src/engine/data_source.rs`, and `DataFeedManifest` gRPC distribution (`proto/evento_cluster.proto`, `src/cluster/worker_agent.rs`).
+- Validated `has_header` and `columns` in `src/dsl/schema_check.rs` and `src/engine/data_source.rs`, added `RunManager` + distributed cluster runtime tests (`tests/headerless_csv_and_iterations_test.rs`), added Cookbook Recipe 5.10 (`cookbook/recipes/05_data_sources/10_headerless_csv_columns_and_positional_keys.yaml`), and updated `DSL_SPECIFICATION.md`.
 
 ### 19. Admin UI Run Replay — COMPLETED
 - Added `run:<id>:yaml` persistence (`SledStore::store_run_yaml` / `get_run_yaml`) across `POST /api/v1/tests/run`, replay, MCP `run_test`, and `evento run`, plus `replayed_from_run_id` lineage across `PlanMetadata`, `RunOperationalStats`, `RunSummary`, and `GET /api/v1/tests/runs/{run_id}` (`replayable` + `replayed_from_run_id`).
@@ -95,10 +144,10 @@
 - Added a maintained `## Table of Contents` with clickable GitHub-style anchor links and RFC/implementation status markers (`Implemented`, `Partial`, `Planned`) at the top of `DSL_SPECIFICATION.md`, and reordered Section `3.4` (`Mock Resolution Strategy`) into proper sequence after `3.3`.
 - Added `test_67_dsl_specification_toc_consistency` in `src/dsl/tests.rs` to verify that every non-fenced heading in `DSL_SPECIFICATION.md` appears in the Table of Contents and all anchor links resolve without drift.
 
-### 21. Iteration Controls, Data-Source Exhaustion & Loop Failure Continuation
-- Add `config.iterations` and a `data_sources` exhaustion mode (e.g., `until_eof` / `repeat: once`) in `src/dsl/dsl_parser.rs`, `src/engine/data_source.rs`, and `src/engine/worker.rs` so 1 or more VUs can consume every row once and stop cleanly at EOF without wrapping.
-- Add `continue_on_failure` (default `false`) and `on_failure` handling inside `loop` / `do` blocks in `src/engine/worker.rs` so failed loop iterations are recorded while remaining iterations continue.
-- Validate the new fields in `src/dsl/schema_check.rs`, add `RunManager` runtime tests (single-VU and multi-VU EOF, partial failures, and `strict_variables`), and document them in `DSL_SPECIFICATION.md`.
+### 21. Iteration Controls, Data-Source Exhaustion & Loop Failure Continuation — COMPLETED
+- Added `config.iterations` (`integer >= 1` or `"until_eof"`) and `data_sources[].repeat` (`"forever"` default | `"once"`) in `src/dsl/dsl_parser.rs`, `src/engine/data_source.rs`, `src/engine/worker.rs`, and `src/cluster/manager_grpc.rs` / `worker_agent.rs` so single-VU, multi-VU, and distributed cluster runs consume every row once and stop cleanly at EOF (or earlier `duration` deadline) without wrapping.
+- Added System vs Business Failure Moving-Window Circuit Breaker (`config.circuit_breaker` via `src/engine/circuit_breaker.rs`, default-enabled on multi-iteration runs, plus `evento_circuit_breaker_trips_total` in `src/admin/metrics.rs`) distinguishing transport/`5xx`/gRPC outage failures from expected `4xx`/validation/script/recovered failures.
+- Added `loop.continue_on_failure` (default `false`) and inner `do:` sibling `on_failure`/`on_success` transitions in `src/engine/compiler.rs` and `src/engine/worker.rs`, verified with `RunManager` runtime tests (`tests/headerless_csv_and_iterations_test.rs`, `tests/cookbook_test.rs`), Cookbook Recipes 3.11, 5.11, and 7.9, and `DSL_SPECIFICATION.md`.
 
 ### 22. Centralized Named Auth, Certificate & Connection Profiles — COMPLETED
 - Implemented `src/profiles/` (`models.rs`, `secrets.rs`, `tls_validate.rs`, `store.rs`, `oauth.rs`) with environment-namespaced `auth_profiles`, `tls_profiles`, and `connections` (`(env, name) -> ("default", name)` fallback), AES-256-GCM at-rest encryption (`enc:v1:...` via `EVENTO_MASTER_KEY` or `0600` `<data_dir>/master.key`), pluggable `SecretResolver` (`env://` / `${VAR}`), cryptographic `rustls` + `x509-parser` TLS/mTLS validation, single-flight `OAuthTokenCache` (`oauth2_client_credentials` + generic `token_endpoint` with 401 refresh), and `409 Conflict` referential delete protection.
@@ -112,11 +161,11 @@
 - Extended `src/profiles/` (`models.rs`, `secrets.rs`, `variables.rs`, `store.rs`) with `ProfileKind::Variables`, strongly-typed `VariableValue` (`string`, `integer`, `float`, `bool`), dotted namespace scopes (`*` or `[A-Za-z0-9._-]+`), two-dimensional `(env, test_namespace)` precedence resolution (`payments.checkout.smoke -> payments.checkout -> payments -> * -> default`), AES-256-GCM at-rest encryption + `[REDACTED]` masking/preserve-on-`PUT` for `secret: true`, variable-to-variable `{{other_var}}` graph resolution with DFS cycle detection + depth cap `8`, `SecretResolver` URI expansion, `profiles.yaml` `variables:` loader (shorthand scalar, typed/untagged object, multi-scope list), and in-memory cross-profile interpolation (`connections` + `auth_profiles`).
 - Added `src/dsl/globals.rs` (`resolve_yaml_globals`) for injection-safe `serde_yaml::Value` AST parameterization over `config` and `data_sources` (guarding against `config.env` self-references and type mismatches), `config.variables` local seeding, `VuContext`/`VuWorker`/`RunManager` precedence & secret scrubbing across traces/status, non-secret `resolved_global_variables` + `secret_variable_names` audit snapshots in `RunOperationalStats`/`RunSummary`, REST CRUD (`/api/v1/environments/{env}/variables` + `POST /api/v1/tests/validate`), CLI `--kind variables` flags, dedicated MCP variable tools (`list_variables`, `set_variable`, `bulk_set_variables`, `delete_variable`) plus documented `create_profile`/`update_profile` variable schemas, Admin UI `ProfilesPage` Variables tab + `RunInspector` card, `DSL_SPECIFICATION.md` §3.9, and Cookbook Chapter 11 (`docs/cookbook/11_global_variables.md`).
 
-### 25. In-Process Continuous & On-Demand Profiling (Manager & Worker)
-- Add opt-in `tokio-console` instrumentation (`console-subscriber` behind a Cargo feature flag + `--cfg tokio_unstable`) for both Manager and Worker binaries to inspect async task scheduling, waker stalls, and lock contention.
-- Expose an authenticated `pprof` CPU and heap profiling endpoint on the Manager admin HTTP server (`GET /debug/pprof/profile`, `GET /debug/pprof/heap`).
-- Add an opt-in `--debug-port` HTTP listener on the Worker binary (`evento worker --debug-port <PORT>`) exposing per-worker `/metrics` and `pprof` CPU/heap endpoints without breaking the zero-trust Worker invariant (no `DATABASE_URL` or `EVENTO_MASTER_KEY`).
-- Cover with `tests/` runtime integration tests and document the flags/endpoints in `ARCHITECTURE.md` and `DSL_SPECIFICATION.md`.
+### 25. In-Process Continuous & On-Demand Profiling (Manager & Worker) — COMPLETED
+- Added opt-in `tokio-console` instrumentation (`console-subscriber` behind `--features tokio-console` + `--cfg tokio_unstable`, enabled via `--tokio-console` / `EVENTO_TOKIO_CONSOLE` / `TOKIO_CONSOLE_BIND` in `src/telemetry.rs` with clear warning when compiled without feature/cfg).
+- Implemented on-demand `pprof` CPU profiling (`GET /debug/pprof/profile?seconds=1..300&frequency=1..1000&format=proto|flamegraph` with single-flight `Semaphore(1)` returning `409 Conflict`) and heap/stats profiling (`GET /debug/pprof/heap`, opt-in `--features profiling-heap` using `tikv-jemallocator` + `jemalloc_pprof` or `501 Not Implemented` with build/runtime instructions, plus `?format=stats` JSON in all builds) in `src/admin/pprof.rs`, protected by `ServerAuthConfig` in `src/admin/auth.rs` & `src/admin/server.rs`.
+- Added opt-in Worker debug listener (`evento worker --debug-port <PORT> --debug-host 127.0.0.1` in `src/cluster/worker_debug.rs`) exposing open `/health` + bounded `/metrics` (`evento_worker_*`, zero `run_id` labels) and `EVENTO_WORKER_TOKEN`-protected `/debug/pprof/*` while preserving the zero-trust Worker invariant (no `DATABASE_URL` or `EVENTO_MASTER_KEY`).
+- Covered in `tests/profiling_and_live_telemetry_test.rs` and documented in `ARCHITECTURE.md` and `DSL_SPECIFICATION.md`.
 
 ### 26. Memory-Mapped `data_sources` (HA Leasing), Pluggable Blob Store, MCP Discovery & Grafana Observability — COMPLETED
 - Implemented zero-copy `MappedDataSource` (`memmap2` + `csv::ByteRecord` + streaming JSON array/NDJSON byte-span indexer) and deterministic `ChaCha8Rng` `MappedSchedule` supporting `sample_size`, `max_uses` (including permutation-backed `random` + `max_uses`), `lease_batch_size`, `on_exhausted` (`stop_vu` | `fail`), `seed`, and `path: "dataset://<id_or_name>"`.
@@ -124,27 +173,11 @@
 - Extended `ClusterService` gRPC with `StreamDataSource` (`64 KiB` chunks + SHA-256 verification), `LeaseDataBatch`, `DataFeedManifest`, and `WorkerFeedMetricsDelta`, plus `FailoverClusterClient` and `WorkerFeedCache` refcounted cleanup.
 - Added `/api/v1/data-sources` streaming REST CRUD endpoints (`409 Conflict` active-run delete guard), Admin UI `DataSourcesPage.tsx`, 3 MCP tools (`list_data_sources`, `inspect_data_source` hard-capped at 20 rows, `suggest_data_feed_config`), 4 Prometheus `evento_data_feed_*` metrics, `deploy/grafana/evento-dashboard.json` + `evento-alerts.yaml`, Cookbook Recipe 5.9, and `tests/data_feed_ha_test.rs` + `tests/mcp_data_sources_test.rs`.
 
-### 27. Live In-Run Telemetry & Test Run Progress (Run Duration, Throughput/Latency, Resource Usage)
-- **Problem:** During an active load run, the Admin UI Run Inspector cards (Run Duration, Throughput & Latency, Resource Usage) do not show live values. The values appear only when the run completes. The operator cannot see the progress of the test run. Long runs (for example, 1,000,000 dataset rows at 10 VUs, about 8 h) give no live feedback.
-- **Configurable refresh interval:** The operator selects `1m`, `5m`, or `10m` (default `1m`).
-  - Set the server default with `EVENTO_LIVE_STATS_INTERVAL` (allowed values: `1m`, `5m`, `10m`). Reject other values loudly at startup.
-  - Let the operator change the interval per view in the Admin UI Run Inspector (selector: 1 min / 5 min / 10 min).
-- Snapshot partial `RunSummary` values from the streaming `HDRHistogram` collector and `ResourceSampler` at the selected interval.
-- Expose snapshots through `GET /api/v1/tests/runs/{run_id}/summary?live=true` and a push channel (SSE `GET /api/v1/tests/runs/{run_id}/stream`).
-- Return live `elapsed_ms`, `throughput_steps_per_sec` (cumulative and rolling window), `min/avg/p50/p95/p99/max` latency, error rate, `custom_metrics`, and current CPU/RSS/network values.
-- **Test run progress (new metric):**
-  - Data-feed progress: rows used, rows remaining, and percent complete per `data_sources` entry (for example, `412,000 / 1,000,000 keys, 41.2%`), based on `sample_size` × `max_uses`.
-  - Duration progress: elapsed vs `ramp_up + duration`, and the current phase (`ramp_up`, `steady_state`, `draining`).
-  - VU progress: active, completed, failed, and stopped (`stop_vu` on exhaustion) VU counts.
-  - Estimated time to completion (ETA) from the rolling throughput. Use the earlier of data-feed exhaustion and duration end.
-  - Show a progress bar and ETA in the Run Inspector and the runs list.
-  - Export as Prometheus gauges without a high-cardinality `run_id` label (for example, `evento_run_progress_ratio{namespace,env}`, `evento_data_feed_rows_remaining{namespace,source}`) so the existing Grafana dashboard (`deploy/grafana/evento-dashboard.json`) can show them.
-- Merge Worker shard deltas in distributed runs, so live values and progress cover the whole cluster.
-- Update the Admin UI cards in place without a page reload. Show a "LIVE" badge and the snapshot age.
-- **Storage:** Live snapshots follow the global retention settings (`--retention-ttl`, `--retention-max-runs`, `--retention-sweep-interval`, item 16). Do not add a separate retention setting.
-- Graceful degradation: if the stream disconnects, the UI falls back to polling and shows a "stale" warning. A stats failure must never stop or slow the run.
-- Expose the same live snapshot and progress through MCP `get_run_results` and `list_runs` for runs in the `Running` state.
-- Cover with `tests/` runtime tests (multi-VU duration run, data-feed exhaustion progress, each interval value, invalid interval rejection, distributed merge, disconnect/reconnect, retention sweep) and document in `DSL_SPECIFICATION.md` and `ARCHITECTURE.md`.
+### 27. Live In-Run Telemetry & Test Run Progress (Run Duration, Throughput/Latency, Resource Usage) — COMPLETED
+- Added `LiveStatsInterval` (`1m`, `5m`, `10m`) configurable server-wide via `EVENTO_LIVE_STATS_INTERVAL` / `--live-stats-interval` (rejecting invalid values loudly at startup) and per-view in `RunInspector` (`src/engine/config.rs`, `src/cli/parser.rs`).
+- Implemented `LiveRunRegistry`, `LiveVuTracker`, `compute_run_progress`, and `build_live_summary_from_store` (`src/metrics/live.rs`, `src/engine/manager.rs`, `src/engine/worker.rs`, `src/engine/data_source.rs`) streaming live `RunSummary` (`is_live`, `snapshot_at`, `live_interval`, `rolling_throughput_steps_per_sec`, cumulative metrics, latency percentiles, custom metrics, live host resources, VU states including `"Stopped"` on `stop_vu`, and `RunProgress` with phase, data-feed rows/remaining/%, and earlier-of-feed-or-duration ETA).
+- Added `run_live_snapshots` persistence (`SqlStore` SQLite + PostgreSQL `ON DELETE CASCADE` under global retention `--retention-ttl`/`--retention-max-runs`/`--retention-sweep-interval`), distributed worker `ShardLiveStateProto` heartbeat deltas (`proto/evento_cluster.proto`, `src/cluster/manager_grpc.rs`), `GET /api/v1/tests/runs/{run_id}/summary?live=true&interval=...`, SSE `GET /api/v1/tests/runs/{run_id}/stream`, bounded Prometheus gauges `evento_run_progress_ratio` and `evento_data_feed_rows_remaining` + Grafana dashboard panels (`deploy/grafana/evento-dashboard.json`), and live MCP `get_run_results` & `list_runs` output (`src/mcp/server.rs`).
+- Updated Admin UI (`RunInspector.tsx`, `RunsPage.tsx`, `App.tsx`) with SSE live card updates, `LIVE`/`STALE` badges, snapshot age ticker, interval selector, polling fallback on disconnect, `#run-progress-card`, and inline progress/ETA in `RunsPage`, verified with Vitest and `tests/profiling_and_live_telemetry_test.rs`.
 
 ### 28. Time-Series Graphs for Load Tests in Admin UI — DEFERRED
 - Deferred: Grafana dashboards already cover graphs (`deploy/grafana/evento-dashboard.json`). Do not build Admin UI charts for now.
@@ -159,85 +192,28 @@
 - Add `update`/`delete_data_source` tools with the active-run delete guard (`409 Conflict`).
 - Cover with `tests/mcp_data_sources_test.rs` runtime tests (5M-row CSV, Unicode, empty file, oversize, traversal attempt, duplicate name) and document in `DSL_SPECIFICATION.md` §MCP.
 
-### 30. Bug: `RunInspector` Does Not Re-Fetch `/summary` When a Run Transitions from `Running` to `Completed`
-- **Problem:** In `ui/src/components/RunInspector.tsx`, the `useEffect` that calls `fetchRunSummary`, `fetchRunResults`, and `fetchRunShards` depends only on `[run.run_id]`.
-- When an operator opens a run while `run.state` is `Running` (before `/summary` is populated or if `/summary` initially fails) and the run later finishes (`Completed`/`Failed`/`Cancelled`), `RunInspector` does not re-fetch `/summary`.
-- As a result, Run Duration shows `0 ms`, Throughput & Latency shows `0.00 steps/s` (`Total: 0`), Resource Usage shows `Resource samples not recorded`, and the VU Instances table stays stuck on the stale `Running`/`Pending` snapshot until the page is reloaded or the panel is reopened.
-- **Fix:** Include `run.state` (and/or `run.completed_at`) in the `useEffect` dependency array (or trigger a refresh when `run.state` transitions out of `Submitted`/`Running`), surface `/summary` fetch errors instead of swallowing them silently, and verify with a UI/integration test covering the `Running` → `Completed` transition.
+### 30. Bug: `RunInspector` Does Not Re-Fetch `/summary` When a Run Transitions from `Running` to `Completed` — COMPLETED
+- Fixed `ui/src/components/RunInspector.tsx` `useEffect` dependencies (`[run.run_id, stateInfo.isActive, run.completed_at]`) so terminal transitions re-fetch `/summary`, `/results`, and `/shards` in place without losing state or requiring a reload, surfaced `#run-summary-error-alert` instead of swallowing errors silently, added active-run polling in `App.tsx`, and verified with Vitest (`ui/src/components/RunInspector.test.tsx`).
 
-### 31. Runtime-Editable Server Concurrency Limits (`max_active_vus`, `max_concurrent_runs`) in Admin UI
-- **Problem:** `RunLimiter` stores `max_active_vus` (default `500`) and `max_concurrent_runs` (default `10`) as fixed startup values in `src/admin/server.rs`. Operators must restart `evento server` to raise or lower these limits, which interrupts active runs or monitoring.
-- Replace the plain `usize`/`u32` fields on `RunLimiter` with `AtomicUsize`/`AtomicU32` (preserving `Acquire`/`Release` ordering under `guard`) so limits can be updated safely at runtime without restarting.
-- Add `GET /api/v1/admin/settings/concurrency` and `PUT /api/v1/admin/settings/concurrency` (rejecting `0` or invalid values loudly with `400 Bad Request`, and never killing already-running runs if a limit is lowered below current active counts).
-- Expose a Server Settings panel in the Admin UI (and an optional MCP tool) showing current vs max `active_vus` and `active_runs` with inline edit controls, and update `evento_max_active_vus` / `evento_max_concurrent_runs` Prometheus gauges immediately.
-- Persist updated limits in the server store (with startup CLI flags / `EVENTO_MAX_ACTIVE_VUS` / `EVENTO_MAX_CONCURRENT_RUNS` taking explicit precedence when set) and cover with `tests/` runtime tests.
+### 31. Runtime-Editable Server Concurrency Limits (`max_active_vus`, `max_concurrent_runs`) in Admin UI — COMPLETED
+- Replaced plain `max_concurrent_runs` and `max_active_vus` fields on `RunLimiter` (`src/admin/server.rs`) with `AtomicUsize` / `AtomicU32` (`Acquire`/`Release` under `guard`), added `1..=10_000` / `1..=100_000` validation in `src/engine/config.rs` (including loud startup validation in `src/main.rs`), and allowed lowering below active counts without interrupting in-flight runs.
+- Added `server_settings` persistence (`SqlStore` SQLite + PostgreSQL in `src/engine/storage/sql_store.rs`), startup CLI/env override precedence (`init_limiter_from_store`), `5s` background multi-Manager sync (`sync_concurrency_limits_from_store`), fail-closed `PUT /api/v1/admin/settings/concurrency` (`503` on DB error, `400` on invalid input) and `GET /api/v1/admin/settings/concurrency` (`src/admin/api.rs`), immediate Prometheus gauge reflection (`src/admin/metrics.rs`), and MCP tools (`get_concurrency_limits`, `update_concurrency_limits` in `src/mcp/server.rs`).
+- Added the Dashboard **Server Concurrency Limits** card (`ui/src/pages/DashboardPage.tsx`, `ui/src/App.tsx`) showing live usage bars, source badge, `Over Limit` warning, inline edit form, and validation/error alerts, verified with Vitest (`ui/src/pages/DashboardPage.test.tsx`) and `tests/concurrency_limits_test.rs`.
 
-### 32. Standardized Run, Test Case & Suite Comparison with AI-Generated Inferences (Admin UI + REST + MCP)
-- **Problem:** Comparing two runs (for example, 400 VU vs 800 VU, or before/after Azure replica scaling), two versions of a test case, or two test suite runs currently requires manual inspection of separate JSON payloads or Admin UI screens.
-- **Standardized Comparison Model (`RunComparisonReport`):**
-  - Support comparing any two targets of the same kind: `(run_id_a, run_id_b)`, `(test_case_id_a[@version], test_case_id_b[@version])` (using latest or specified runs), or `(suite_run_id_a, suite_run_id_b)`.
-  - Compute structured deltas and percent changes across throughput (`throughput_steps_per_sec`), latency percentiles (`min`/`avg`/`p50`/`p95`/`p99`/`max`), error rate, `unrecovered_failures`, `custom_metrics` (including `by_dimension` breakdowns), `validation.business_rules`, VU states/latency distributions, and host `resources` (`avg_cpu_pct`, `peak_cpu_pct`, `avg_rss_mb`, `peak_rss_mb`, `net_rx_bytes`, `net_tx_bytes`).
-  - Highlight config/plan diffs (`virtual_users`, `ramp_up`, `duration`, `step_timeout`, `data_sources`, `mock_strategy`, endpoint/headers) and classify regressions vs improvements against configurable thresholds (for example, p95 regression > 20%, error rate delta > 1%).
-- **AI-Generated Inferences:**
-  - Generate structured, evidence-backed inferences (for example: backend saturation when throughput plateaus while VUs double and p95/p99 spikes; client-side CPU/RSS bottleneck; connect-timeout spike during ramp-up; status-code shift).
-  - Support deterministic rule-based bottleneck diagnostics by default (zero external dependency) plus an optional configurable LLM narrative summary when an AI provider is configured, with graceful fallback if the AI provider is unavailable or times out.
-- **REST API & MCP:**
-  - Add `POST /api/v1/tests/compare` (or `GET /api/v1/tests/compare?kind=run|test_case|suite&a=...&b=...`).
-  - Add MCP tool `compare_results` (`kind`: `run` | `test_case` | `suite`, `left_id`, `right_id`, optional `left_version`/`right_version`, optional `include_ai_summary`) returning the structured delta report and inferences.
-- **Admin UI:**
-  - Add a side-by-side **Compare** view accessible from the Runs list, Test Cases page, and Suites & Runs page, showing metric delta cards (green/red badges), config diff, custom-metric/business-rule comparison, and the AI Inferences panel, with JSON/Markdown export.
-- Cover with `tests/` runtime tests (run-vs-run, test-case-vs-test-case, suite-vs-suite, missing ID `404`, mismatched kinds `400`, AI provider fallback) and document in `DSL_SPECIFICATION.md` and `ARCHITECTURE.md`.
+### 32. Standardized Run, Test Case & Suite Comparison with AI-Generated Inferences (Admin UI + REST + MCP) — COMPLETED
+- Implemented generic `server_settings` persistence (`SqlStore` SQLite + PostgreSQL) and `src/metrics/ai_provider.rs` supporting runtime-configurable **Local Small LLM** (Ollama / llama.cpp / LM Studio, default `llama3.2:3b`), **External LLM** (OpenAI-compatible), and `disabled` modes, encrypting stored API keys with `Aes256GcmCipher` (`enc:v1:...`), masking keys as `"[REDACTED]"`, falling back to `EVENTO_AI_*` environment defaults, and validating connections via `/v1/chat/completions` / Ollama.
+- Implemented `src/metrics/compare.rs` producing `RunComparisonReport` across `run`, `test_case` (`id[@version]` + explicit `left_version`/`right_version` and `left_run_id`/`right_run_id` overrides with mismatch `400` and zero-run `404`), and `suite` (`suite_run_id` aggregate + per-member `added`/`removed`/`regressed`/`improved`/`unchanged` diffs), computing metric deltas, custom-metric/dimension diffs, business-rule diffs, VU/resource deltas, redacted `config_diffs`, deterministic bottleneck inferences, Markdown export (`render_comparison_markdown`), and redacted LLM narrative generation with graceful offline fallback.
+- Exposed authenticated REST endpoints (`POST`/`GET /api/v1/tests/compare`, `GET`/`PUT /api/v1/admin/settings/ai-provider`, `POST /api/v1/admin/settings/ai-provider/test` in `src/admin/api.rs`), MCP tool `compare_results` (`src/mcp/server.rs`), and the Admin UI **Compare** tab (`ui/src/pages/ComparePage.tsx`, `ui/src/components/AppShell.tsx`, `ui/src/App.tsx`) with one-click launchers from `RunsPage.tsx` and `TestCasesPage.tsx`, verified with Vitest (`ui/src/pages/ComparePage.test.tsx`) and `tests/compare_results_test.rs`.
 
-### 33. Zero-Memory Shuffling with Small-Domain Feistel Bijections (Cycle-Walking FPE)
-- **Academic basis:** Format-Preserving Encryption and cycle-walking Feistel networks (Black & Rogaway, *Ciphers with Arbitrary Finite Domains*; Bellare et al., *Format-Preserving Encryption*), and bijective shuffling (*Bandwidth-Optimal Random Shuffling*).
-- **Problem (current code, `src/engine/mapped_data_source.rs`):** `MappedSchedule` allocates heap arrays to shuffle rows:
-  - `sample_size` uses `rand::seq::index::sample` and copies the chosen spans into `sampled_spans: Vec<RowSpan>` (16 bytes per row: 16 MB for 1M rows).
-  - When `sample_size` is not set, `source.spans().to_vec()` copies the full span table (80 MB for 5M rows).
-  - `max_uses` with `shuffle`/`random` builds `bounded_order: Vec<u32>` of `sample_size × max_uses` entries and runs Fisher-Yates.
-  - `shuffle` without `max_uses` rebuilds `EpochShuffleCache.order: Vec<u32>` (one entry per row) at every epoch boundary.
-  - On HA failover, the Secondary Manager must rebuild and reshuffle these arrays before it can continue from `next_cursor`.
-- **Technique:** Treat a shuffle of `N` items as a keyed bijection `f_K: {0..N-1} → {0..N-1}`.
-  - Use a 4-round balanced Feistel network over the smallest even-bit domain `2^(2h) ≥ N`, so the domain is less than `4N`.
-  - Apply cycle-walking: re-encrypt until the output is `< N`. The walk always ends, because the permutation cycle that holds the input returns to `[0, N)`. The expected number of encryptions is at most 4.
-  - Derive round keys from `(rng_seed, schedule_version, epoch)`. Use a fast keyed round function (for example, SipHash-1-3 or a splitmix64/wyhash mixer over ChaCha8-derived keys).
-  - Each lookup takes `O(1)` expected time and `O(1)` memory, with zero heap allocation.
-- **Application in `evento`:**
-  - `sample_size` without replacement: row for sample slot `i` = `f_K(i)` for `i < sample_size`. Every output is unique because `f_K` is a bijection. Remove the `sampled_spans` copy.
-  - `shuffle` per epoch: dispatch cursor `c` → row = `f_K(g_{K,epoch}(c mod k))`, where `g` is a second Feistel permutation over `[0, k)`. Remove `EpochShuffleCache`.
-  - `max_uses` with `shuffle`/`random`: permute `[0, k × max_uses)` and map `p → p mod k`. Each sampled row is then used exactly `max_uses` times. Remove `bounded_order`.
-  - `random` without `max_uses`: keep the current per-cursor derived-seed draw. It is already `O(1)`.
-  - Instant HA failover: the Secondary Manager builds the Feistel key from `rng_seed` and evaluates `f_K(next_cursor)` at once. It does not rebuild or reshuffle arrays.
-  - Optional: `LeaseDataBatch` sends cursor ranges only, and Workers compute the row indices locally. This makes the gRPC lease messages smaller.
-- **Memory saved (5M rows, `sample_size: 1000000`, `max_uses: 1`):** about 16 MB `sampled_spans` + 4 MB `bounded_order` + the temporary `index::sample` buffer (up to about 20 MB) → 0 bytes. With no `sample_size`, the 80 MB span copy and the 20 MB epoch array → 0 bytes.
-- **Edge cases and requirements:**
-  - **No backward compatibility (decision 2026-12-13):** Evento has made no public stability promise yet. Replace the ChaCha8 + Fisher-Yates schedule completely, and remove the old code paths. The same `seed` selects different rows after the upgrade. Do not keep a `schedule_algorithm` version field or a mixed-version failover path. All Managers in a cluster must run the same version. State in the release notes that `seed` values from earlier versions give different rows.
-  - **`sequential` + `sample_size` (decision 2026-12-13):** Unordered output is acceptable. Do not sort the sample, and do not keep a sorted `Vec<u32>`. `sequential` with `sample_size` dispatches the sampled rows in Feistel slot order (`f_K(0), f_K(1), …`), which is deterministic for a given `seed` but not in file order. `sequential` without `sample_size` keeps file order (identity mapping, no Feistel). Document this in `DSL_SPECIFICATION.md` §4.2.
-  - **Randomness quality:** `f_K` is a pseudorandom permutation from a keyed family. It is not drawn uniformly from all `N!` permutations. This is enough for load-test data feeds. Do not use it for statistical or security purposes. Document this.
-  - Handle `N = 1`, `N = 2`, `N` an exact power of 4, `N` just above a power of 4 (worst-case cycle-walk), `N` near `u32::MAX` and above it (use `u64` domains), and `sample_size > N` (clamp, as now).
-- **Validation:** Add property tests (`proptest`) that check the bijection (no duplicates, full coverage) for many `N` values. Add a chi-square uniformity check for the position of each index. Add `criterion` benchmarks against the current Fisher-Yates path. Add `tests/` runtime tests: multi-VU `RunManager` runs with zero duplicate rows, and HA failover mid-run with no duplicates or drift in `max_uses`. Remove or rewrite existing tests that assert the old ChaCha8 + Fisher-Yates row order.
-- Update `DSL_SPECIFICATION.md` §4.2 (sampling semantics, unordered `sequential` + `sample_size`, and the note that `seed` gives the same rows only within the same Evento version) and `ARCHITECTURE.md`.
+### 33. Zero-Memory Shuffling with Small-Domain Feistel Bijections (Cycle-Walking FPE) — COMPLETED
+- Implemented `FeistelPermutation` and `FeistelSchedule` in `src/engine/feistel.rs` using Stafford SplitMix64 round mixing over `2^(2h) >= N` (`4` rounds for `half_bits >= 4`, `6` for `half_bits == 3`, and `10` for `half_bits <= 2`) with cycle-walking onto `[0, N)` for `N` from `1` up to `u64::MAX`, eliminating heap arrays (`sampled_spans`, `bounded_order`, `EpochShuffleCache`, `ShuffleDeck`), removing `rand_chacha` from `[dependencies]`, and using unbiased Lemire 128-bit range draws for unbounded `SamplingMode::Random`.
+- Unified both `MappedSchedule` (`src/engine/mapped_data_source.rs`) and `LoadedTabularSource` (`src/engine/data_source.rs`) on `FeistelSchedule` (preserving file order for `sequential` without `sample_size` and deterministic Feistel slot order for `sequential` + `sample_size`), keeping `RowSpanProto` batches in `LeaseDataBatch` so Primary and Secondary Managers resume at `O(1)` cost from persisted `(rng_seed, next_cursor)` with zero array rebuilds.
+- Added `proptest` bijection/schedule verification and chi-square uniformity tests in `src/engine/feistel.rs`, Criterion baseline benchmarks (`benches/feistel_schedule_bench.rs`), multi-VU wire HTTP + HA Manager crash-failover tests (`tests/feistel_schedule_test.rs`), and updated `DSL_SPECIFICATION.md` §4.2 and `ARCHITECTURE.md` (noting keyed pseudorandom permutation scope and version-scoped `seed` determinism).
 
-### 34. Elias-Fano Quasi-Succinct Byte-Offset Index for `MappedDataSource` (+ On-Disk Sidecar)
-- **Academic basis:** Sebastiano Vigna, *Quasi-Succinct Indices*, and Elias-Fano compression of monotone sequences.
-- **Problem (current code):** `MappedDataSource.spans: Vec<RowSpan>` stores `RowSpan { start: u64, len: u32 }`. With alignment, this is 16 bytes per row: 80 MB for 5M rows. Every Manager restart, Secondary Manager cache hydration, and Worker cache load also repeats a full single-pass scan of the CSV/JSON file to rebuild the index.
-- **Technique:** Row start offsets increase strictly (`0 ≤ x_0 < x_1 < … < x_{n-1} ≤ U`). Elias-Fano encoding splits each offset into packed lower bits and a unary upper-bit vector with broadword `select` support. It uses about `2 + ⌈log2(U/n)⌉` bits per row, near the information-theoretic lower bound, and keeps `O(1)` random access (`select(i)`).
-- **Expected sizes:**
-  - 5M rows, about 1 GB file (about 200 bytes per row): 80 MB → about 6 MB (`2 + 8 = 10` bits per row).
-  - Current `loadtest_keys_5m` dataset (5M rows, 126 MB, about 25 bytes per row): 80 MB → about 4.4 MB (`2 + 5 = 7` bits per row).
-- **Design:**
-  - **CSV:** Encode the start offsets only. Get the end of row `i` from `start(i+1)`, minus the line terminator. Handle `\n` and `\r\n` line endings, quoted fields with embedded newlines (take offsets from the `csv` parser, not from a newline scan), a last row without a trailing newline, trailing blank lines, and a header row.
-  - **JSON array / NDJSON:** The ends cannot be derived (commas, whitespace). Encode the interleaved sequence `[s_0, e_0, s_1, e_1, …]` as one non-decreasing Elias-Fano sequence (`2n` elements).
-  - Use the Elias-Fano iterator for contiguous lease batches, and `select(i)` for random/Feistel access (item 33).
-  - **Crate choice:** Evaluate `sux` (Vigna's Rust implementation) and `sucds` (`EliasFano`). Compare `select` latency, build time, serialization support, and maintenance status. License rule (decision 2026-12-13): any OSI-approved open-source license is allowed. No specific license is required.
-- **On-disk sidecar index:**
-  - At upload time (`POST /api/v1/data-sources`), build `<sha256>.ef.v1` and store it in the same `FeedStore` backend as the dataset (`file://`, `s3://`, `az://`), with the same `0444` immutability.
-  - Sidecar header: magic bytes, format version, dataset SHA-256, row count, header row offset, line-ending flags, and a checksum of the sidecar.
-  - Record `index_format` and the sidecar size in the `data_sources` table.
-  - Manager restarts, Secondary Manager hydration, and Workers load the sidecar and skip the CSV scan. `StreamDataSource` also streams the sidecar to Workers.
-- **Graceful degradation:** If the sidecar is missing, corrupt, has a wrong SHA-256, or has an unknown format version, rebuild the index with a single-pass scan, log a warning, and increment a metric. Never fail the run because of the sidecar alone. Rewrite the sidecar only through the atomic rename path.
-- **Observability:** Add `evento_data_feed_index_bytes{format}` (`raw` | `elias_fano`), `evento_data_feed_index_build_seconds`, and `evento_data_feed_sidecar_total{result}` (`hit`, `miss`, `corrupt`, `version_mismatch`). Show the index format and index size in `inspect_data_source` and in the Admin UI `DataSourcesPage.tsx`.
-- **Validation:** `criterion` benchmarks for `select` latency compared with `Vec<RowSpan>` (it must not lower the dispatch rate at the target RPS). Exact round-trip equality tests between the raw spans and the Elias-Fano spans for CSV (LF, CRLF, quoted multiline fields, Unicode, no trailing newline), JSON arrays, and NDJSON. Sidecar corruption, truncation, and version-mismatch tests. `tests/` runtime tests that run `RunManager` from a sidecar-loaded dataset, including HA failover and Worker cache hydration.
-- Update `DSL_SPECIFICATION.md` §4.2 and `ARCHITECTURE.md`.
+### 34. Elias-Fano Quasi-Succinct Byte-Offset Index for `MappedDataSource` (+ On-Disk Sidecar) — COMPLETED
+- Implemented pure-Rust broadword Elias-Fano indexing (`src/engine/elias_fano.rs`: `EliasFano`, `select_in_word` 6-step halving, `select_samples` + `select_overflow`, `get_pair`, `SpanEncoding::CsvContiguousStarts` for contiguous CSV and `InterleavedStartEnd` for JSON/NDJSON/gapped CSV) and replaced `Vec<RowSpan>` inside `MappedDataSource` (`src/engine/mapped_data_source.rs`) with `EliasFanoSpanIndex` and a contiguous `iter_spans` fast path for sequential slices.
+- Added the portable checksummed `<sha256>.ef.v1` sidecar format (`EVEFIDX\0` header, `has_header`/line flags, dataset SHA-256 & byte size, headers JSON, trailing SHA-256), `FeedBlobStore` / `FeedStore` persistence & remote hydration (`src/engine/feed_store.rs`), self-healing fallback on miss/corrupt/version mismatch (without clobbering headerless `has_header: false` runs or writing to read-only mounts), gRPC `StreamDataSource(sidecar: true)` Worker hydration (`proto/evento_cluster.proto`, `src/cluster/manager_grpc.rs`, `src/cluster/worker_agent.rs`), and SQLite/PostgreSQL `data_sources.{index_format, index_byte_size}` migrations (`src/engine/storage/sql_store.rs`).
+- Exposed `evento_data_feed_index_bytes{format}`, `evento_data_feed_index_build_seconds`, and `evento_data_feed_sidecar_total{result}` Prometheus metrics (`src/admin/metrics.rs`), `index_format`/`index_byte_size` in REST/MCP (`src/admin/data_sources_api.rs`, `src/mcp/data_sources.rs`) and Admin UI (`ui/src/pages/DataSourcesPage.tsx`, `ui/src/pages/DataSourcesPage.test.tsx`), Criterion benchmarks (`benches/elias_fano_index_bench.rs`), runtime tests (`tests/elias_fano_sidecar_test.rs`), and updated `DSL_SPECIFICATION.md` §4.2 and `ARCHITECTURE.md`.
 
 ### 35. Geometric / Exponential Skip Reservoir Sampling for Streaming Feeds — DEFERRED
 - **Status:** DEFERRED. Do not implement now. Do items 33 and 34 first.
@@ -251,15 +227,11 @@
   - Deterministic HA: the same `seed` over the same immutable object (same SHA-256) must give the same sample. Persist the sampled offsets (an Elias-Fano index of `k` offsets, item 34) after the first pass, so failover does not repeat the stream read.
   - A single pass still reads the stream bytes. The skips save random draws and parsing work, not network transfer, unless the source supports HTTP range reads.
 
-### 36. Readable, Deduplicated Run Failure Summary & Pass/Fail Breakdown in Admin UI
-- **Problem:** When multiple VUs fail or panic during a load test, `RunManager` joins every VU error string with `; ` into `RunState::Failed(String)`. `RunInspector.tsx` renders this raw string in both the header and the `Run Failed` alert box, producing a wall of repeated text that is hard to read and hides how many VUs and steps succeeded versus failed.
-- **Structured & Deduplicated Failure Summary:**
-  - Group identical or normalized error signatures (for example, stripping per-VU/task IDs and iteration numbers) into `(signature, count, affected_vu_count, sample_vu_ids, first_seen, last_seen)`.
-  - Cap the top-level `RunState::Failed` message (for example, top 3 unique error groups with counts and a concise summary such as `82/100 VUs failed (94,120/95,000 steps passed)`), while keeping full per-error-group details in `RunSummary.failures`.
-- **Admin UI (`RunInspector.tsx`):**
-  - Show a compact one-line failure headline in the header (no multi-line overflow).
-  - In the `Run Failed` banner, show a clear **Pass vs Fail** breakdown first (`VUs: X completed / Y failed`, `Steps: A passed / B failed (C% success)`), followed by a collapsible, deduplicated table/list of unique error signatures with occurrence counts and sample VU IDs.
-- Cover with `tests/` runtime tests (100-VU failure grouping, mixed pass/fail counts, single-line header truncation) and UI component tests.
+### 36. Readable, Deduplicated Run Failure Summary & Pass/Fail Breakdown in Admin UI — COMPLETED
+- Implemented `FailureGroup`, `FailureGroupAggregator` (`MAX_FAILURE_GROUPS = 200` + `"Other errors (<N> distinct)"` overflow, UUID/hex/IPv4/IPv6 port/VU/iter/Tokio-task normalization with status-code and diagnostic preservation, `scrub_secret_substrings` safety), and single-line capped `format_run_failed_headline` (`X/Y VUs failed (A/B steps passed)` + up to 3 prioritized groups + `+M more error group(s)`) in `src/metrics/failure_summary.rs`.
+- Wired `RunSummary.failure_groups` across all `trace_mode` settings (`full`, `failures_only`, `off`), `summarize_results_with_meta` (`src/metrics/mod.rs`), `StepTelemetryCollector` (`src/metrics/collector.rs`), `RunManager::execute` & `execute_shard_stateless` (`src/engine/manager.rs`, including non-step VU timeouts/panics, circuit breaker trips, and business rules without double-counting), live & terminal distributed gRPC shards (`proto/evento_cluster.proto`, `src/cluster/proto.rs`, `src/cluster/worker_agent.rs`, `src/cluster/manager_grpc.rs`, `src/metrics/live.rs`), and suite summary aggregation (`src/metrics/compare.rs`).
+- Updated Admin UI (`ui/src/api/types.ts`, `ui/src/lib/format.ts`, `ui/src/components/RunInspector.tsx`) with single-line header truncation, a prominent `#run-failure-summary-banner` showing Pass vs Fail VU/step counts + proportional bar, a collapsible deduplicated error signature table (expanded for `<= 3` groups, collapsed for `> 3`) with clickable sample VU chips, and client-side legacy `; `-joined string deduplication.
+- Covered in `tests/failure_summary_test.rs` (100-VU mixed pass/fail wire HTTP under `trace_mode: off` & `failures_only`, hard timeouts, business rules, secret scrubbing, and `/api/v1/tests/runs/{id}/summary` REST API), `ui/src/components/RunInspector.test.tsx`, `DSL_SPECIFICATION.md` (§3.5, §10.1), and `ARCHITECTURE.md`.
 
 ### 37. Bug: `can call blocking only when running on the multi-threaded runtime` Panic in `evento server` (LDAP / `RunManager`) — COMPLETED
 - **Problem:** Running `LDAP Stress - 100 VU` (`bd9dc8c0`) inside `evento server` panicked across VUs with `task ... panicked with message "can call blocking only when running on the multi-threaded runtime"`.
@@ -268,3 +240,56 @@
   - Captured and threaded a multi-threaded Tokio `run_runtime: tokio::runtime::Handle` through `AppState` (`src/admin/server.rs`), `TestExecutionContext` (`src/testcases/suite_runner.rs`), `src/admin/api.rs` (`/api/v1/tests/run`, `/api/v1/runs/{id}/replay`), `src/admin/testcases_api.rs`, `src/mcp/server.rs`, `src/mcp/testcases.rs`, and `src/cli/testcases.rs`.
   - Audited and hardened `src/engine/ldap.rs` with `resolve_ldap_pool` (for `search` and `ping`) and `collect_search_entries_pooled` (offloading `simple-ldap` `streaming_search` onto `multi_thread_runtime_handle()` across both `search` and search-then-bind `authenticate` whenever invoked from a `current_thread` runtime).
 - Covered in `tests/ldap_actix_runtime_test.rs` (100-VU LDAP stress, mid-stream `StreamDropWrapper` timeouts, replay, and managed TestCase run through real multi-worker `actix_web::HttpServer`, plus direct `current_thread` `LdapExecutor` and `RunManager` tests).
+
+### 38. Poll Timeout and Run Limit Diagnostics
+
+**Requirement**
+
+Evento must report why a poll timed out and when a client can retry a submission rejected for capacity.
+
+**Acceptance criteria**
+
+1. Include the step name, failed `poll.until` assertion, and last observed value in the run result when a poll times out.
+2. Distinguish a missing value from a JSON `null` value or a request that received no response.
+3. Include the attempt count, elapsed time, and limit that ended the poll.
+4. Show the poll diagnostics in Admin run details and MCP `get_run_results`.
+5. Return a structured error with the limit name, current usage, configured limit, and suggested retry delay after a capacity rejection.
+6. Return HTTP 429 with a `Retry-After` header from the Admin API.
+7. Include the same retry delay in the MCP `run_test` error.
+8. Create zero run records for a submission rejected for capacity.
+
+**RDT example**
+
+For `json.workflowExecutionInfo.status == "Completed"`, report `Running` if that was the last observed status.
+When usage reaches 10 of 10 concurrent runs, return the run limit and a suggested retry delay.
+
+### 39. Admin UI Page Titles, Tables, Cards & Theme Styling
+
+**Requirement**
+
+Update the Evento Admin UI page titles, refresh controls, tabs, tables, health cards, concurrency card, charts, typography, and theme styling.
+
+**Acceptance criteria**
+
+1. On Compare, Test Cases, and Data Sources, show the active page in the top bar. Use the breadcrumb form `Evento / Compare`, `Evento / Test Cases`, and `Evento / Data Sources`.
+2. Remove the duplicate large page title and subtitle blocks from the bodies of those three pages. Preserve essential page controls and guidance.
+3. Keep one Refresh button in the global top bar on Test Cases and Data Sources. Remove each duplicate page-level Refresh button.
+4. Render Test Cases and Profiles & Connections tabs as an underline bar with `border-bottom: 1px solid var(--border-subtle)`. Use a 2px active indicator in `var(--accent-primary)`.
+5. Set Test Executions table row height between 44px and 48px.
+6. Render each REPLAY control as a ghost icon. Set its default opacity to 0.7 and its hover opacity to 1. Remove its orange-tinted square background.
+7. Render System health, Server concurrency limits, and System metrics headings in sentence case, at 13px, font weight 600, and `var(--text-secondary)).
+8. Use tabular numerals for metric readouts, uptime, limits, and chart axes.
+9. Replace filled health status badges with 6px circular status dots and 12px medium-weight text in `var(--text-secondary)`. Use `var(--status-success)` or `var(--status-info)` for the dot color as appropriate.
+10. Use `16px 20px` padding for each top health card.
+11. Remove the inner gray wrapper and nested bordered metric cards from Server concurrency limits.
+12. Place both concurrency metrics in a two-column grid with a 32px gap and one vertical divider after the left column.
+13. Show `source: default` as 12px inline muted text next to the card title.
+14. Style metric labels at 11px, uppercase, with 0.05em letter spacing and secondary text color.
+15. Style the current count at 24px and weight 700. Style the cap at 14px, normal weight, muted color, and align it to the count baseline.
+16. Use a 6px progress bar with a subtle surface track and 4px radius. Set the fill to accent below 70%, warning from 70% through 89%, and danger at 90% or above.
+17. Display memory in GB. Keep the primary value, subtitle, and Y-axis in consistent units.
+18. Show four or five evenly spaced X-axis timestamp labels in 12px muted text.
+19. Read chart grid and stroke colors from `--chart-grid`, `--chart-cpu`, and `--chart-memory`. Update them when the theme changes.
+20. Use native CSS custom properties with `data-theme="dark"` on the HTML element, or use the existing Tailwind dark mode if configured. Add no UI libraries.
+21. Remove card and container box shadows. Use a 1px `var(--border-subtle)` border for structural separation.
+22. Use 8px radii for outer cards and containers. Use 4px radii for buttons, badges, and progress bars. Keep radii of 12px or more only for toggle switches and status dots.

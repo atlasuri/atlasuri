@@ -52,11 +52,14 @@ message DataFeedManifest {
   uint64 byte_size = 4;
   uint32 lease_batch_size = 5;
   string on_exhausted = 6;
+  bool headerless = 7;
+  string columns_json = 8;
 }
 
 message DataSourceStreamRequest {
   string sha256 = 1;
   uint64 offset_bytes = 2;
+  bool sidecar = 3;
 }
 
 message DataChunk {
@@ -87,6 +90,10 @@ message WorkerFeedMetricsDelta {
   uint64 cache_hit_local = 2;
   uint64 cache_miss = 3;
   uint64 stream_rx_bytes = 4;
+  uint64 sidecar_hit = 5;
+  uint64 sidecar_miss = 6;
+  uint64 sidecar_corrupt = 7;
+  uint64 sidecar_version_mismatch = 8;
 }
 
 message ClaimShardResponse {
@@ -137,6 +144,16 @@ message StepTraceProto {
   string result_json = 11;
 }
 
+message ShardLiveStateProto {
+  string run_id = 1;
+  string shard_id = 2;
+  string vu_stats_json = 3;
+  string resource_stats_json = 4;
+  map<string, uint64> skip_reasons = 5;
+  bool step_traces_truncated = 6;
+  string failure_groups_json = 7;
+}
+
 message HeartbeatAndReportRequest {
   string worker_id = 1;
   uint32 active_vus = 2;
@@ -151,6 +168,7 @@ message HeartbeatAndReportRequest {
   repeated MetricBucketProto metric_buckets = 11;
   repeated StepTraceProto step_traces = 12;
   WorkerFeedMetricsDelta feed_metrics = 13;
+  repeated ShardLiveStateProto shard_live_states = 14;
 }
 
 message ShardCommand {
@@ -178,6 +196,7 @@ message CompleteShardRequest {
   repeated StepTraceProto final_step_traces = 11;
   map<string, uint64> skip_reasons = 12;
   WorkerFeedMetricsDelta feed_metrics = 13;
+  string failure_groups_json = 14;
 }
 
 message CompleteShardResponse {

@@ -588,6 +588,7 @@ scenario:
             final_metric_buckets: Vec::new(),
             final_step_traces: Vec::new(),
             feed_metrics: None,
+            failure_groups_json: String::new(),
         })
         .await
         .unwrap();
@@ -1234,6 +1235,7 @@ async fn test_cluster_topology_rest_shards_prometheus_and_mcp() {
             mcp_server: "Disabled".to_string(),
             uptime_seconds: 12,
             version: env!("CARGO_PKG_VERSION").to_string(),
+            live_stats_interval: "1m".to_string(),
         })),
         metrics_history: Arc::new(RwLock::new(VecDeque::new())),
         feed_store: Arc::new(
@@ -1249,6 +1251,8 @@ async fn test_cluster_topology_rest_shards_prometheus_and_mcp() {
         retention_max_runs: None,
         distributed_dispatch: false,
         run_runtime: evento::engine::manager::multi_thread_runtime_handle(),
+        live_stats_interval: evento::engine::config::LiveStatsInterval::OneMinute,
+        live_registry: Arc::new(evento::metrics::LiveRunRegistry::new()),
     });
     let app =
         test::init_service(App::new().app_data(state).configure(configure_admin_routes)).await;

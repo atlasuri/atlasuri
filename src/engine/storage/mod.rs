@@ -151,6 +151,10 @@ pub struct RunArtifactRecord {
     pub uncompressed_size: usize,
 }
 
+fn default_index_format() -> String {
+    "elias_fano".to_string()
+}
+
 /// Registered content-addressed dataset metadata row inside `data_sources`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DataSourceRecord {
@@ -164,6 +168,10 @@ pub struct DataSourceRecord {
     pub byte_size: u64,
     pub headers_json: String,
     pub tags_json: String,
+    #[serde(default = "default_index_format")]
+    pub index_format: String,
+    #[serde(default)]
+    pub index_byte_size: u64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

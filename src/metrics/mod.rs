@@ -1,15 +1,41 @@
+pub mod ai_provider;
 pub mod collector;
+pub mod compare;
+pub mod failure_summary;
+pub mod live;
 
+pub use ai_provider::{
+    AiProviderMode, AiProviderSettingsView, AiProviderTestResult, AiSettingsError,
+    EffectiveAiProviderConfig, UpdateAiProviderSettingsRequest, load_ai_provider_settings,
+    resolve_ai_provider_candidate, save_ai_provider_settings, test_ai_provider_connection,
+};
 pub use collector::{
     CustomMetricDelta, CustomMetricDimensionDelta, MAX_CUSTOM_METRIC_DIMENSIONS,
     MAX_FAILURE_SAMPLES_PER_SIGNATURE, MAX_STORED_TRACES_PER_RUN, SerializedMetricBucket,
     StepTelemetryCollector, TraceMode,
 };
+pub use compare::{
+    AiNarrativeSummary, BusinessRuleDiff, CompareError, CompareRequest, ComparisonInference,
+    ComparisonKind, ComparisonTargetMeta, ComparisonThresholds, ConfigDiffEntry, CustomMetricDiff,
+    MetricClassification, MetricDelta, RunComparisonReport, SuiteMemberComparison,
+    VuComparisonSummary, compare_targets, render_comparison_markdown,
+};
+pub use failure_summary::{
+    FailureGroup, FailureGroupAggregator, MAX_FAILURE_GROUPS, MAX_FAILURE_SIGNATURE_LEN,
+    MAX_RUN_FAILED_HEADLINE_LEN, MAX_SAMPLE_VU_IDS, TOP_HEADLINE_GROUPS,
+    format_run_failed_headline, format_with_commas, normalize_failure_message,
+    sanitize_single_line_headline,
+};
+pub use live::{
+    ActiveLiveRun, LiveRunRegistry, LiveShardHandle, LiveVuTracker, ResourceSnapshotFn,
+    ShardLiveMetaArtifact, build_live_summary_from_store, compute_run_progress,
+    refresh_active_runs_live_telemetry, summarize_vu_states,
+};
 
 use crate::dsl::dsl_parser::BusinessRule;
 use crate::engine::state::{
     BusinessRuleResult, CustomMetricDimensionSummary, CustomMetricSummary, ResourceUsageStats,
-    RunOperationalStats, StepResult, StepStatus, VuStats,
+    RunOperationalStats, RunProgress, StepResult, StepStatus, VuStats,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -44,6 +70,8 @@ pub struct RunSummary {
     pub p99_latency_ms: u64,
     pub max_latency_ms: u64,
     pub failures: Vec<FailureDetail>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failure_groups: Vec<FailureGroup>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -68,6 +96,16 @@ pub struct RunSummary {
     pub secret_variable_names: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub step_traces_truncated: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_live: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_interval: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rolling_throughput_steps_per_sec: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<RunProgress>,
 }
 
 /// Computes step latency/error metrics without run-level operational metadata.
@@ -128,6 +166,7 @@ pub fn summarize_results_with_meta(
             p99_latency_ms: 0,
             max_latency_ms: 0,
             failures: Vec::new(),
+            failure_groups: Vec::new(),
             started_at,
             completed_at,
             elapsed_ms,
@@ -140,6 +179,11 @@ pub fn summarize_results_with_meta(
             resolved_global_variables,
             secret_variable_names,
             step_traces_truncated,
+            is_live: false,
+            snapshot_at: None,
+            live_interval: None,
+            rolling_throughput_steps_per_sec: None,
+            progress: None,
         };
     }
 
@@ -148,6 +192,7 @@ pub fn summarize_results_with_meta(
     let mut latencies = Vec::with_capacity(results.len());
     let mut sum_latency: u128 = 0;
     let mut failures = Vec::new();
+    let mut failure_agg = FailureGroupAggregator::default();
     let mut latest_attempts: HashMap<(u32, u64, String), (u32, bool)> = HashMap::new();
     let mut metric_accumulators: BTreeMap<String, MetricAcc> = BTreeMap::new();
 
@@ -160,12 +205,19 @@ pub fn summarize_results_with_meta(
             }
             StepStatus::Failed(reason) => {
                 failed_steps += 1;
+                let step_label = if res.step_name.is_empty() {
+                    res.task_id.clone()
+                } else {
+                    res.step_name.clone()
+                };
+                failure_agg.record(
+                    Some(&step_label),
+                    reason,
+                    Some(res.vu_id),
+                    Some(res.executed_at),
+                );
                 failures.push(FailureDetail {
-                    step_name: if res.step_name.is_empty() {
-                        res.task_id.clone()
-                    } else {
-                        res.step_name.clone()
-                    },
+                    step_name: step_label,
                     task_id: res.task_id.clone(),
                     vu_id: res.vu_id,
                     retry_attempt: res.retry_attempt,
@@ -228,6 +280,7 @@ pub fn summarize_results_with_meta(
         p99_latency_ms: percentile(&latencies, 0.99),
         max_latency_ms,
         failures,
+        failure_groups: failure_agg.to_groups(),
         started_at,
         completed_at,
         elapsed_ms,
@@ -240,6 +293,11 @@ pub fn summarize_results_with_meta(
         resolved_global_variables,
         secret_variable_names,
         step_traces_truncated,
+        is_live: false,
+        snapshot_at: None,
+        live_interval: None,
+        rolling_throughput_steps_per_sec: None,
+        progress: None,
     }
 }
 
@@ -616,6 +674,7 @@ mod tests {
             step_name: step_name.to_string(),
             retry_attempt,
             status,
+            failure_class: None,
             latency_ms,
             executed_at: Utc::now(),
             request: None,

@@ -275,6 +275,7 @@ fn spawn_actix_admin_server(
             mcp_server: "Disabled".to_string(),
             uptime_seconds: 1,
             version: env!("CARGO_PKG_VERSION").to_string(),
+            live_stats_interval: "1m".to_string(),
         })),
         metrics_history: Arc::new(RwLock::new(VecDeque::<SystemMetricSnapshot>::new())),
         store: Arc::clone(&store),
@@ -288,6 +289,8 @@ fn spawn_actix_admin_server(
         retention_max_runs: None,
         distributed_dispatch: false,
         run_runtime,
+        live_stats_interval: evento::engine::config::LiveStatsInterval::OneMinute,
+        live_registry: Arc::new(evento::metrics::LiveRunRegistry::new()),
     });
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

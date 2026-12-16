@@ -200,6 +200,57 @@
       ],
       "title": "Data Feed gRPC Stream Throughput (TX / RX)",
       "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 24 },
+      "id": 20,
+      "panels": [],
+      "title": "Live Run Progress & Data Feed Burn-Down",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 25 },
+      "id": 21,
+      "targets": [
+        {
+          "expr": "evento_run_progress_ratio",
+          "legendFormat": "{{namespace}} ({{env}})",
+          "refId": "A"
+        }
+      ],
+      "title": "Active Run Progress",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 25 },
+      "id": 22,
+      "targets": [
+        {
+          "expr": "evento_data_feed_rows_remaining",
+          "legendFormat": "{{namespace}} / {{source}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Data Feed Rows Remaining (Active Runs)",
+      "type": "timeseries"
     }
   ],
   "refresh": "10s",

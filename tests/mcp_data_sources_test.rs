@@ -70,6 +70,7 @@ fn build_mcp_backend_and_app_state(
             mcp_server: "Green (:8090)".to_string(),
             uptime_seconds: 10,
             version: env!("CARGO_PKG_VERSION").to_string(),
+            live_stats_interval: "1m".to_string(),
         })),
         metrics_history: Arc::new(RwLock::new(VecDeque::<SystemMetricSnapshot>::new())),
         store: Arc::clone(&store),
@@ -83,6 +84,8 @@ fn build_mcp_backend_and_app_state(
         retention_max_runs: None,
         distributed_dispatch: false,
         run_runtime: evento::engine::manager::multi_thread_runtime_handle(),
+        live_stats_interval: evento::engine::config::LiveStatsInterval::OneMinute,
+        live_registry: Arc::new(evento::metrics::LiveRunRegistry::new()),
     });
 
     (backend, state, store, feed_store)
@@ -135,6 +138,8 @@ async fn test_mcp_data_source_discovery_inspect_cap_and_compilable_suggestion() 
             byte_size: ingested_csv.byte_size,
             headers_json: serde_json::to_string(&ingested_csv.headers).unwrap(),
             tags_json: r#"["prod","customers"]"#.to_string(),
+            index_format: ingested_csv.index_format.clone(),
+            index_byte_size: ingested_csv.index_byte_size,
             created_at: now,
             updated_at: now,
         })
@@ -153,6 +158,8 @@ async fn test_mcp_data_source_discovery_inspect_cap_and_compilable_suggestion() 
             byte_size: ingested_json.byte_size,
             headers_json: serde_json::to_string(&ingested_json.headers).unwrap(),
             tags_json: r#"["staging"]"#.to_string(),
+            index_format: ingested_json.index_format.clone(),
+            index_byte_size: ingested_json.index_byte_size,
             created_at: now,
             updated_at: now,
         })

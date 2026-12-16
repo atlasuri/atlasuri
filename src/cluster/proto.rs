@@ -93,6 +93,10 @@ pub struct DataFeedManifest {
     pub lease_batch_size: u32,
     #[prost(string, tag = "6")]
     pub on_exhausted: String,
+    #[prost(bool, tag = "7")]
+    pub headerless: bool,
+    #[prost(string, tag = "8")]
+    pub columns_json: String,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -101,6 +105,8 @@ pub struct DataSourceStreamRequest {
     pub sha256: String,
     #[prost(uint64, tag = "2")]
     pub offset_bytes: u64,
+    #[prost(bool, tag = "3")]
+    pub sidecar: bool,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -151,6 +157,14 @@ pub struct WorkerFeedMetricsDelta {
     pub cache_miss: u64,
     #[prost(uint64, tag = "4")]
     pub stream_rx_bytes: u64,
+    #[prost(uint64, tag = "5")]
+    pub sidecar_hit: u64,
+    #[prost(uint64, tag = "6")]
+    pub sidecar_miss: u64,
+    #[prost(uint64, tag = "7")]
+    pub sidecar_corrupt: u64,
+    #[prost(uint64, tag = "8")]
+    pub sidecar_version_mismatch: u64,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -244,6 +258,24 @@ pub struct StepTraceProto {
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ShardLiveStateProto {
+    #[prost(string, tag = "1")]
+    pub run_id: String,
+    #[prost(string, tag = "2")]
+    pub shard_id: String,
+    #[prost(string, tag = "3")]
+    pub vu_stats_json: String,
+    #[prost(string, tag = "4")]
+    pub resource_stats_json: String,
+    #[prost(btree_map = "string, uint64", tag = "5")]
+    pub skip_reasons: std::collections::BTreeMap<String, u64>,
+    #[prost(bool, tag = "6")]
+    pub step_traces_truncated: bool,
+    #[prost(string, tag = "7")]
+    pub failure_groups_json: String,
+}
+
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct HeartbeatAndReportRequest {
     #[prost(string, tag = "1")]
     pub worker_id: String,
@@ -271,6 +303,8 @@ pub struct HeartbeatAndReportRequest {
     pub step_traces: Vec<StepTraceProto>,
     #[prost(message, optional, tag = "13")]
     pub feed_metrics: Option<WorkerFeedMetricsDelta>,
+    #[prost(message, repeated, tag = "14")]
+    pub shard_live_states: Vec<ShardLiveStateProto>,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -319,6 +353,8 @@ pub struct CompleteShardRequest {
     pub skip_reasons: std::collections::BTreeMap<String, u64>,
     #[prost(message, optional, tag = "13")]
     pub feed_metrics: Option<WorkerFeedMetricsDelta>,
+    #[prost(string, tag = "14")]
+    pub failure_groups_json: String,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]

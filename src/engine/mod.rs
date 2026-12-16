@@ -1,8 +1,11 @@
+pub mod circuit_breaker;
 pub mod compiler;
 pub mod config;
 pub mod context;
 pub mod data_source;
+pub mod elias_fano;
 pub mod feed_store;
+pub mod feistel;
 pub mod grpc;
 mod kafka_client;
 pub mod kafka_observe;

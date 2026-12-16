@@ -1076,7 +1076,7 @@ fn cookbook_doc_index_consistency() {
 
     // Every recipe YAML under cookbook/recipes/03_control_flow must be linked in both COOKBOOK.md and ch3_md
     let ch3_recipes = collect_yaml_files(&root.join("cookbook/recipes/03_control_flow"));
-    assert_eq!(ch3_recipes.len(), 10, "Expected 10 Chapter 3 recipe files");
+    assert_eq!(ch3_recipes.len(), 11, "Expected 11 Chapter 3 recipe files");
 
     for recipe_path in &ch3_recipes {
         let fname = recipe_path.file_name().unwrap().to_str().unwrap();
@@ -1108,7 +1108,7 @@ fn cookbook_doc_index_consistency() {
 
     // Every recipe YAML under cookbook/recipes/05_data_sources must be linked in both COOKBOOK.md and ch5_md
     let ch5_recipes = collect_yaml_files(&root.join("cookbook/recipes/05_data_sources"));
-    assert_eq!(ch5_recipes.len(), 9, "Expected 9 Chapter 5 recipe files");
+    assert_eq!(ch5_recipes.len(), 11, "Expected 11 Chapter 5 recipe files");
 
     for recipe_path in &ch5_recipes {
         let fname = recipe_path.file_name().unwrap().to_str().unwrap();
@@ -1140,7 +1140,7 @@ fn cookbook_doc_index_consistency() {
 
     // Every recipe YAML under cookbook/recipes/07_load_metrics_sla must be linked in both COOKBOOK.md and ch7_md
     let ch7_recipes = collect_yaml_files(&root.join("cookbook/recipes/07_load_metrics_sla"));
-    assert_eq!(ch7_recipes.len(), 8, "Expected 8 Chapter 7 recipe files");
+    assert_eq!(ch7_recipes.len(), 9, "Expected 9 Chapter 7 recipe files");
 
     for recipe_path in &ch7_recipes {
         let fname = recipe_path.file_name().unwrap().to_str().unwrap();
@@ -1939,6 +1939,77 @@ async fn cookbook_chapter_03_recipes_execute_and_assert() {
         Some("true")
     );
 
+    // Recipe 11: Inner do-block sibling on_failure recovery vs loop.continue_on_failure batch sweep + outer recovery
+    let (state, results, _) = run_recipe(
+        "cookbook/recipes/03_control_flow/11_loop_continue_on_failure_and_do_on_failure.yaml",
+        None,
+    )
+    .await;
+    assert_eq!(state, RunState::Completed);
+    let upserts: Vec<&StepResult> = results
+        .iter()
+        .filter(|r| r.step_name == "upsert_item")
+        .collect();
+    assert_eq!(upserts.len(), 3);
+    assert_eq!(
+        upserts
+            .iter()
+            .filter(|r| matches!(r.status, StepStatus::Success))
+            .count(),
+        2
+    );
+    assert_eq!(
+        upserts
+            .iter()
+            .filter(|r| matches!(r.status, StepStatus::Failed(_)))
+            .count(),
+        1
+    );
+    let conflicts: Vec<&StepResult> = results
+        .iter()
+        .filter(|r| r.step_name == "resolve_conflict")
+        .collect();
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(conflicts[0].status, StepStatus::Success);
+
+    let mark_ok_count = results
+        .iter()
+        .filter(|r| r.step_name == "mark_item_ok" && matches!(r.status, StepStatus::Success))
+        .count();
+    assert_eq!(mark_ok_count, 2);
+
+    let batch_items: Vec<&StepResult> = results
+        .iter()
+        .filter(|r| r.step_name == "dispatch_batch_item")
+        .collect();
+    assert_eq!(batch_items.len(), 4);
+    assert_eq!(
+        batch_items
+            .iter()
+            .filter(|r| matches!(r.status, StepStatus::Success))
+            .count(),
+        2
+    );
+    assert_eq!(
+        batch_items
+            .iter()
+            .filter(|r| matches!(r.status, StepStatus::Failed(_)))
+            .count(),
+        2
+    );
+    let partial_handler = results
+        .iter()
+        .find(|r| r.step_name == "handle_partial_batch_failures")
+        .expect("Expected handle_partial_batch_failures outer on_failure step");
+    assert_eq!(partial_handler.status, StepStatus::Success);
+    assert_eq!(
+        partial_handler
+            .context_after
+            .get("batch_partial_handled")
+            .map(String::as_str),
+        Some("true")
+    );
+
     server_handle.stop(true).await;
 }
 
@@ -2606,6 +2677,71 @@ async fn cookbook_chapter_05_recipes_execute_and_assert() {
         code_counts.values().all(|&c| c == 2),
         "each sampled row must be dispatched exactly max_uses=2 times: {code_counts:?}"
     );
+
+    // Recipe 10: Headerless CSV (has_header: false) with ordered columns, name->index map, and positional col_0.. keys
+    let (state, results, _) = run_recipe(
+        "cookbook/recipes/05_data_sources/10_headerless_csv_columns_and_positional_keys.yaml",
+        Some(&httpbin_base),
+    )
+    .await;
+    assert_all_steps_succeeded(
+        "05_data_sources/10_headerless_csv_columns_and_positional_keys",
+        &state,
+        &results,
+    );
+    let headerless_steps: Vec<&StepResult> = results
+        .iter()
+        .filter(|r| r.step_name == "submit_headerless_profile")
+        .collect();
+    assert_eq!(headerless_steps.len(), 6);
+    let unique_headerless_ids: std::collections::HashSet<&str> = headerless_steps
+        .iter()
+        .map(|r| r.context_after.get("echo_id").map(String::as_str).unwrap())
+        .collect();
+    assert_eq!(unique_headerless_ids.len(), 6);
+    assert!(
+        headerless_steps.iter().all(|r| {
+            r.context_after
+                .get("users_ordered.api_secret")
+                .map(String::as_str)
+                == Some("[REDACTED]")
+        }),
+        "Sensitive headerless column 'users_ordered.api_secret' must be redacted in snapshots"
+    );
+
+    // Recipe 11: Multi-VU config.iterations: until_eof single-pass consumption + explicit repeat: forever lookup
+    let (state, results, summary) = run_recipe_with_summary(
+        "cookbook/recipes/05_data_sources/11_iterations_until_eof_and_repeat_once.yaml",
+        Some(&httpbin_base),
+    )
+    .await;
+    assert_all_steps_succeeded(
+        "05_data_sources/11_iterations_until_eof_and_repeat_once",
+        &state,
+        &results,
+    );
+    let unique_processed: std::collections::HashSet<&str> = results
+        .iter()
+        .filter(|r| r.step_name == "process_user_once")
+        .map(|r| {
+            r.context_after
+                .get("processed_id")
+                .map(String::as_str)
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(
+        unique_processed.len(),
+        6,
+        "Expected 6 unique rows processed once across 2 VUs"
+    );
+    let rows_metric = summary
+        .custom_metrics
+        .iter()
+        .find(|m| m.name == "rows_consumed_ok")
+        .expect("Expected rows_consumed_ok custom metric");
+    assert_eq!(rows_metric.count, 6);
+    assert_eq!(rows_metric.rate, Some(1.0));
 
     server_handle.stop(true).await;
 }
@@ -3771,6 +3907,24 @@ async fn cookbook_chapter_07_recipes_execute_and_assert() {
         .find(|m| m.name == "order_sla_ok")
         .expect("Expected order_sla_ok metric in RunSummary");
     assert!(order_sla.count >= 6 && order_sla.rate == Some(1.0));
+
+    // Recipe 09: Fixed iterations per VU + moving-window system circuit_breaker + business 404 tolerance
+    let (state, _results, summary) = run_recipe_with_summary(
+        "cookbook/recipes/07_load_metrics_sla/09_fixed_iterations_and_system_circuit_breaker.yaml",
+        None,
+    )
+    .await;
+    assert_eq!(state, RunState::Completed);
+    assert_eq!(summary.passed_steps, 6);
+    assert_eq!(summary.unrecovered_failures, 0);
+    assert_eq!(summary.vu_stats.len(), 2);
+    let probe_sla = summary
+        .custom_metrics
+        .iter()
+        .find(|m| m.name == "catalog_probe_ok")
+        .expect("Expected catalog_probe_ok metric in RunSummary");
+    assert_eq!(probe_sla.count, 6);
+    assert_eq!(probe_sla.rate, Some(1.0));
 
     server_handle.stop(true).await;
 }

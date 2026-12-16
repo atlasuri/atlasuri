@@ -4,6 +4,7 @@ pub mod placement;
 pub mod proto;
 pub mod topology;
 pub mod worker_agent;
+pub mod worker_debug;
 
 use std::fmt;
 use uuid::Uuid;

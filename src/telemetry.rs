@@ -58,10 +58,21 @@ pub struct TelemetryConfig {
     pub log_format: LogFormat,
     pub writer: LogWriter,
     pub otlp_endpoint: Option<String>,
+    pub tokio_console: bool,
+}
+
+fn env_flag_truthy(var: &str) -> bool {
+    std::env::var(var)
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
 }
 
 impl Default for TelemetryConfig {
     fn default() -> Self {
+        let tokio_console = env_flag_truthy("EVENTO_TOKIO_CONSOLE")
+            || std::env::var("TOKIO_CONSOLE_BIND")
+                .ok()
+                .is_some_and(|s| !s.trim().is_empty());
         Self {
             service_name: std::env::var("OTEL_SERVICE_NAME")
                 .ok()
@@ -76,6 +87,7 @@ impl Default for TelemetryConfig {
                 .ok()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
+            tokio_console,
         }
     }
 }
@@ -159,6 +171,16 @@ pub fn init_telemetry(config: TelemetryConfig) -> Result<TelemetryGuard> {
     let otel_layer = tracing_opentelemetry::layer().with_tracer(tracer);
     let filter = default_env_filter();
 
+    #[cfg(all(feature = "tokio-console", tokio_unstable))]
+    let console_layer = config.tokio_console.then(|| {
+        console_subscriber::ConsoleLayer::builder()
+            .with_default_env()
+            .spawn()
+    });
+
+    #[cfg(not(all(feature = "tokio-console", tokio_unstable)))]
+    let console_layer: Option<tracing_subscriber::layer::Identity> = None;
+
     match (config.log_format, config.writer) {
         (LogFormat::Json, LogWriter::Stderr) => {
             let fmt_layer = fmt::layer()
@@ -166,6 +188,7 @@ pub fn init_telemetry(config: TelemetryConfig) -> Result<TelemetryGuard> {
                 .with_ansi(false)
                 .with_writer(std::io::stderr);
             let _ = tracing_subscriber::registry()
+                .with(console_layer)
                 .with(filter)
                 .with(otel_layer)
                 .with(fmt_layer)
@@ -174,6 +197,7 @@ pub fn init_telemetry(config: TelemetryConfig) -> Result<TelemetryGuard> {
         (LogFormat::Json, LogWriter::Stdout) => {
             let fmt_layer = fmt::layer().json().with_ansi(false);
             let _ = tracing_subscriber::registry()
+                .with(console_layer)
                 .with(filter)
                 .with(otel_layer)
                 .with(fmt_layer)
@@ -182,6 +206,7 @@ pub fn init_telemetry(config: TelemetryConfig) -> Result<TelemetryGuard> {
         (LogFormat::Text, LogWriter::Stderr) => {
             let fmt_layer = fmt::layer().with_ansi(false).with_writer(std::io::stderr);
             let _ = tracing_subscriber::registry()
+                .with(console_layer)
                 .with(filter)
                 .with(otel_layer)
                 .with(fmt_layer)
@@ -190,11 +215,26 @@ pub fn init_telemetry(config: TelemetryConfig) -> Result<TelemetryGuard> {
         (LogFormat::Text, LogWriter::Stdout) => {
             let fmt_layer = fmt::layer();
             let _ = tracing_subscriber::registry()
+                .with(console_layer)
                 .with(filter)
                 .with(otel_layer)
                 .with(fmt_layer)
                 .try_init();
         }
+    }
+
+    #[cfg(all(feature = "tokio-console", not(tokio_unstable)))]
+    if config.tokio_console {
+        tracing::warn!(
+            "tokio-console requested but binary was built without RUSTFLAGS=\"--cfg tokio_unstable\"; console-subscriber disabled"
+        );
+    }
+
+    #[cfg(not(feature = "tokio-console"))]
+    if config.tokio_console {
+        tracing::warn!(
+            "tokio-console requested but binary was built without '--features tokio-console' and RUSTFLAGS=\"--cfg tokio_unstable\""
+        );
     }
 
     if let Some(msg) = init_warning {
@@ -282,6 +322,7 @@ mod tests {
             log_format: LogFormat::Json,
             writer: LogWriter::Stderr,
             otlp_endpoint: Some("http://127.0.0.1:4399".to_string()),
+            tokio_console: false,
         })
         .expect("offline OTLP must degrade gracefully");
         drop(guard);

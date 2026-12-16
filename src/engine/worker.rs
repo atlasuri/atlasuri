@@ -2,6 +2,7 @@ use super::kafka_observe;
 use crate::dsl::dsl_parser::{
     DelayConfig, DoBlock, MockLatency, MockResponse, PollConfig, Step, TrackMetric,
 };
+use crate::engine::circuit_breaker::{FailureClass, SystemFailureCircuitBreaker, classify_failure};
 use crate::engine::config::parse_duration;
 use crate::engine::context::{
     VuContext, compute_context_diff, redact_json_value, redact_map, traverse_json_path,
@@ -14,8 +15,8 @@ use crate::engine::protocol::{
     ProtocolExecutor, ProtocolResponse, ScriptExecutor, build_url_with_params,
 };
 use crate::engine::state::{
-    ExecutionPlan, ExecutionTask, StepRequestTrace, StepResponseTrace, StepResult, StepStatus,
-    TrackedMetricSample, ValidationResult,
+    CompiledIterations, ExecutionPlan, ExecutionTask, StepRequestTrace, StepResponseTrace,
+    StepResult, StepStatus, TrackedMetricSample, ValidationResult,
 };
 use crate::engine::storage::sql_store::SqlStore;
 use crate::engine::validate_expr::{is_boolean_metric_expr, rule_mentions_response_status};
@@ -132,6 +133,9 @@ pub struct VuWorker {
     pub prometheus: Option<Arc<crate::admin::metrics::PrometheusMetrics>>,
     pub collector: Option<Arc<StepTelemetryCollector>>,
     pub cancellation: CancellationToken,
+    pub circuit_breaker: Option<Arc<SystemFailureCircuitBreaker>>,
+    last_failure_class: Option<FailureClass>,
+    stopped_by_exhaustion: bool,
     async_tasks: HashMap<String, tokio::task::JoinHandle<Result<AsyncResult>>>,
     pub mock_call_counts: HashMap<String, usize>,
 }
@@ -160,6 +164,9 @@ impl VuWorker {
             prometheus: None,
             collector: None,
             cancellation: CancellationToken::new(),
+            circuit_breaker: None,
+            last_failure_class: None,
+            stopped_by_exhaustion: false,
             async_tasks: HashMap::new(),
             mock_call_counts: HashMap::new(),
         }
@@ -187,9 +194,18 @@ impl VuWorker {
             prometheus: None,
             collector: Some(collector),
             cancellation: CancellationToken::new(),
+            circuit_breaker: None,
+            last_failure_class: None,
+            stopped_by_exhaustion: false,
             async_tasks: HashMap::new(),
             mock_call_counts: HashMap::new(),
         }
+    }
+
+    /// Returns `true` if this VU exited cleanly because a finite data source exhausted with `on_exhausted: stop_vu`.
+    #[must_use]
+    pub fn stopped_by_exhaustion(&self) -> bool {
+        self.stopped_by_exhaustion
     }
 
     /// Attaches loaded runtime data sources so every iteration draws a fresh input row.
@@ -240,6 +256,16 @@ impl VuWorker {
         self
     }
 
+    /// Attaches a shared [`SystemFailureCircuitBreaker`] across all VUs of this run.
+    #[must_use]
+    pub fn with_circuit_breaker(
+        mut self,
+        circuit_breaker: Option<Arc<SystemFailureCircuitBreaker>>,
+    ) -> Self {
+        self.circuit_breaker = circuit_breaker;
+        self
+    }
+
     fn clone_for_subtask(&self) -> Self {
         Self {
             vu_id: self.vu_id,
@@ -254,8 +280,33 @@ impl VuWorker {
             prometheus: self.prometheus.clone(),
             collector: self.collector.clone(),
             cancellation: self.cancellation.clone(),
+            circuit_breaker: self.circuit_breaker.clone(),
+            last_failure_class: None,
+            stopped_by_exhaustion: false,
             async_tasks: HashMap::new(),
             mock_call_counts: HashMap::new(),
+        }
+    }
+
+    fn is_cb_tripped(&self) -> bool {
+        self.circuit_breaker
+            .as_ref()
+            .is_some_and(|cb| cb.is_tripped())
+    }
+
+    fn record_leaf_cb_outcome(&self, step_name: &str, status: &StepStatus) {
+        let Some(cb) = &self.circuit_breaker else {
+            return;
+        };
+        match status {
+            StepStatus::Success => {
+                cb.record_outcome(None, step_name, "");
+            }
+            StepStatus::Failed(reason) => {
+                let class = self.last_failure_class.unwrap_or(FailureClass::Business);
+                cb.record_outcome(Some(class), step_name, reason);
+            }
+            StepStatus::Skipped(_) => {}
         }
     }
 
@@ -344,6 +395,8 @@ impl VuWorker {
         let mut resp_none = None;
         sanitize_trace_and_status(ctx, &mut status, &mut req_none, &mut resp_none);
         let vars = ctx.redacted_variables();
+        let failure_class = matches!(status, StepStatus::Failed(_))
+            .then(|| FailureClass::Business.as_str().to_string());
         let result = StepResult {
             run_id: self.plan.run_id.clone(),
             vu_id: self.vu_id,
@@ -352,6 +405,7 @@ impl VuWorker {
             step_name: task.step_name.clone(),
             retry_attempt: 1,
             status: status.clone(),
+            failure_class,
             latency_ms: 0,
             executed_at: Utc::now(),
             request: None,
@@ -389,18 +443,18 @@ impl VuWorker {
             .is_some_and(|d| tokio::time::Instant::now() >= d)
     }
 
-    /// Sleeps non-blockingly in short slices, returning `true` if cancelled or deadline expired.
+    /// Sleeps non-blockingly in short slices, returning `true` if cancelled, tripped, or deadline expired.
     async fn sleep_cancellable(&self, duration: Duration) -> bool {
         let mut remaining = duration;
         while !remaining.is_zero() {
-            if self.is_cancelled() || self.deadline_expired() {
+            if self.is_cancelled() || self.is_cb_tripped() || self.deadline_expired() {
                 return true;
             }
             let slice = remaining.min(Duration::from_millis(100));
             sleep(slice).await;
             remaining = remaining.saturating_sub(slice);
         }
-        self.is_cancelled() || self.deadline_expired()
+        self.is_cancelled() || self.is_cb_tripped() || self.deadline_expired()
     }
 
     fn abort_async_tasks(&mut self) {
@@ -459,12 +513,33 @@ impl VuWorker {
         let mut unrecovered_failures: u64 = 0;
         let mut last_failure: Option<String> = None;
         let mut completed_iterations: u64 = 0;
+        let max_iterations = match &self.plan.config.iterations {
+            Some(CompiledIterations::Fixed(n)) => Some(*n),
+            Some(CompiledIterations::UntilEof) => None,
+            None => (self.run_deadline.is_none()).then_some(1),
+        };
+        let continue_on_vu_failure = self.run_deadline.is_some()
+            || matches!(
+                self.plan.config.iterations,
+                Some(CompiledIterations::UntilEof)
+            )
+            || matches!(
+                self.plan.config.iterations,
+                Some(CompiledIterations::Fixed(n)) if n > 1
+            );
 
         loop {
+            if let Some(limit) = max_iterations
+                && self.iteration >= limit
+            {
+                break;
+            }
+            if self.iteration > 0
+                && (self.is_cancelled() || self.is_cb_tripped() || self.deadline_expired())
+            {
+                break;
+            }
             if self.iteration > 0 {
-                if self.is_cancelled() || self.deadline_expired() {
-                    break;
-                }
                 context.reset_for_next_iteration();
                 self.mock_call_counts.clear();
             }
@@ -487,6 +562,7 @@ impl VuWorker {
                 match ds.seed_context_async(&mut context).await? {
                     SeedOutcome::Seeded => {}
                     SeedOutcome::ExhaustedStopVu { .. } => {
+                        self.stopped_by_exhaustion = true;
                         self.abort_async_tasks();
                         break;
                     }
@@ -503,10 +579,15 @@ impl VuWorker {
             let mut current_idx = 0;
             let mut cancelled = false;
             let mut deadline_hit = false;
+            let mut cb_tripped = false;
 
             while current_idx < num_tasks {
                 if self.is_cancelled() {
                     cancelled = true;
+                    break;
+                }
+                if self.is_cb_tripped() {
+                    cb_tripped = true;
                     break;
                 }
                 if self.deadline_expired() {
@@ -585,8 +666,28 @@ impl VuWorker {
                     continue;
                 }
 
-                // Execute the step sequentially (stopping immediately if run_deadline expires)
-                let status = if let Some(deadline) = self.run_deadline {
+                // Execute the step sequentially (stopping immediately if run_deadline expires or CB trips)
+                let status = if let (Some(deadline), Some(cb)) = (
+                    self.run_deadline,
+                    self.circuit_breaker.as_ref().map(Arc::clone),
+                ) {
+                    let step_outcome = tokio::select! {
+                        biased;
+                        _ = cb.trip_token().cancelled() => {
+                            cb_tripped = true;
+                            None
+                        }
+                        _ = tokio::time::sleep_until(deadline) => {
+                            deadline_hit = true;
+                            None
+                        }
+                        res = self.execute_task(&task, &mut context) => Some(res?),
+                    };
+                    let Some(status) = step_outcome else {
+                        break;
+                    };
+                    status
+                } else if let Some(deadline) = self.run_deadline {
                     let step_outcome = tokio::select! {
                         biased;
                         _ = tokio::time::sleep_until(deadline) => {
@@ -599,9 +700,25 @@ impl VuWorker {
                         break;
                     };
                     status
+                } else if let Some(cb) = self.circuit_breaker.as_ref().map(Arc::clone) {
+                    let step_outcome = tokio::select! {
+                        biased;
+                        _ = cb.trip_token().cancelled() => {
+                            cb_tripped = true;
+                            None
+                        }
+                        res = self.execute_task(&task, &mut context) => Some(res?),
+                    };
+                    let Some(status) = step_outcome else {
+                        break;
+                    };
+                    status
                 } else {
                     self.execute_task(&task, &mut context).await?
                 };
+
+                let is_leaf_step = task.step_definition.parallel.is_none()
+                    && task.step_definition.loop_config.is_none();
 
                 if let StepStatus::Failed(reason) = status {
                     if let Some(on_failure) = &task.step_definition.on_failure
@@ -614,7 +731,15 @@ impl VuWorker {
                         current_idx = idx;
                         continue;
                     }
-                    if self.run_deadline.is_some() {
+                    if is_leaf_step {
+                        let failed_status = StepStatus::Failed(reason.clone());
+                        self.record_leaf_cb_outcome(&task.step_name, &failed_status);
+                    }
+                    if self.is_cb_tripped() {
+                        cb_tripped = true;
+                        break;
+                    }
+                    if continue_on_vu_failure {
                         unrecovered_failures += 1;
                         last_failure = Some(format!(
                             "VU {} iter {} step '{}' failed: {}",
@@ -627,21 +752,26 @@ impl VuWorker {
                         "VU {} step '{}' failed: {}",
                         self.vu_id, task.step_name, reason
                     )));
-                } else if let Some(on_success) = &task.step_definition.on_success
-                    && let Some(idx) = self
-                        .plan
-                        .tasks
-                        .iter()
-                        .position(|t| t.step_name == *on_success)
-                {
-                    current_idx = idx;
-                    continue;
+                } else {
+                    if is_leaf_step {
+                        self.record_leaf_cb_outcome(&task.step_name, &status);
+                    }
+                    if let Some(on_success) = &task.step_definition.on_success
+                        && let Some(idx) = self
+                            .plan
+                            .tasks
+                            .iter()
+                            .position(|t| t.step_name == *on_success)
+                    {
+                        current_idx = idx;
+                        continue;
+                    }
                 }
 
                 current_idx += 1;
             }
 
-            if cancelled || deadline_hit {
+            if cancelled || deadline_hit || cb_tripped {
                 self.abort_async_tasks();
                 if let Some(collector) = &self.collector {
                     collector.flush_vu_iteration(self.vu_id);
@@ -660,7 +790,8 @@ impl VuWorker {
             }
             completed_iterations += 1;
 
-            if self.run_deadline.is_none() || self.deadline_expired() {
+            let hit_fixed_limit = max_iterations.is_some_and(|limit| completed_iterations >= limit);
+            if hit_fixed_limit || self.deadline_expired() || self.is_cb_tripped() {
                 break;
             }
             self.iteration += 1;
@@ -735,6 +866,7 @@ impl VuWorker {
                 }
             }
         }
+        self.last_failure_class = None;
         let started = tokio::time::Instant::now();
         let wall_ms = Utc::now().timestamp_millis();
         let status = self.execute_armed(task, ctx).await;
@@ -782,6 +914,11 @@ impl VuWorker {
                 }
             }
 
+            let continue_on_failure = loop_config.continue_on_failure.unwrap_or(false);
+            let mut total_iters: u64 = 0;
+            let mut failed_iters: u64 = 0;
+            let mut last_iter_err: Option<String> = None;
+
             if let (Some(over_var), Some(from_expr)) = (&loop_config.over, &loop_config.from) {
                 if self.plan.config.strict_variables {
                     let missing = ctx.find_unresolved_in_str(from_expr, &empty_extras);
@@ -809,14 +946,31 @@ impl VuWorker {
                         };
 
                         for (iter, item) in iter_items.into_iter().enumerate() {
+                            if self.is_cancelled()
+                                || self.is_cb_tripped()
+                                || self.deadline_expired()
+                            {
+                                break;
+                            }
                             ctx.set_typed(over_var.clone(), item.clone());
 
                             if let Some(do_block) = &step_def.do_steps {
+                                total_iters += 1;
                                 let inner_status = self
                                     .execute_do_block(do_block, &task.task_id, iter as u64, ctx)
                                     .await?;
-                                if let StepStatus::Failed(_) = inner_status {
-                                    return Ok(inner_status);
+                                if let StepStatus::Failed(reason) = inner_status {
+                                    if !continue_on_failure {
+                                        return Ok(StepStatus::Failed(reason));
+                                    }
+                                    failed_iters += 1;
+                                    last_iter_err = Some(reason);
+                                    if self.is_cb_tripped()
+                                        || self.is_cancelled()
+                                        || self.deadline_expired()
+                                    {
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -840,15 +994,38 @@ impl VuWorker {
                 };
 
                 for iter in 0..count {
+                    if self.is_cancelled() || self.is_cb_tripped() || self.deadline_expired() {
+                        break;
+                    }
                     if let Some(do_block) = &step_def.do_steps {
+                        total_iters += 1;
                         let inner_status = self
                             .execute_do_block(do_block, &task.task_id, iter, ctx)
                             .await?;
-                        if let StepStatus::Failed(_) = inner_status {
-                            return Ok(inner_status);
+                        if let StepStatus::Failed(reason) = inner_status {
+                            if !continue_on_failure {
+                                return Ok(StepStatus::Failed(reason));
+                            }
+                            failed_iters += 1;
+                            last_iter_err = Some(reason);
+                            if self.is_cb_tripped()
+                                || self.is_cancelled()
+                                || self.deadline_expired()
+                            {
+                                break;
+                            }
                         }
                     }
                 }
+            }
+            if failed_iters > 0 {
+                return Ok(StepStatus::Failed(format!(
+                    "Loop '{}' recorded {}/{} failed iteration(s); last: {}",
+                    step_def.name,
+                    failed_iters,
+                    total_iters,
+                    last_iter_err.unwrap_or_default()
+                )));
             }
             return Ok(StepStatus::Success);
         }
@@ -933,6 +1110,20 @@ impl VuWorker {
                 None
             };
             sanitize_trace_and_status(ctx, &mut status, &mut req_trace, &mut resp_trace);
+            let failure_class = if let StepStatus::Failed(reason) = &status {
+                let proto = request_protocol.as_deref().unwrap_or("unknown");
+                let class = classify_failure(
+                    outcome.is_transport_error,
+                    proto,
+                    outcome.http_status,
+                    reason,
+                );
+                self.last_failure_class = Some(class);
+                Some(class.as_str().to_string())
+            } else {
+                self.last_failure_class = None;
+                None
+            };
             let result = StepResult {
                 run_id: self.plan.run_id.clone(),
                 vu_id: self.vu_id,
@@ -941,6 +1132,7 @@ impl VuWorker {
                 step_name: task.step_name.clone(),
                 retry_attempt: attempt,
                 status: status.clone(),
+                failure_class,
                 latency_ms,
                 executed_at: Utc::now(),
                 request: req_trace,
@@ -1214,10 +1406,11 @@ impl VuWorker {
         let mut last_response: Option<StepResponseTrace> = None;
         let mut last_validations: Vec<ValidationResult> = Vec::new();
         let mut last_error: Option<String> = None;
+        let mut last_poll_failure_class: Option<FailureClass> = None;
         let mut attempts_run: u32 = 0;
 
         for attempt in 1..=max_attempts {
-            if self.is_cancelled() {
+            if self.is_cancelled() || self.is_cb_tripped() {
                 last_error = Some("Poll cancelled before attempt".to_string());
                 break;
             }
@@ -1291,6 +1484,12 @@ impl VuWorker {
                     last_request = Some(request_trace);
                     last_response = None;
                     last_validations = Vec::new();
+                    last_poll_failure_class = Some(classify_failure(
+                        !msg.starts_with("Unresolved variable(s) in strict mode:"),
+                        resolved_protocol_label,
+                        None,
+                        &msg,
+                    ));
                     last_error = Some(msg);
                 }
                 Ok(response) => {
@@ -1404,6 +1603,16 @@ impl VuWorker {
 
                         let latency_ms = poll_start.elapsed().as_millis() as u64;
                         let context_after = ctx.redacted_variables();
+                        self.last_failure_class = if let StepStatus::Failed(ref err_msg) = status {
+                            Some(classify_failure(
+                                false,
+                                resolved_protocol_label,
+                                Some(response.status_code),
+                                err_msg,
+                            ))
+                        } else {
+                            None
+                        };
                         self.persist_step_result(
                             ctx,
                             task,
@@ -1420,6 +1629,7 @@ impl VuWorker {
                         return Ok(status);
                     }
 
+                    last_poll_failure_class = Some(FailureClass::Business);
                     last_error = Some(format!(
                         "Poll until condition not satisfied: {}",
                         until_eval.first_failed_rule.unwrap_or_default()
@@ -1454,6 +1664,7 @@ impl VuWorker {
             attempts_run, latency_ms, poll_cfg.within, max_attempts, detail
         );
         let status = StepStatus::Failed(ctx.scrub_secrets_in_str(&final_reason));
+        self.last_failure_class = Some(last_poll_failure_class.unwrap_or(FailureClass::Business));
         let context_after = ctx.redacted_variables();
         self.persist_step_result(
             ctx,
@@ -1497,6 +1708,12 @@ impl VuWorker {
         let mut req_trace = if include_payloads { request } else { None };
         let mut resp_trace = if include_payloads { response } else { None };
         sanitize_trace_and_status(ctx, &mut status, &mut req_trace, &mut resp_trace);
+        let failure_class = if matches!(status, StepStatus::Failed(_)) {
+            let class = self.last_failure_class.unwrap_or(FailureClass::Business);
+            Some(class.as_str().to_string())
+        } else {
+            None
+        };
         let result = StepResult {
             run_id: self.plan.run_id.clone(),
             vu_id: self.vu_id,
@@ -1505,6 +1722,7 @@ impl VuWorker {
             step_name: task.step_name.clone(),
             retry_attempt,
             status,
+            failure_class,
             latency_ms,
             executed_at: Utc::now(),
             request: req_trace,
@@ -1850,6 +2068,11 @@ impl VuWorker {
                     let status = branch_worker
                         .execute_task_boxed(&sub_task, &mut branch_ctx)
                         .await?;
+                    if sub_task.step_definition.parallel.is_none()
+                        && sub_task.step_definition.loop_config.is_none()
+                    {
+                        branch_worker.record_leaf_cb_outcome(&sub_task.step_name, &status);
+                    }
                     if let StepStatus::Failed(reason) = status {
                         return Ok((
                             StepStatus::Failed(reason),
@@ -1908,6 +2131,8 @@ impl VuWorker {
         sanitize_trace_and_status(ctx, &mut overall_status, &mut req_none, &mut resp_none);
         let context_after = ctx.redacted_variables();
         let context_diff = compute_context_diff(&context_before, &context_after);
+        let failure_class = matches!(overall_status, StepStatus::Failed(_))
+            .then(|| FailureClass::Business.as_str().to_string());
         let result = StepResult {
             run_id: self.plan.run_id.clone(),
             vu_id: self.vu_id,
@@ -1916,6 +2141,7 @@ impl VuWorker {
             step_name: task.step_name.clone(),
             retry_attempt: 1,
             status: overall_status.clone(),
+            failure_class,
             latency_ms,
             executed_at: Utc::now(),
             request: None,
@@ -1947,20 +2173,76 @@ impl VuWorker {
                     dependencies: vec![],
                     step_definition: *step.clone(),
                 };
-                self.execute_task_boxed(&task, ctx).await
+                let status = self.execute_task_boxed(&task, ctx).await?;
+                if task.step_definition.parallel.is_none()
+                    && task.step_definition.loop_config.is_none()
+                {
+                    self.record_leaf_cb_outcome(&task.step_name, &status);
+                }
+                Ok(status)
             }
             DoBlock::Multiple(steps) => {
-                for (i, step) in steps.iter().enumerate() {
+                let max_hops = steps.len().saturating_mul(16).max(64);
+                let mut idx = 0usize;
+                let mut hops = 0usize;
+                while idx < steps.len() {
+                    if self.is_cancelled() || self.is_cb_tripped() || self.deadline_expired() {
+                        break;
+                    }
+                    if hops >= max_hops {
+                        let task = ExecutionTask {
+                            task_id: format!("{}_iter_{}_hop_limit", parent_task_id, iter),
+                            step_name: steps[idx].name.clone(),
+                            dependencies: vec![],
+                            step_definition: steps[idx].clone(),
+                        };
+                        return self.record_synthetic_step_failure(
+                            &task,
+                            ctx,
+                            "Loop 'do' exceeded maximum step transitions (possible cycle)"
+                                .to_string(),
+                        );
+                    }
+                    let step = &steps[idx];
                     let task = ExecutionTask {
-                        task_id: format!("{}_iter_{}_inner_{}", parent_task_id, iter, i),
+                        task_id: format!("{}_iter_{}_inner_{}", parent_task_id, iter, idx),
                         step_name: step.name.clone(),
                         dependencies: vec![],
                         step_definition: step.clone(),
                     };
                     let status = self.execute_task_boxed(&task, ctx).await?;
-                    if let StepStatus::Failed(_) = status {
-                        return Ok(status);
+                    let is_leaf = step.parallel.is_none() && step.loop_config.is_none();
+
+                    if let StepStatus::Failed(reason) = status {
+                        if let Some(on_failure) = &step.on_failure
+                            && let Some(target_idx) =
+                                steps.iter().position(|s| s.name == *on_failure)
+                        {
+                            idx = target_idx;
+                            hops += 1;
+                            continue;
+                        }
+                        let failed_status = StepStatus::Failed(reason.clone());
+                        if is_leaf {
+                            self.record_leaf_cb_outcome(&task.step_name, &failed_status);
+                        }
+                        return Ok(failed_status);
+                    } else {
+                        if is_leaf {
+                            self.record_leaf_cb_outcome(&task.step_name, &status);
+                        }
+                        if let Some(on_success) = &step.on_success
+                            && let Some(target_idx) =
+                                steps.iter().position(|s| s.name == *on_success)
+                        {
+                            idx = target_idx;
+                            hops += 1;
+                            continue;
+                        }
                     }
+
+                    idx += 1;
+                    hops += 1;
                 }
                 Ok(StepStatus::Success)
             }
@@ -2023,7 +2305,9 @@ impl VuWorker {
                     dependencies: vec![],
                     step_definition: step,
                 };
-                self.execute_task_boxed(&task, ctx).await
+                let status = self.execute_task_boxed(&task, ctx).await?;
+                self.record_leaf_cb_outcome(&task.step_name, &status);
+                Ok(status)
             }
         }
     }

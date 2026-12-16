@@ -43,6 +43,7 @@ fn create_mock_state_with_auth(
             mcp_server: "Green (:8090)".to_string(),
             uptime_seconds: 42,
             version: env!("CARGO_PKG_VERSION").to_string(),
+            live_stats_interval: "1m".to_string(),
         })),
         metrics_history: Arc::new(RwLock::new(VecDeque::<SystemMetricSnapshot>::new())),
         feed_store: Arc::new(
@@ -58,6 +59,8 @@ fn create_mock_state_with_auth(
         retention_max_runs: config.retention_max_runs,
         distributed_dispatch: false,
         run_runtime: evento::engine::manager::multi_thread_runtime_handle(),
+        live_stats_interval: evento::engine::config::LiveStatsInterval::OneMinute,
+        live_registry: Arc::new(evento::metrics::LiveRunRegistry::new()),
     });
     (state, temp)
 }

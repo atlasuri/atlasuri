@@ -141,6 +141,16 @@ Brings together every Chapter 7 primitive: `strategy: step` ramp-up, `500ms` ste
 
 ---
 
+## Layer 9 — Fixed `config.iterations` & Moving-Window `circuit_breaker`
+
+### Recipe 7.9: Bounded Iteration Counts & System vs Business Failure Separation
+- **Status:** `Verified`
+- **Recipe File:** [`09_fixed_iterations_and_system_circuit_breaker.yaml`](../../cookbook/recipes/07_load_metrics_sla/09_fixed_iterations_and_system_circuit_breaker.yaml)
+
+Runs 2 VUs for `iterations: 3` (`6` total iterations) with explicit `config.circuit_breaker` (`window: 15s`, `min_samples: 4`, `failure_rate_threshold: 0.5`, `consecutive_failures: 3`). Domain `404` probes are accepted/classified as business outcomes without tripping the breaker, while recurring `5xx`/transport outages trip the moving-window circuit breaker across all VUs (`evento_circuit_breaker_trips_total`).
+
+---
+
 ## Compile & Runtime Guardrails
 
 Verified by `cookbook_chapter_07_load_and_sla_guardrails` in [`tests/cookbook_test.rs`](../../tests/cookbook_test.rs):

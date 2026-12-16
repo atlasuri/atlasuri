@@ -1,0 +1,165 @@
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ConcurrencySettings, SystemStatus } from '@/api/types';
+import { TooltipProvider } from '@/components/ui/tooltip';
+import { DashboardPage } from '@/pages/DashboardPage';
+
+const baseStatus: SystemStatus = {
+  evento_core: 'Active',
+  storage_backend: 'sqlite',
+  storage_status: 'Green',
+  cluster_mode: 'standalone',
+  managers_online: 1,
+  workers_online: 1,
+  mcp_server: 'Green (:8090)',
+  uptime_seconds: 120,
+  version: '0.4.6',
+  live_stats_interval: '1m',
+};
+
+const baseSettings: ConcurrencySettings = {
+  max_concurrent_runs: 10,
+  max_active_vus: 500,
+  active_runs: 2,
+  active_vus: 50,
+  max_concurrent_runs_cap: 10_000,
+  max_active_vus_cap: 100_000,
+  over_limit: false,
+  source: 'default',
+};
+
+describe('DashboardPage Server Concurrency Limits (#31)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('displays current vs max concurrency limits and updates them inline via PUT', async () => {
+    const user = userEvent.setup();
+    const updatedSettings: ConcurrencySettings = {
+      ...baseSettings,
+      max_concurrent_runs: 20,
+      max_active_vus: 1000,
+      source: 'runtime',
+    };
+
+    const fetchMock = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'PUT') {
+        return Promise.resolve(
+          new Response(JSON.stringify(updatedSettings), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 404 }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const onUpdated = vi.fn();
+    render(
+      <TooltipProvider>
+        <DashboardPage
+          status={baseStatus}
+          metricsHistory={[]}
+          recentRuns={[]}
+          concurrencySettings={baseSettings}
+          onConcurrencySettingsUpdated={onUpdated}
+          onInspectRun={vi.fn()}
+          onViewAllRuns={vi.fn()}
+        />
+      </TooltipProvider>,
+    );
+
+    expect(document.querySelector('#card-concurrency-limits')).toBeInTheDocument();
+    expect(document.querySelector('#concurrency-runs-ratio')).toHaveTextContent('2 / 10');
+    expect(document.querySelector('#concurrency-vus-ratio')).toHaveTextContent('50 / 500');
+    expect(screen.getByText('source: default')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Edit Limits' }));
+    const runsInput = screen.getByLabelText(/Max Concurrent Runs/i);
+    const vusInput = screen.getByLabelText(/Max Active VUs/i);
+    await user.clear(runsInput);
+    await user.type(runsInput, '20');
+    await user.clear(vusInput);
+    await user.type(vusInput, '1000');
+    await user.click(screen.getByRole('button', { name: 'Save Limits' }));
+
+    await waitFor(() => {
+      expect(onUpdated).toHaveBeenCalledWith(updatedSettings);
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/v1/admin/settings/concurrency',
+      expect.objectContaining({
+        method: 'PUT',
+        body: JSON.stringify({ max_concurrent_runs: 20, max_active_vus: 1000 }),
+      }),
+    );
+  });
+
+  it('rejects out-of-range inputs client-side, surfaces 503 DB errors, and renders over-limit badge', async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            error: 'Failed to persist concurrency limits: database unavailable',
+            code: 'settings_store_unavailable',
+          }),
+          { status: 503, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <TooltipProvider>
+        <DashboardPage
+          status={baseStatus}
+          metricsHistory={[]}
+          recentRuns={[]}
+          concurrencySettings={{
+            ...baseSettings,
+            max_concurrent_runs: 1,
+            max_active_vus: 10,
+            active_runs: 2,
+            active_vus: 25,
+            over_limit: true,
+            source: 'runtime',
+          }}
+          onConcurrencySettingsUpdated={vi.fn()}
+          onInspectRun={vi.fn()}
+          onViewAllRuns={vi.fn()}
+        />
+      </TooltipProvider>,
+    );
+
+    expect(document.querySelector('#badge-over-limit')).toHaveTextContent(
+      'Over Limit — running tests unaffected',
+    );
+
+    // Invalid 0 is caught client-side before sending PUT
+    await user.click(screen.getByRole('button', { name: 'Edit Limits' }));
+    const runsInput = screen.getByLabelText(/Max Concurrent Runs/i);
+    await user.clear(runsInput);
+    await user.type(runsInput, '0');
+    await user.click(screen.getByRole('button', { name: 'Save Limits' }));
+
+    expect(document.querySelector('#concurrency-limits-error')).toHaveTextContent(
+      /between 1 and 10,000/i,
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Valid value triggers PUT and surfaces 503 DB failure loudly
+    await user.clear(runsInput);
+    await user.type(runsInput, '15');
+    await user.click(screen.getByRole('button', { name: 'Save Limits' }));
+
+    await waitFor(() => {
+      expect(document.querySelector('#concurrency-limits-error')).toHaveTextContent(
+        'database unavailable',
+      );
+    });
+  });
+});

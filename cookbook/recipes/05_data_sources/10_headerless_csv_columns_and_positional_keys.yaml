@@ -1,0 +1,55 @@
+test: cookbook.data.headerless_csv_columns
+description: "Layer 10: Headerless CSV (has_header: false) with ordered columns, explicit name->index mapping, and positional col_0.. keys"
+config:
+  mode: realtime
+  mock_strategy: auto
+  virtual_users: 1
+  iterations: 6
+  timeout: 15s
+  strict_variables: true
+  trace_mode: full
+
+data_sources:
+  - name: users_ordered
+    source: csv
+    path: cookbook/data/users_headerless.csv
+    has_header: false
+    sampling: sequential
+    columns: ["user_id", "full_name", "email", "tier", "api_secret"]
+
+  - name: users_mapped
+    source: csv
+    path: cookbook/data/users_headerless.csv
+    has_header: false
+    sampling: sequential
+    columns:
+      uid: 0
+      tier: 3
+
+  - name: users_pos
+    source: csv
+    path: cookbook/data/users_headerless.csv
+    has_header: false
+    sampling: sequential
+
+scenario:
+  - name: submit_headerless_profile
+    description: Send aligned fields from ordered, mapped, and positional headerless CSV sources
+    protocol: http
+    endpoint: http://localhost:8082/post
+    method: POST
+    body:
+      ordered_id: "${users_ordered.user_id}"
+      ordered_name: "${users_ordered.full_name}"
+      mapped_uid: "${users_mapped.uid}"
+      mapped_tier: "${users_mapped.tier}"
+      pos_email: "${users_pos.col_2}"
+    extract:
+      echo_id: json.json.ordered_id
+      echo_name: json.json.ordered_name
+      echo_pos_email: json.json.pos_email
+    validate:
+      - response.status == 200
+      - json.json.ordered_id == "${users_mapped.uid}"
+      - json.json.mapped_tier == "${users_ordered.tier}"
+      - json.json.pos_email == "${users_ordered.email}"

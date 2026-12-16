@@ -1,16 +1,22 @@
 import type {
+  AiProviderSettingsView,
+  AiProviderTestResult,
   AuthProfileView,
   BatchReplayRequest,
   BatchReplayResponse,
   ClusterTopologyResponse,
+  CompareRequestPayload,
+  ConcurrencySettings,
   ConnectionProfileView,
   DataSourceInspectResponse,
   DataSourceItem,
   DataSourceListResponse,
   EnvironmentSummary,
+  LiveStatsInterval,
   ProfileKind,
   ReplayRequest,
   ReplayRunResponse,
+  RunComparisonReport,
   RunDetail,
   RunShardRecord,
   RunSummary,
@@ -28,6 +34,8 @@ import type {
   TestCaseVersion,
   TlsProfileView,
   TlsValidationResult,
+  UpdateAiProviderSettingsRequest,
+  UpdateConcurrencySettingsRequest,
 } from './types';
 
 export class ApiError extends Error {
@@ -120,11 +128,29 @@ export async function fetchAllRuns(signal?: AbortSignal): Promise<RunDetail[]> {
 export function fetchRunSummary(
   runId: string,
   signal?: AbortSignal,
+  opts?: { live?: boolean; interval?: LiveStatsInterval },
 ): Promise<RunSummary> {
+  const params = new URLSearchParams();
+  if (opts?.live) {
+    params.set('live', 'true');
+  }
+  if (opts?.interval) {
+    params.set('interval', opts.interval);
+  }
+  const qs = params.toString();
+  const suffix = qs ? `?${qs}` : '';
   return fetchJson<RunSummary>(
-    `/api/v1/tests/runs/${encodeURIComponent(runId)}/summary`,
+    `/api/v1/tests/runs/${encodeURIComponent(runId)}/summary${suffix}`,
     { signal },
   );
+}
+
+export function buildRunStreamUrl(
+  runId: string,
+  interval?: LiveStatsInterval,
+): string {
+  const qs = interval ? `?interval=${encodeURIComponent(interval)}` : '';
+  return `/api/v1/tests/runs/${encodeURIComponent(runId)}/stream${qs}`;
 }
 
 export function fetchRunResults(
@@ -656,4 +682,103 @@ export async function deleteDataSource(
     throw new ApiError(response.status, message, code);
   }
   return (await response.json()) as { deleted: boolean; id: string; name: string };
+}
+
+export function fetchConcurrencySettings(
+  signal?: AbortSignal,
+): Promise<ConcurrencySettings> {
+  return fetchJson<ConcurrencySettings>('/api/v1/admin/settings/concurrency', {
+    signal,
+  });
+}
+
+export async function updateConcurrencySettings(
+  payload: UpdateConcurrencySettingsRequest,
+): Promise<ConcurrencySettings> {
+  const response = await fetch('/api/v1/admin/settings/concurrency', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    const text = await response.text().catch(() => '');
+    let message = text || `Failed to update concurrency limits (${response.status})`;
+    let code: string | undefined;
+    try {
+      const parsed = JSON.parse(text) as { error?: string; code?: string };
+      if (parsed.error) message = parsed.error;
+      code = parsed.code;
+    } catch {
+      // Keep raw error text
+    }
+    throw new ApiError(response.status, message, code);
+  }
+  return (await response.json()) as ConcurrencySettings;
+}
+
+async function parseErrorAndThrow(
+  response: Response,
+  fallbackPrefix: string,
+): Promise<never> {
+  const text = await response.text().catch(() => '');
+  let message = text || `${fallbackPrefix} (${response.status})`;
+  let code: string | undefined;
+  try {
+    const parsed = JSON.parse(text) as { error?: string; code?: string };
+    if (parsed.error) message = parsed.error;
+    code = parsed.code;
+  } catch {
+    // Keep raw text
+  }
+  throw new ApiError(response.status, message, code);
+}
+
+export async function compareResults(
+  payload: CompareRequestPayload,
+): Promise<RunComparisonReport> {
+  const response = await fetch('/api/v1/tests/compare', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    return parseErrorAndThrow(response, 'Comparison failed');
+  }
+  return (await response.json()) as RunComparisonReport;
+}
+
+export function fetchAiProviderSettings(
+  signal?: AbortSignal,
+): Promise<AiProviderSettingsView> {
+  return fetchJson<AiProviderSettingsView>('/api/v1/admin/settings/ai-provider', {
+    signal,
+  });
+}
+
+export async function updateAiProviderSettings(
+  payload: UpdateAiProviderSettingsRequest,
+): Promise<AiProviderSettingsView> {
+  const response = await fetch('/api/v1/admin/settings/ai-provider', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    return parseErrorAndThrow(response, 'Failed to save AI provider settings');
+  }
+  return (await response.json()) as AiProviderSettingsView;
+}
+
+export async function testAiProviderSettings(
+  payload?: UpdateAiProviderSettingsRequest,
+): Promise<AiProviderTestResult> {
+  const response = await fetch('/api/v1/admin/settings/ai-provider/test', {
+    method: 'POST',
+    headers: payload ? { 'Content-Type': 'application/json' } : undefined,
+    body: payload ? JSON.stringify(payload) : undefined,
+  });
+  if (!response.ok) {
+    return parseErrorAndThrow(response, 'AI provider test failed');
+  }
+  return (await response.json()) as AiProviderTestResult;
 }
