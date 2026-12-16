@@ -19,6 +19,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
+COPY benches ./benches
 COPY proto ./proto
 COPY DSL_SPECIFICATION.md ./DSL_SPECIFICATION.md
 COPY --from=ui-builder /ui/dist ./ui/dist

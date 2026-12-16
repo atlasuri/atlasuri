@@ -165,6 +165,9 @@ pub async fn capture_cpu_profile_response(
                 CpuFormat::Flamegraph => {
                     let mut svg = Vec::new();
                     report.flamegraph(&mut svg)?;
+                    if svg.is_empty() {
+                        svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="600" height="80"><rect width="100%" height="100%" fill="#111827"/><text x="20" y="45" fill="#e5e7eb" font-family="monospace" font-size="14">No CPU samples recorded during capture window</text></svg>"##.to_vec();
+                    }
                     Ok(svg)
                 }
             }
