@@ -653,4 +653,115 @@ describe('RunInspector & RunsPage Live Telemetry (#27) & Transition Refresh (#30
     expect(await screen.findByText('(parsed from legacy error)')).toBeInTheDocument();
     expect(await screen.findByText("step 'ldap_bind' failed: connection closed req=<uuid>")).toBeInTheDocument();
   });
+
+  it('renders Poll Timeout Diagnostics (#38) distinguishing value, null, missing, and no_response', async () => {
+    const user = userEvent.setup();
+    const pollRun: RunDetail = {
+      ...activeRunBase,
+      run_id: 'run-poll-diag-44444444',
+      state: { Failed: 'Poll exhausted after 3 attempt(s)' },
+      completed_at: '2026-12-14T10:00:05Z',
+      elapsed_ms: 5000,
+    };
+    const pollSummary: RunSummary = {
+      ...finalCompletedSummary,
+      poll_diagnostics: [
+        {
+          step_name: 'wait_workflow',
+          failed_assertion: 'json.workflowExecutionInfo.status == "Completed"',
+          target_path: 'json.workflowExecutionInfo.status',
+          observed_state: 'value',
+          last_observed_value: 'Running',
+          last_status_code: 200,
+          attempts: 3,
+          max_attempts: 3,
+          elapsed_ms: 420,
+          within_ms: 5000,
+          within: '5s',
+          terminated_by: 'max_attempts',
+        },
+        {
+          step_name: 'wait_null_field',
+          failed_assertion: 'json.status == "Ready"',
+          target_path: 'json.status',
+          observed_state: 'null',
+          last_observed_value: null,
+          last_status_code: 200,
+          attempts: 4,
+          max_attempts: 20,
+          elapsed_ms: 1005,
+          within_ms: 1000,
+          within: '1s',
+          terminated_by: 'within_timeout',
+        },
+        {
+          step_name: 'wait_missing_field',
+          failed_assertion: 'json.result.state == "Done"',
+          target_path: 'json.result.state',
+          observed_state: 'missing',
+          last_observed_value: null,
+          last_status_code: 200,
+          attempts: 2,
+          max_attempts: 2,
+          elapsed_ms: 150,
+          within_ms: 2000,
+          within: '2s',
+          terminated_by: 'max_attempts',
+        },
+        {
+          step_name: 'wait_no_response',
+          failed_assertion: 'json.status == "Completed"',
+          target_path: 'json.status',
+          observed_state: 'no_response',
+          last_observed_value: null,
+          last_error: 'Step timeout of 10s exceeded',
+          last_status_code: null,
+          attempts: 2,
+          max_attempts: 5,
+          elapsed_ms: 2000,
+          within_ms: 2000,
+          within: '2s',
+          terminated_by: 'within_timeout',
+        },
+      ],
+    };
+
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/summary')) return jsonResponse(pollSummary);
+      if (url.endsWith('/results') || url.endsWith('/shards')) return jsonResponse([]);
+      return jsonResponse({}, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <TooltipProvider>
+        <RunInspector
+          run={pollRun}
+          allRuns={[pollRun]}
+          onClose={vi.fn()}
+          onRunCancelled={vi.fn()}
+          onRefreshRuns={vi.fn()}
+          onSelectRun={vi.fn()}
+          onQuickReplay={vi.fn()}
+          onOpenReplayOverrides={vi.fn()}
+        />
+      </TooltipProvider>,
+    );
+
+    const rulesTab = await screen.findByRole('tab', { name: /Business Rules & Metrics/i });
+    await user.click(rulesTab);
+
+    const section = await screen.findByText('Poll Timeout Diagnostics');
+    expect(section).toBeInTheDocument();
+    expect(screen.getByText('wait_workflow')).toBeInTheDocument();
+    expect(screen.getByText('Running')).toBeInTheDocument();
+    expect(screen.getAllByText('JSON null').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText('Missing').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText(/No response \(Step timeout of 10s exceeded\)/)).toBeInTheDocument();
+    expect(screen.getByText('3/3')).toBeInTheDocument();
+    expect(screen.getByText('420 ms')).toBeInTheDocument();
+    expect(screen.getByText('max_attempts (3)')).toBeInTheDocument();
+    expect(screen.getByText('within (1s)')).toBeInTheDocument();
+  });
 });

@@ -1,6 +1,6 @@
 use crate::admin::api::ReplayConfigOverrides;
 use crate::admin::metrics::PrometheusMetrics;
-use crate::admin::server::{LimitExceeded, RunLimiter};
+use crate::admin::server::{LimitExceeded, RunLimiter, estimated_plan_duration};
 use crate::dsl::dsl_parser::TestPlan;
 use crate::dsl::globals::inspect_yaml_header;
 use crate::engine::compiler::{
@@ -228,7 +228,10 @@ pub async fn launch_test_case_run(
 
     let permit = ctx
         .limiter
-        .try_acquire(exec_plan.config.virtual_users)
+        .try_acquire_with_hint(
+            exec_plan.config.virtual_users,
+            Some(estimated_plan_duration(&exec_plan)),
+        )
         .map_err(LaunchError::LimiterExceeded)?;
 
     let run_id = exec_plan.run_id.clone();

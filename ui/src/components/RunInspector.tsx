@@ -22,6 +22,7 @@ import {
 } from '@/api/client';
 import type {
   LiveStatsInterval,
+  PollTimeoutDiagnostic,
   RunDetail,
   RunShardRecord,
   RunSummary,
@@ -395,6 +396,23 @@ export function RunInspector({
   const rules = summary?.business_rules ?? run.business_rules ?? [];
   const customMetrics = summary?.custom_metrics ?? [];
   const failures = summary?.failures ?? [];
+  const pollDiagnostics = React.useMemo(() => {
+    const items: PollTimeoutDiagnostic[] = [];
+    const seen = new Set<string>();
+    const add = (diag: PollTimeoutDiagnostic | null | undefined) => {
+      if (!diag) return;
+      const key = `${diag.step_name}|${diag.failed_assertion}|${diag.observed_state}|${diag.last_observed_value ?? ''}|${diag.attempts}|${diag.terminated_by}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        items.push(diag);
+      }
+    };
+    for (const diag of summary?.poll_diagnostics ?? []) add(diag);
+    for (const diag of run.poll_diagnostics ?? []) add(diag);
+    for (const f of failures) add(f.poll_diagnostics);
+    for (const r of results) add(r.poll_diagnostics);
+    return items;
+  }, [summary?.poll_diagnostics, run.poll_diagnostics, failures, results]);
   const rawFailureDetail =
     typeof run.state === 'object' && run.state !== null && 'Failed' in run.state
       ? run.state.Failed
@@ -433,7 +451,10 @@ export function RunInspector({
     [stateInfo.isFailed, stateInfo.detail],
   );
   const rulesAndMetricsCount =
-    rules.length + customMetrics.length + Math.max(failures.length, resolvedFailureGroups.length);
+    rules.length +
+    customMetrics.length +
+    pollDiagnostics.length +
+    Math.max(failures.length, resolvedFailureGroups.length);
   const parentRunId =
     run.replayed_from_run_id ?? run.plan?.metadata?.replayed_from_run_id ?? null;
   const testCaseId =
@@ -1469,7 +1490,10 @@ export function RunInspector({
           </TabsContent>
 
           <TabsContent value="rules" className="space-y-5">
-            {rules.length === 0 && customMetrics.length === 0 && failures.length === 0 ? (
+            {rules.length === 0 &&
+            customMetrics.length === 0 &&
+            failures.length === 0 &&
+            pollDiagnostics.length === 0 ? (
               <div className="rounded-lg border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
                 No business rules, custom metrics, or failure records captured for this run.
               </div>
@@ -1587,6 +1611,84 @@ export function RunInspector({
                               ))}
                             </React.Fragment>
                           ))}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  </div>
+                )}
+
+                {pollDiagnostics.length > 0 && (
+                  <div id="poll-timeout-diagnostics-section" className="space-y-2">
+                    <h4 className="text-sm font-semibold">Poll Timeout Diagnostics</h4>
+                    <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 overflow-hidden">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>Step</TableHead>
+                            <TableHead>Failed Assertion</TableHead>
+                            <TableHead>Last Observed</TableHead>
+                            <TableHead>Attempts</TableHead>
+                            <TableHead>Elapsed</TableHead>
+                            <TableHead>Limit</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {pollDiagnostics.map((diag, idx) => {
+                            const obsLabel =
+                              diag.observed_state === 'value'
+                                ? diag.last_observed_value ?? '""'
+                                : diag.observed_state === 'null'
+                                  ? 'JSON null'
+                                  : diag.observed_state === 'missing'
+                                    ? 'Missing'
+                                    : diag.last_error
+                                      ? `No response (${diag.last_error})`
+                                      : 'No response';
+                            const stateTag =
+                              diag.observed_state === 'value'
+                                ? 'Value'
+                                : diag.observed_state === 'null'
+                                  ? 'JSON null'
+                                  : diag.observed_state === 'missing'
+                                    ? 'Missing'
+                                    : 'No response';
+                            const limitLabel =
+                              diag.terminated_by === 'max_attempts'
+                                ? `max_attempts (${diag.max_attempts})`
+                                : diag.terminated_by === 'within_timeout'
+                                  ? `within (${diag.within})`
+                                  : diag.terminated_by === 'max_attempts_and_within_timeout'
+                                    ? `max_attempts (${diag.max_attempts}) & within (${diag.within})`
+                                    : diag.terminated_by;
+                            return (
+                              <TableRow key={`${diag.step_name}-${idx}`}>
+                                <TableCell className="font-medium">{diag.step_name}</TableCell>
+                                <TableCell className="font-mono text-xs text-rose-500 break-all">
+                                  {diag.failed_assertion}
+                                </TableCell>
+                                <TableCell className="font-mono text-xs break-all">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <Badge variant="outline" className="h-5 text-[10px]">
+                                      {stateTag}
+                                    </Badge>
+                                    {diag.target_path && (
+                                      <span className="text-muted-foreground">
+                                        {diag.target_path}:
+                                      </span>
+                                    )}
+                                    <span>{obsLabel}</span>
+                                  </div>
+                                </TableCell>
+                                <TableCell className="tabular-nums text-xs">
+                                  {diag.attempts}/{diag.max_attempts}
+                                </TableCell>
+                                <TableCell className="tabular-nums text-xs">
+                                  {diag.elapsed_ms} ms
+                                </TableCell>
+                                <TableCell className="font-mono text-xs">{limitLabel}</TableCell>
+                              </TableRow>
+                            );
+                          })}
                         </TableBody>
                       </Table>
                     </div>

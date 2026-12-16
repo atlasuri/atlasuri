@@ -1,11 +1,12 @@
-use crate::mcp::server::McpBackend;
+use crate::admin::server::LimitExceeded;
+use crate::mcp::server::{McpBackend, format_mcp_tool_error};
 use crate::profiles::ProfileRegistry;
 use crate::testcases::models::{
     CreateScheduleRequest, CreateSuiteRequest, CreateTestCaseRequest, ScheduleKind, ScheduleTarget,
     TestCaseFilter, TestCaseStatus, UpdateScheduleRequest, UpdateTestCaseRequest,
 };
 use crate::testcases::suite_runner::{
-    RunTestCaseOptions, TestExecutionContext, launch_suite_run, launch_test_case_run,
+    LaunchError, RunTestCaseOptions, TestExecutionContext, launch_suite_run, launch_test_case_run,
 };
 use anyhow::{Result, bail};
 use chrono::{DateTime, Utc};
@@ -56,8 +57,18 @@ fn opt_string_vec_arg(args: &HashMap<String, Value>, key: &str) -> Option<Vec<St
 
 async fn check_http_json(resp: reqwest::Response) -> Result<Value> {
     let status = resp.status();
+    let retry_after_hdr = resp
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok());
     let text = resp.text().await?;
     if !status.is_success() {
+        if let Some(limit_err) =
+            LimitExceeded::from_http_rejection(status.as_u16(), retry_after_hdr, &text)
+        {
+            return Err(anyhow::Error::new(limit_err));
+        }
         bail!("HTTP {}: {}", status.as_u16(), text);
     }
     Ok(serde_json::from_str(&text)?)
@@ -350,7 +361,7 @@ pub async fn try_handle_testcase_tool(
     };
     Some(match res {
         Ok(val) => val.to_string(),
-        Err(e) => json!({ "error": e.to_string() }).to_string(),
+        Err(e) => format_mcp_tool_error(&e),
     })
 }
 
@@ -643,7 +654,10 @@ async fn handle_run_test_case(
                 },
             )
             .await
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
+            .map_err(|e| match e {
+                LaunchError::LimiterExceeded(limit_err) => anyhow::Error::new(limit_err),
+                other => anyhow::anyhow!("{other}"),
+            })?;
 
             if !wait {
                 return Ok(json!({

@@ -770,6 +770,7 @@ fn aggregate_suite_summaries(suite_run: &SuiteRunRecord, members: &[RunSummary])
         max_latency_ms: max_latency,
         failures: Vec::new(),
         failure_groups: failure_agg.to_groups(),
+        poll_diagnostics: Vec::new(),
         started_at: Some(suite_run.started_at),
         completed_at: suite_run.completed_at,
         elapsed_ms: Some(elapsed_ms),

@@ -5,7 +5,8 @@ use crate::dsl::dsl_parser::{
 use crate::engine::circuit_breaker::{FailureClass, SystemFailureCircuitBreaker, classify_failure};
 use crate::engine::config::parse_duration;
 use crate::engine::context::{
-    VuContext, compute_context_diff, redact_json_value, redact_map, traverse_json_path,
+    VuContext, compute_context_diff, is_sensitive_key, redact_json_value, redact_map,
+    traverse_json_path,
 };
 use crate::engine::data_source::{DataSourceRegistry, SeedOutcome};
 use crate::engine::ldap::LdapExecutor;
@@ -15,11 +16,15 @@ use crate::engine::protocol::{
     ProtocolExecutor, ProtocolResponse, ScriptExecutor, build_url_with_params,
 };
 use crate::engine::state::{
-    CompiledIterations, ExecutionPlan, ExecutionTask, StepRequestTrace, StepResponseTrace,
-    StepResult, StepStatus, TrackedMetricSample, ValidationResult,
+    CompiledIterations, ExecutionPlan, ExecutionTask, PollObservedState, PollTerminationLimit,
+    PollTimeoutDiagnostic, StepRequestTrace, StepResponseTrace, StepResult, StepStatus,
+    TrackedMetricSample, ValidationResult,
 };
 use crate::engine::storage::sql_store::SqlStore;
-use crate::engine::validate_expr::{is_boolean_metric_expr, rule_mentions_response_status};
+use crate::engine::validate_expr::{
+    ResolvedLhs, is_boolean_metric_expr, parse_validate_rule, primary_target_path,
+    rule_mentions_response_status,
+};
 use crate::metrics::StepTelemetryCollector;
 use crate::profiles::ResolvedVariables;
 use anyhow::{Result, anyhow};
@@ -393,7 +398,7 @@ impl VuWorker {
     ) -> Result<StepStatus> {
         let mut req_none = None;
         let mut resp_none = None;
-        sanitize_trace_and_status(ctx, &mut status, &mut req_none, &mut resp_none);
+        sanitize_trace_and_status(ctx, &mut status, &mut req_none, &mut resp_none, None);
         let vars = ctx.redacted_variables();
         let failure_class = matches!(status, StepStatus::Failed(_))
             .then(|| FailureClass::Business.as_str().to_string());
@@ -406,6 +411,7 @@ impl VuWorker {
             retry_attempt: 1,
             status: status.clone(),
             failure_class,
+            poll_diagnostics: None,
             latency_ms: 0,
             executed_at: Utc::now(),
             request: None,
@@ -1109,7 +1115,7 @@ impl VuWorker {
             } else {
                 None
             };
-            sanitize_trace_and_status(ctx, &mut status, &mut req_trace, &mut resp_trace);
+            sanitize_trace_and_status(ctx, &mut status, &mut req_trace, &mut resp_trace, None);
             let failure_class = if let StepStatus::Failed(reason) = &status {
                 let proto = request_protocol.as_deref().unwrap_or("unknown");
                 let class = classify_failure(
@@ -1133,6 +1139,7 @@ impl VuWorker {
                 retry_attempt: attempt,
                 status: status.clone(),
                 failure_class,
+                poll_diagnostics: None,
                 latency_ms,
                 executed_at: Utc::now(),
                 request: req_trace,
@@ -1366,6 +1373,7 @@ impl VuWorker {
             None,
             Vec::new(),
             None,
+            None,
             context_before,
             context_after,
         )?;
@@ -1405,23 +1413,37 @@ impl VuWorker {
         let mut last_request: Option<StepRequestTrace> = None;
         let mut last_response: Option<StepResponseTrace> = None;
         let mut last_validations: Vec<ValidationResult> = Vec::new();
-        let mut last_error: Option<String> = None;
+        let mut last_failed_assertion: Option<String> = None;
+        let mut last_target_path: Option<String> = None;
+        let mut last_observed_state = PollObservedState::NoResponse;
+        let mut last_observed_value: Option<String> = None;
+        let mut last_transport_error: Option<String> = None;
+        let mut last_status_code: Option<u16> = None;
         let mut last_poll_failure_class: Option<FailureClass> = None;
+        let mut terminated_by = PollTerminationLimit::WithinTimeout;
         let mut attempts_run: u32 = 0;
 
         for attempt in 1..=max_attempts {
             if self.is_cancelled() || self.is_cb_tripped() {
-                last_error = Some("Poll cancelled before attempt".to_string());
+                terminated_by = PollTerminationLimit::Cancelled;
+                if last_transport_error.is_none() && last_failed_assertion.is_none() {
+                    last_transport_error = Some("Poll cancelled before attempt".to_string());
+                }
                 break;
             }
             if self.deadline_expired() {
-                last_error = Some("Run deadline expired during poll".to_string());
+                terminated_by = PollTerminationLimit::RunDeadline;
+                if last_transport_error.is_none() && last_failed_assertion.is_none() {
+                    last_transport_error = Some("Run deadline expired during poll".to_string());
+                }
                 break;
             }
             let Some(remaining) = within_limit.checked_sub(poll_start.elapsed()) else {
+                terminated_by = PollTerminationLimit::WithinTimeout;
                 break;
             };
             if remaining.is_zero() {
+                terminated_by = PollTerminationLimit::WithinTimeout;
                 break;
             }
 
@@ -1446,6 +1468,7 @@ impl VuWorker {
                         early.response,
                         early.validations,
                         early.tracked_metric,
+                        None,
                         initial_context_before,
                         context_after,
                     )?;
@@ -1476,6 +1499,7 @@ impl VuWorker {
                             None,
                             Vec::new(),
                             None,
+                            None,
                             initial_context_before,
                             context_after,
                         )?;
@@ -1490,7 +1514,16 @@ impl VuWorker {
                         None,
                         &msg,
                     ));
-                    last_error = Some(msg);
+                    last_observed_state = PollObservedState::NoResponse;
+                    last_observed_value = None;
+                    last_status_code = None;
+                    last_transport_error = Some(msg);
+                    if let Some(first_rule) = poll_cfg.until.first() {
+                        last_failed_assertion = Some(first_rule.clone());
+                        last_target_path = parse_validate_rule(first_rule, false)
+                            .ok()
+                            .and_then(|ast| primary_target_path(&ast));
+                    }
                 }
                 Ok(response) => {
                     if let Some(extract_map) = &step_def.extract {
@@ -1534,6 +1567,7 @@ impl VuWorker {
                             Some(request_trace),
                             Some(response_trace),
                             until_eval.validations,
+                            None,
                             None,
                             initial_context_before,
                             context_after,
@@ -1623,6 +1657,7 @@ impl VuWorker {
                             Some(response_trace),
                             validations,
                             tracked_metric,
+                            None,
                             initial_context_before,
                             context_after,
                         )?;
@@ -1630,10 +1665,24 @@ impl VuWorker {
                     }
 
                     last_poll_failure_class = Some(FailureClass::Business);
-                    last_error = Some(format!(
-                        "Poll until condition not satisfied: {}",
-                        until_eval.first_failed_rule.unwrap_or_default()
-                    ));
+                    last_failed_assertion = until_eval.first_failed_rule;
+                    last_target_path = until_eval.first_failed_target_path;
+                    last_status_code = Some(response.status_code);
+                    last_transport_error = None;
+                    match until_eval.first_failed_observed {
+                        Some(ResolvedLhs::Value(val)) => {
+                            last_observed_state = PollObservedState::Value;
+                            last_observed_value = Some(val);
+                        }
+                        Some(ResolvedLhs::Null) => {
+                            last_observed_state = PollObservedState::Null;
+                            last_observed_value = None;
+                        }
+                        Some(ResolvedLhs::Missing) | None => {
+                            last_observed_state = PollObservedState::Missing;
+                            last_observed_value = None;
+                        }
+                    }
                     last_request = Some(request_trace);
                     last_response = Some(response_trace);
                     last_validations = until_eval.validations;
@@ -1641,28 +1690,71 @@ impl VuWorker {
             }
 
             if attempt >= max_attempts {
+                let within_exhausted = within_limit
+                    .checked_sub(poll_start.elapsed())
+                    .is_none_or(|d| d.is_zero());
+                terminated_by = if within_exhausted {
+                    PollTerminationLimit::MaxAttemptsAndWithinTimeout
+                } else {
+                    PollTerminationLimit::MaxAttempts
+                };
                 break;
             }
             let Some(remaining_after) = within_limit.checked_sub(poll_start.elapsed()) else {
+                terminated_by = PollTerminationLimit::WithinTimeout;
                 break;
             };
             if remaining_after.is_zero() {
+                terminated_by = PollTerminationLimit::WithinTimeout;
                 break;
             }
             let wait_dur =
                 compute_poll_sleep(base_interval, attempt, backoff, max_interval, jitter)
                     .min(remaining_after);
             if self.sleep_cancellable(wait_dur).await {
+                terminated_by = if self.deadline_expired() {
+                    PollTerminationLimit::RunDeadline
+                } else {
+                    PollTerminationLimit::Cancelled
+                };
                 break;
             }
         }
 
         let latency_ms = poll_start.elapsed().as_millis() as u64;
-        let detail = last_error.unwrap_or_else(|| "within timeout exceeded".to_string());
-        let final_reason = format!(
-            "Poll exhausted after {} attempt(s) in {}ms (within {}, max_attempts={}): {}",
-            attempts_run, latency_ms, poll_cfg.within, max_attempts, detail
-        );
+        let failed_assertion = last_failed_assertion
+            .or_else(|| poll_cfg.until.first().cloned())
+            .unwrap_or_default();
+        if last_target_path.is_none() && !failed_assertion.is_empty() {
+            last_target_path = parse_validate_rule(&failed_assertion, false)
+                .ok()
+                .and_then(|ast| primary_target_path(&ast));
+        }
+
+        if matches!(last_observed_state, PollObservedState::Value)
+            && is_sensitive_poll_path(last_target_path.as_deref())
+        {
+            last_observed_value = Some("[REDACTED]".to_string());
+        }
+
+        let mut diagnostic = PollTimeoutDiagnostic {
+            step_name: task.step_name.clone(),
+            failed_assertion,
+            target_path: last_target_path,
+            observed_state: last_observed_state,
+            last_observed_value,
+            last_error: last_transport_error,
+            last_status_code,
+            attempts: attempts_run,
+            max_attempts,
+            elapsed_ms: latency_ms,
+            within_ms: within_limit.as_millis() as u64,
+            within: poll_cfg.within.clone(),
+            terminated_by,
+        };
+        scrub_poll_diagnostic(ctx, &mut diagnostic);
+
+        let final_reason = format_poll_exhausted_reason(&diagnostic);
         let status = StepStatus::Failed(ctx.scrub_secrets_in_str(&final_reason));
         self.last_failure_class = Some(last_poll_failure_class.unwrap_or(FailureClass::Business));
         let context_after = ctx.redacted_variables();
@@ -1676,6 +1768,7 @@ impl VuWorker {
             last_response,
             last_validations,
             None,
+            Some(diagnostic),
             initial_context_before,
             context_after,
         )?;
@@ -1694,6 +1787,7 @@ impl VuWorker {
         response: Option<StepResponseTrace>,
         validations: Vec<ValidationResult>,
         tracked_metric: Option<TrackedMetricSample>,
+        mut poll_diagnostics: Option<PollTimeoutDiagnostic>,
         context_before: HashMap<String, String>,
         context_after: HashMap<String, String>,
     ) -> Result<()> {
@@ -1707,7 +1801,13 @@ impl VuWorker {
         };
         let mut req_trace = if include_payloads { request } else { None };
         let mut resp_trace = if include_payloads { response } else { None };
-        sanitize_trace_and_status(ctx, &mut status, &mut req_trace, &mut resp_trace);
+        sanitize_trace_and_status(
+            ctx,
+            &mut status,
+            &mut req_trace,
+            &mut resp_trace,
+            poll_diagnostics.as_mut(),
+        );
         let failure_class = if matches!(status, StepStatus::Failed(_)) {
             let class = self.last_failure_class.unwrap_or(FailureClass::Business);
             Some(class.as_str().to_string())
@@ -1723,6 +1823,7 @@ impl VuWorker {
             retry_attempt,
             status,
             failure_class,
+            poll_diagnostics,
             latency_ms,
             executed_at: Utc::now(),
             request: req_trace,
@@ -2128,7 +2229,13 @@ impl VuWorker {
         self.observe_step_metric(task, Some("parallel"), &overall_status, latency_ms);
         let mut req_none = None;
         let mut resp_none = None;
-        sanitize_trace_and_status(ctx, &mut overall_status, &mut req_none, &mut resp_none);
+        sanitize_trace_and_status(
+            ctx,
+            &mut overall_status,
+            &mut req_none,
+            &mut resp_none,
+            None,
+        );
         let context_after = ctx.redacted_variables();
         let context_diff = compute_context_diff(&context_before, &context_after);
         let failure_class = matches!(overall_status, StepStatus::Failed(_))
@@ -2142,6 +2249,7 @@ impl VuWorker {
             retry_attempt: 1,
             status: overall_status.clone(),
             failure_class,
+            poll_diagnostics: None,
             latency_ms,
             executed_at: Utc::now(),
             request: None,
@@ -3264,6 +3372,8 @@ fn flatten_json_into_extras(
 struct RuleEvalSummary {
     validations: Vec<ValidationResult>,
     first_failed_rule: Option<String>,
+    first_failed_target_path: Option<String>,
+    first_failed_observed: Option<ResolvedLhs>,
     first_fatal_error: Option<String>,
     has_status_validation: bool,
 }
@@ -3282,6 +3392,7 @@ fn evaluate_validation_rules(
         if rule_mentions_response_status(rule) {
             summary.has_status_validation = true;
         }
+        let mut failed_outcome: Option<(Option<String>, Option<ResolvedLhs>)> = None;
         let passed = if strict_variables {
             let missing = ctx.find_unresolved_in_str(rule, &empty_extras);
             if !missing.is_empty() {
@@ -3295,8 +3406,13 @@ fn evaluate_validation_rules(
                 }
                 false
             } else {
-                match ctx.try_evaluate_boolean_rule(rule, response) {
-                    Ok(matched) => matched,
+                match ctx.try_evaluate_boolean_rule_with_detail(rule, response) {
+                    Ok(outcome) => {
+                        if !outcome.passed {
+                            failed_outcome = Some((outcome.target_path, outcome.observed));
+                        }
+                        outcome.passed
+                    }
                     Err(err) => {
                         if summary.first_fatal_error.is_none() {
                             summary.first_fatal_error =
@@ -3307,8 +3423,13 @@ fn evaluate_validation_rules(
                 }
             }
         } else {
-            match ctx.try_evaluate_boolean_rule(rule, response) {
-                Ok(matched) => matched,
+            match ctx.try_evaluate_boolean_rule_with_detail(rule, response) {
+                Ok(outcome) => {
+                    if !outcome.passed {
+                        failed_outcome = Some((outcome.target_path, outcome.observed));
+                    }
+                    outcome.passed
+                }
                 Err(err) => {
                     if summary.first_fatal_error.is_none() {
                         summary.first_fatal_error =
@@ -3320,6 +3441,10 @@ fn evaluate_validation_rules(
         };
         if !passed && summary.first_failed_rule.is_none() {
             summary.first_failed_rule = Some(rule.clone());
+            if let Some((path, obs)) = failed_outcome {
+                summary.first_failed_target_path = path;
+                summary.first_failed_observed = obs;
+            }
         }
         summary.validations.push(ValidationResult {
             rule: rule.clone(),
@@ -3456,17 +3581,105 @@ pub(crate) fn compute_poll_sleep(
     }
 }
 
+fn is_sensitive_poll_path(path: Option<&str>) -> bool {
+    path.is_some_and(|p| {
+        p.split(['.', '[', ']', '\'', '"'])
+            .filter(|seg| !seg.is_empty())
+            .any(is_sensitive_key)
+    })
+}
+
+fn scrub_poll_diagnostic(ctx: &VuContext, diag: &mut PollTimeoutDiagnostic) {
+    if ctx.secret_values.is_empty() {
+        return;
+    }
+    diag.failed_assertion = ctx.scrub_secrets_in_str(&diag.failed_assertion);
+    if let Some(val) = &mut diag.last_observed_value {
+        *val = ctx.scrub_secrets_in_str(val);
+    }
+    if let Some(err) = &mut diag.last_error {
+        *err = ctx.scrub_secrets_in_str(err);
+    }
+}
+
+fn format_poll_exhausted_reason(diag: &PollTimeoutDiagnostic) -> String {
+    let limit_desc = match diag.terminated_by {
+        PollTerminationLimit::MaxAttempts => format!("max_attempts={}", diag.max_attempts),
+        PollTerminationLimit::WithinTimeout => format!("within={}", diag.within),
+        PollTerminationLimit::MaxAttemptsAndWithinTimeout => {
+            format!(
+                "max_attempts={} and within={}",
+                diag.max_attempts, diag.within
+            )
+        }
+        PollTerminationLimit::RunDeadline => "run_deadline".to_string(),
+        PollTerminationLimit::Cancelled => "cancelled".to_string(),
+    };
+
+    let target_label = diag
+        .target_path
+        .as_deref()
+        .map(|p| format!(" for '{p}'"))
+        .unwrap_or_default();
+
+    let observed_desc = match diag.observed_state {
+        PollObservedState::Value => {
+            let val = diag.last_observed_value.as_deref().unwrap_or("");
+            format!("last observed value{target_label}: \"{val}\"")
+        }
+        PollObservedState::Null => {
+            format!("last observed value{target_label}: JSON null")
+        }
+        PollObservedState::Missing => {
+            format!("last observed value{target_label}: missing")
+        }
+        PollObservedState::NoResponse => match diag.last_error.as_deref() {
+            Some(err) if !err.is_empty() => format!("no response received ({err})"),
+            _ => "no response received".to_string(),
+        },
+    };
+
+    if diag.failed_assertion.is_empty() {
+        format!(
+            "Poll exhausted after {} attempt(s) in {}ms on step '{}' (limit: {}; within={}, max_attempts={}): {}",
+            diag.attempts,
+            diag.elapsed_ms,
+            diag.step_name,
+            limit_desc,
+            diag.within,
+            diag.max_attempts,
+            observed_desc,
+        )
+    } else {
+        format!(
+            "Poll exhausted after {} attempt(s) in {}ms on step '{}' (limit: {}; within={}, max_attempts={}): poll.until '{}' failed; {}",
+            diag.attempts,
+            diag.elapsed_ms,
+            diag.step_name,
+            limit_desc,
+            diag.within,
+            diag.max_attempts,
+            diag.failed_assertion,
+            observed_desc,
+        )
+    }
+}
+
 fn sanitize_trace_and_status(
     ctx: &VuContext,
     status: &mut StepStatus,
     request: &mut Option<StepRequestTrace>,
     response: &mut Option<StepResponseTrace>,
+    poll_diagnostics: Option<&mut PollTimeoutDiagnostic>,
 ) {
     if ctx.secret_values.is_empty() {
         return;
     }
     if let StepStatus::Failed(reason) = status {
         *reason = ctx.scrub_secrets_in_str(reason);
+    }
+    if let Some(diag) = poll_diagnostics {
+        scrub_poll_diagnostic(ctx, diag);
     }
     if let Some(req) = request {
         if let Some(target) = &mut req.target {

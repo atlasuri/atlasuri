@@ -1,5 +1,5 @@
 use crate::engine::state::ContextChange;
-use crate::engine::validate_expr::{ResolvedLhs, evaluate_expr, parse_validate_rule};
+use crate::engine::validate_expr::{ResolvedLhs, parse_validate_rule};
 use crate::profiles::variables::standalone_mustache_var;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -112,7 +112,7 @@ pub fn scrub_secret_substrings_in_json(val: &mut serde_json::Value, secret_value
     }
 }
 
-fn is_sensitive_key(key: &str) -> bool {
+pub(crate) fn is_sensitive_key(key: &str) -> bool {
     let lower = key.to_ascii_lowercase();
     SENSITIVE_KEY_FRAGMENTS
         .iter()
@@ -482,9 +482,20 @@ impl VuContext {
         rule: &str,
         response: &crate::engine::protocol::ProtocolResponse,
     ) -> Result<bool, String> {
+        self.try_evaluate_boolean_rule_with_detail(rule, response)
+            .map(|outcome| outcome.passed)
+    }
+
+    pub fn try_evaluate_boolean_rule_with_detail(
+        &self,
+        rule: &str,
+        response: &crate::engine::protocol::ProtocolResponse,
+    ) -> Result<crate::engine::validate_expr::RuleEvalOutcome, String> {
         let interpolated = self.interpolate(rule);
         let ast = parse_validate_rule(&interpolated, true)?;
-        evaluate_expr(&ast, &|lhs| self.resolve_rule_lhs_typed(lhs, response))
+        crate::engine::validate_expr::evaluate_expr_with_detail(&ast, &|lhs| {
+            self.resolve_rule_lhs_typed(lhs, response)
+        })
     }
 
     pub fn evaluate_boolean_rule(

@@ -1,4 +1,4 @@
-use crate::admin::server::{AppState, sync_concurrency_limits_from_store};
+use crate::admin::server::{AppState, estimated_plan_duration, sync_concurrency_limits_from_store};
 use crate::cluster::manager_grpc::enqueue_distributed_run_with_feed_store;
 use crate::dsl::dsl_parser::TestPlan;
 use crate::dsl::globals::inspect_yaml_header;
@@ -20,7 +20,11 @@ use crate::profiles::{
     AuthProfile, CompositeSecretResolver, ConnectionProfile, ProfileError, ProfileKind,
     ProfileRegistry, TlsProfile, VariableProfile, VariableYamlObject, normalize_env,
 };
-use actix_web::{HttpResponse, Responder, delete, get, http::StatusCode, post, put, web};
+use actix_web::{
+    HttpResponse, Responder, delete, get,
+    http::{StatusCode, header},
+    post, put, web,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -122,6 +126,7 @@ struct ReplayError {
     status: StatusCode,
     code: &'static str,
     message: String,
+    retry_after_secs: Option<u64>,
     details: Option<serde_json::Value>,
 }
 
@@ -131,6 +136,7 @@ impl ReplayError {
             status,
             code,
             message: message.into(),
+            retry_after_secs: None,
             details: None,
         }
     }
@@ -149,7 +155,11 @@ impl ReplayError {
                 obj.insert(k.clone(), v.clone());
             }
         }
-        HttpResponse::build(self.status).json(payload)
+        let mut builder = HttpResponse::build(self.status);
+        if let Some(secs) = self.retry_after_secs {
+            builder.insert_header((header::RETRY_AFTER, secs.to_string()));
+        }
+        builder.json(payload)
     }
 }
 
@@ -238,17 +248,15 @@ async fn submit_run(data: web::Data<AppState>, req: web::Json<RunRequest>) -> im
     }
 
     // 3. Enforce concurrency and active VU limits
-    let permit = match data.limiter.try_acquire(exec_plan.config.virtual_users) {
+    let permit = match data.limiter.try_acquire_with_hint(
+        exec_plan.config.virtual_users,
+        Some(estimated_plan_duration(&exec_plan)),
+    ) {
         Ok(permit) => permit,
         Err(limit_err) => {
-            return HttpResponse::TooManyRequests().json(serde_json::json!({
-                "error": "Concurrency limit exceeded",
-                "details": limit_err.to_string(),
-                "active_runs": limit_err.active_runs,
-                "max_concurrent_runs": limit_err.max_concurrent_runs,
-                "active_vus": limit_err.active_vus,
-                "max_active_vus": limit_err.max_active_vus,
-            }));
+            return HttpResponse::TooManyRequests()
+                .insert_header((header::RETRY_AFTER, limit_err.retry_after_secs.to_string()))
+                .json(limit_err.to_error_json());
         }
     };
 
@@ -850,6 +858,37 @@ async fn get_run(data: web::Data<AppState>, path: web::Path<String>) -> impl Res
         }
     }
 
+    let mut poll_diags = data
+        .store
+        .get_run_summary(&run_id)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<RunSummary>(&raw).ok())
+        .map(|s| s.poll_diagnostics)
+        .unwrap_or_default();
+    if poll_diags.is_empty()
+        && let Ok(raw_results) = data.store.get_run_results(&run_id)
+    {
+        for raw in raw_results {
+            if let Ok(sr) = serde_json::from_str::<crate::engine::state::StepResult>(&raw)
+                && let Some(diag) = sr.poll_diagnostics
+            {
+                poll_diags.push(diag);
+                if poll_diags.len() >= crate::metrics::collector::MAX_POLL_DIAGNOSTICS {
+                    break;
+                }
+            }
+        }
+    }
+    if !poll_diags.is_empty()
+        && let Some(obj) = response.as_object_mut()
+    {
+        obj.insert(
+            "poll_diagnostics".to_string(),
+            serde_json::json!(poll_diags),
+        );
+    }
+
     HttpResponse::Ok().json(response)
 }
 
@@ -1355,18 +1394,16 @@ async fn execute_replay_one(
 
     let permit = data
         .limiter
-        .try_acquire(exec_plan.config.virtual_users)
+        .try_acquire_with_hint(
+            exec_plan.config.virtual_users,
+            Some(estimated_plan_duration(&exec_plan)),
+        )
         .map_err(|limit_err| ReplayError {
             status: StatusCode::TOO_MANY_REQUESTS,
             code: "concurrency_limit_exceeded",
             message: "Concurrency limit exceeded".to_string(),
-            details: Some(serde_json::json!({
-                "details": limit_err.to_string(),
-                "active_runs": limit_err.active_runs,
-                "max_concurrent_runs": limit_err.max_concurrent_runs,
-                "active_vus": limit_err.active_vus,
-                "max_active_vus": limit_err.max_active_vus,
-            })),
+            retry_after_secs: Some(limit_err.retry_after_secs),
+            details: Some(limit_err.to_error_json()),
         })?;
 
     let new_run_id = exec_plan.run_id.clone();

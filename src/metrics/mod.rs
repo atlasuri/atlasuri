@@ -34,8 +34,8 @@ pub use live::{
 
 use crate::dsl::dsl_parser::BusinessRule;
 use crate::engine::state::{
-    BusinessRuleResult, CustomMetricDimensionSummary, CustomMetricSummary, ResourceUsageStats,
-    RunOperationalStats, RunProgress, StepResult, StepStatus, VuStats,
+    BusinessRuleResult, CustomMetricDimensionSummary, CustomMetricSummary, PollTimeoutDiagnostic,
+    ResourceUsageStats, RunOperationalStats, RunProgress, StepResult, StepStatus, VuStats,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -48,6 +48,8 @@ pub struct FailureDetail {
     pub vu_id: u32,
     pub retry_attempt: u32,
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll_diagnostics: Option<PollTimeoutDiagnostic>,
     pub context_before: HashMap<String, String>,
     pub context_after: HashMap<String, String>,
 }
@@ -72,6 +74,8 @@ pub struct RunSummary {
     pub failures: Vec<FailureDetail>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failure_groups: Vec<FailureGroup>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub poll_diagnostics: Vec<PollTimeoutDiagnostic>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -167,6 +171,7 @@ pub fn summarize_results_with_meta(
             max_latency_ms: 0,
             failures: Vec::new(),
             failure_groups: Vec::new(),
+            poll_diagnostics: Vec::new(),
             started_at,
             completed_at,
             elapsed_ms,
@@ -193,6 +198,7 @@ pub fn summarize_results_with_meta(
     let mut sum_latency: u128 = 0;
     let mut failures = Vec::new();
     let mut failure_agg = FailureGroupAggregator::default();
+    let mut poll_diagnostics = Vec::new();
     let mut latest_attempts: HashMap<(u32, u64, String), (u32, bool)> = HashMap::new();
     let mut metric_accumulators: BTreeMap<String, MetricAcc> = BTreeMap::new();
 
@@ -216,12 +222,18 @@ pub fn summarize_results_with_meta(
                     Some(res.vu_id),
                     Some(res.executed_at),
                 );
+                if let Some(diag) = &res.poll_diagnostics
+                    && poll_diagnostics.len() < crate::metrics::collector::MAX_POLL_DIAGNOSTICS
+                {
+                    poll_diagnostics.push(diag.clone());
+                }
                 failures.push(FailureDetail {
                     step_name: step_label,
                     task_id: res.task_id.clone(),
                     vu_id: res.vu_id,
                     retry_attempt: res.retry_attempt,
                     reason: reason.clone(),
+                    poll_diagnostics: res.poll_diagnostics.clone(),
                     context_before: res.context_before.clone(),
                     context_after: res.context_after.clone(),
                 });
@@ -281,6 +293,7 @@ pub fn summarize_results_with_meta(
         max_latency_ms,
         failures,
         failure_groups: failure_agg.to_groups(),
+        poll_diagnostics,
         started_at,
         completed_at,
         elapsed_ms,
@@ -675,6 +688,7 @@ mod tests {
             retry_attempt,
             status,
             failure_class: None,
+            poll_diagnostics: None,
             latency_ms,
             executed_at: Utc::now(),
             request: None,

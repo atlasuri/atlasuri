@@ -10,7 +10,7 @@ use crate::testcases::models::{
 use crate::testcases::suite_runner::{
     LaunchError, RunTestCaseOptions, TestExecutionContext, launch_suite_run, launch_test_case_run,
 };
-use actix_web::{HttpResponse, Responder, delete, get, post, put, web};
+use actix_web::{HttpResponse, Responder, delete, get, http::header, post, put, web};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -60,16 +60,9 @@ fn launch_error_response(err: LaunchError) -> HttpResponse {
                 "code": "validation_error"
             }))
         }
-        LaunchError::LimiterExceeded(limit_err) => {
-            HttpResponse::TooManyRequests().json(serde_json::json!({
-                "error": "Concurrency limit exceeded",
-                "details": limit_err.to_string(),
-                "active_runs": limit_err.active_runs,
-                "max_concurrent_runs": limit_err.max_concurrent_runs,
-                "active_vus": limit_err.active_vus,
-                "max_active_vus": limit_err.max_active_vus,
-            }))
-        }
+        LaunchError::LimiterExceeded(limit_err) => HttpResponse::TooManyRequests()
+            .insert_header((header::RETRY_AFTER, limit_err.retry_after_secs.to_string()))
+            .json(limit_err.to_error_json()),
         LaunchError::Storage(msg) => HttpResponse::InternalServerError().json(serde_json::json!({
             "error": msg,
             "code": "storage_error"

@@ -214,6 +214,47 @@ pub struct StepResponseTrace {
     pub body: Option<serde_json::Value>,
 }
 
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PollObservedState {
+    Value,
+    Null,
+    Missing,
+    NoResponse,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PollTerminationLimit {
+    MaxAttempts,
+    WithinTimeout,
+    MaxAttemptsAndWithinTimeout,
+    RunDeadline,
+    Cancelled,
+}
+
+/// Structured diagnostics captured when a `poll` step times out or exhausts `max_attempts`.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct PollTimeoutDiagnostic {
+    pub step_name: String,
+    pub failed_assertion: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_path: Option<String>,
+    pub observed_state: PollObservedState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_observed_value: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_status_code: Option<u16>,
+    pub attempts: u32,
+    pub max_attempts: u32,
+    pub elapsed_ms: u64,
+    pub within_ms: u64,
+    pub within: String,
+    pub terminated_by: PollTerminationLimit,
+}
+
 /// The result of executing a single step
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct StepResult {
@@ -228,6 +269,8 @@ pub struct StepResult {
     pub status: StepStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_class: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll_diagnostics: Option<PollTimeoutDiagnostic>,
     pub latency_ms: u64,
     pub executed_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

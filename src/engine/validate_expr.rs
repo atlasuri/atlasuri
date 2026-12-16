@@ -73,6 +73,25 @@ pub enum RuleExpr {
     BareBool(String),
 }
 
+/// Detailed result of evaluating a [`RuleExpr`], including the failing path and observed value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleEvalOutcome {
+    pub passed: bool,
+    pub target_path: Option<String>,
+    pub observed: Option<ResolvedLhs>,
+}
+
+/// Returns the primary path referenced by a [`RuleExpr`] for diagnostic reporting.
+#[must_use]
+pub fn primary_target_path(expr: &RuleExpr) -> Option<String> {
+    match expr {
+        RuleExpr::Compare { lhs, .. } | RuleExpr::Exists(lhs) => Some(lhs.clone()),
+        RuleExpr::BareBool(lhs) => (!matches!(lhs.as_str(), "true" | "false")).then(|| lhs.clone()),
+        RuleExpr::Not(inner) => primary_target_path(inner),
+        RuleExpr::And(parts) | RuleExpr::Or(parts) => parts.iter().find_map(primary_target_path),
+    }
+}
+
 /// Validates syntax and compiles static regex literals for a `validate` rule at compile time.
 ///
 /// # Errors
@@ -106,37 +125,137 @@ pub fn evaluate_expr<F>(expr: &RuleExpr, resolve: &F) -> Result<bool, String>
 where
     F: Fn(&str) -> ResolvedLhs,
 {
+    evaluate_expr_with_detail(expr, resolve).map(|outcome| outcome.passed)
+}
+
+/// Evaluates a parsed [`RuleExpr`] and returns the failing target path and observed value if it fails.
+///
+/// # Errors
+/// Returns an error if a dynamically interpolated regex fails to compile.
+pub fn evaluate_expr_with_detail<F>(expr: &RuleExpr, resolve: &F) -> Result<RuleEvalOutcome, String>
+where
+    F: Fn(&str) -> ResolvedLhs,
+{
     match expr {
         RuleExpr::Or(parts) => {
+            let mut first_detail: Option<RuleEvalOutcome> = None;
             for part in parts {
-                if evaluate_expr(part, resolve)? {
-                    return Ok(true);
+                let outcome = evaluate_expr_with_detail(part, resolve)?;
+                if outcome.passed {
+                    return Ok(RuleEvalOutcome {
+                        passed: true,
+                        target_path: None,
+                        observed: None,
+                    });
+                }
+                if first_detail.is_none()
+                    || (first_detail
+                        .as_ref()
+                        .is_some_and(|d| d.target_path.is_none())
+                        && outcome.target_path.is_some())
+                {
+                    first_detail = Some(outcome);
                 }
             }
-            Ok(false)
+            Ok(first_detail.unwrap_or(RuleEvalOutcome {
+                passed: false,
+                target_path: None,
+                observed: None,
+            }))
         }
         RuleExpr::And(parts) => {
             for part in parts {
-                if !evaluate_expr(part, resolve)? {
-                    return Ok(false);
+                let outcome = evaluate_expr_with_detail(part, resolve)?;
+                if !outcome.passed {
+                    return Ok(outcome);
                 }
             }
-            Ok(true)
+            Ok(RuleEvalOutcome {
+                passed: true,
+                target_path: None,
+                observed: None,
+            })
         }
-        RuleExpr::Not(inner) => Ok(!evaluate_expr(inner, resolve)?),
-        RuleExpr::Exists(lhs) => Ok(matches!(
-            resolve(lhs),
-            ResolvedLhs::Null | ResolvedLhs::Value(_)
-        )),
+        RuleExpr::Not(inner) => {
+            let inner_outcome = evaluate_expr_with_detail(inner, resolve)?;
+            if !inner_outcome.passed {
+                return Ok(RuleEvalOutcome {
+                    passed: true,
+                    target_path: None,
+                    observed: None,
+                });
+            }
+            let target_path = primary_target_path(inner);
+            let observed = target_path.as_deref().map(resolve);
+            Ok(RuleEvalOutcome {
+                passed: false,
+                target_path,
+                observed,
+            })
+        }
+        RuleExpr::Exists(lhs) => {
+            let obs = resolve(lhs);
+            let passed = matches!(obs, ResolvedLhs::Null | ResolvedLhs::Value(_));
+            Ok(if passed {
+                RuleEvalOutcome {
+                    passed: true,
+                    target_path: None,
+                    observed: None,
+                }
+            } else {
+                RuleEvalOutcome {
+                    passed: false,
+                    target_path: Some(lhs.clone()),
+                    observed: Some(obs),
+                }
+            })
+        }
         RuleExpr::BareBool(lhs) => match lhs.as_str() {
-            "true" => Ok(true),
-            "false" => Ok(false),
-            _ => match resolve(lhs) {
-                ResolvedLhs::Value(val) => Ok(val.eq_ignore_ascii_case("true")),
-                ResolvedLhs::Missing | ResolvedLhs::Null => Ok(false),
-            },
+            "true" => Ok(RuleEvalOutcome {
+                passed: true,
+                target_path: None,
+                observed: None,
+            }),
+            "false" => Ok(RuleEvalOutcome {
+                passed: false,
+                target_path: None,
+                observed: Some(ResolvedLhs::Value("false".to_string())),
+            }),
+            _ => {
+                let obs = resolve(lhs);
+                let passed =
+                    matches!(&obs, ResolvedLhs::Value(val) if val.eq_ignore_ascii_case("true"));
+                Ok(if passed {
+                    RuleEvalOutcome {
+                        passed: true,
+                        target_path: None,
+                        observed: None,
+                    }
+                } else {
+                    RuleEvalOutcome {
+                        passed: false,
+                        target_path: Some(lhs.clone()),
+                        observed: Some(obs),
+                    }
+                })
+            }
         },
-        RuleExpr::Compare { lhs, op, rhs } => eval_compare(lhs, *op, rhs, resolve),
+        RuleExpr::Compare { lhs, op, rhs } => {
+            let (passed, obs) = eval_compare_with_observed(lhs, *op, rhs, resolve)?;
+            Ok(if passed {
+                RuleEvalOutcome {
+                    passed: true,
+                    target_path: None,
+                    observed: None,
+                }
+            } else {
+                RuleEvalOutcome {
+                    passed: false,
+                    target_path: Some(lhs.clone()),
+                    observed: Some(obs),
+                }
+            })
+        }
     }
 }
 
@@ -204,12 +323,12 @@ pub fn is_boolean_metric_expr(expr: &str) -> bool {
     false
 }
 
-fn eval_compare<F>(
+fn eval_compare_with_observed<F>(
     lhs_path: &str,
     op: CompareOp,
     rhs: &RhsSpec,
     resolve: &F,
-) -> Result<bool, String>
+) -> Result<(bool, ResolvedLhs), String>
 where
     F: Fn(&str) -> ResolvedLhs,
 {
@@ -227,50 +346,48 @@ where
             Some(c) => c.clone(),
             None => compile_regex(pattern, flags)?,
         };
-        return Ok(match resolve(lhs_path) {
+        let lhs = resolve(lhs_path);
+        let matched = match &lhs {
             ResolvedLhs::Value(val) => {
-                let matched = re.is_match(&val);
-                if op == CompareOp::RegexMatch {
-                    matched
-                } else {
-                    !matched
-                }
+                let m = re.is_match(val);
+                if op == CompareOp::RegexMatch { m } else { !m }
             }
             ResolvedLhs::Missing | ResolvedLhs::Null => false,
-        });
+        };
+        return Ok((matched, lhs));
     }
 
     let lhs = resolve(lhs_path);
 
-    match (op, rhs) {
+    let passed = match (op, rhs) {
         (CompareOp::Eq, RhsSpec::Null) => {
-            Ok(matches!(lhs, ResolvedLhs::Null | ResolvedLhs::Missing))
+            matches!(&lhs, ResolvedLhs::Null | ResolvedLhs::Missing)
         }
-        (CompareOp::Ne, RhsSpec::Null) => Ok(matches!(lhs, ResolvedLhs::Value(_))),
-        (CompareOp::Eq, RhsSpec::Literal(right)) => Ok(match lhs {
-            ResolvedLhs::Value(left) => &left == right,
+        (CompareOp::Ne, RhsSpec::Null) => matches!(&lhs, ResolvedLhs::Value(_)),
+        (CompareOp::Eq, RhsSpec::Literal(right)) => match &lhs {
+            ResolvedLhs::Value(left) => left == right,
             ResolvedLhs::Null | ResolvedLhs::Missing => false,
-        }),
-        (CompareOp::Ne, RhsSpec::Literal(right)) => Ok(match lhs {
-            ResolvedLhs::Value(left) => &left != right,
+        },
+        (CompareOp::Ne, RhsSpec::Literal(right)) => match &lhs {
+            ResolvedLhs::Value(left) => left != right,
             ResolvedLhs::Null => true,
             ResolvedLhs::Missing => false,
-        }),
-        (CompareOp::Contains, RhsSpec::Literal(right)) => Ok(match lhs {
+        },
+        (CompareOp::Contains, RhsSpec::Literal(right)) => match &lhs {
             ResolvedLhs::Value(left) => left.contains(right.as_str()),
             ResolvedLhs::Null | ResolvedLhs::Missing => false,
-        }),
-        (CompareOp::NotContains, RhsSpec::Literal(right)) => Ok(match lhs {
+        },
+        (CompareOp::NotContains, RhsSpec::Literal(right)) => match &lhs {
             ResolvedLhs::Value(left) => !left.contains(right.as_str()),
             ResolvedLhs::Null | ResolvedLhs::Missing => false,
-        }),
+        },
         (CompareOp::In | CompareOp::NotIn, RhsSpec::List(items)) => {
             let has_null = items.iter().any(|it| matches!(it, ListItem::Null));
-            Ok(match lhs {
+            match &lhs {
                 ResolvedLhs::Value(left) => {
                     let matched = items
                         .iter()
-                        .any(|it| matches!(it, ListItem::Literal(cand) if cand == &left));
+                        .any(|it| matches!(it, ListItem::Literal(cand) if cand == left));
                     if op == CompareOp::In {
                         matched
                     } else {
@@ -291,14 +408,14 @@ where
                         false
                     }
                 }
-            })
+            }
         }
         (
             CompareOp::Gt | CompareOp::Ge | CompareOp::Lt | CompareOp::Le,
             RhsSpec::Literal(right),
-        ) => Ok(match lhs {
+        ) => match &lhs {
             ResolvedLhs::Value(left) => {
-                let left_num = parse_numeric_or_duration_ms(&left);
+                let left_num = parse_numeric_or_duration_ms(left);
                 let right_num = parse_numeric_or_duration_ms(right);
                 match (left_num, right_num) {
                     (Some(l), Some(r)) => match op {
@@ -312,11 +429,14 @@ where
                 }
             }
             ResolvedLhs::Null | ResolvedLhs::Missing => false,
-        }),
-        _ => Err(format!(
-            "Unsupported operator/operand combination for '{lhs_path}'"
-        )),
-    }
+        },
+        _ => {
+            return Err(format!(
+                "Unsupported operator/operand combination for '{lhs_path}'"
+            ));
+        }
+    };
+    Ok((passed, lhs))
 }
 
 fn parse_or(input: &str, compile_static_regex: bool) -> Result<RuleExpr, String> {

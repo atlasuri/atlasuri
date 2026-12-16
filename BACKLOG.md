@@ -6,7 +6,6 @@
 - **15.** [Async Observation & Additional Protocols](#15-async-observation--additional-protocols--partially-completed-kafka-observe--grpc-unaryserver-streaming-completed) *(Partially Completed: Cassandra `json.rows`, gRPC client/bidi streaming, and JMS/AMQP remain; Kafka `mode: observe` and gRPC unary/server-streaming are completed)*
 - **17.** [Packaging & Developer Experience](#17-packaging--developer-experience)
 - **29.** [MCP Dataset Upload Tool (`upload_data_source`)](#29-mcp-dataset-upload-tool-upload_data_source)
-- **38.** [Poll Timeout and Run Limit Diagnostics](#38-poll-timeout-and-run-limit-diagnostics)
 - **39.** [Admin UI Page Titles, Tables, Cards & Theme Styling](#39-admin-ui-page-titles-tables-cards--theme-styling)
 
 ### Deferred
@@ -46,6 +45,7 @@
 - **34.** [Elias-Fano Quasi-Succinct Byte-Offset Index for `MappedDataSource` (+ On-Disk Sidecar)](#34-elias-fano-quasi-succinct-byte-offset-index-for-mappeddatasource--on-disk-sidecar--completed)
 - **36.** [Readable, Deduplicated Run Failure Summary & Pass/Fail Breakdown in Admin UI](#36-readable-deduplicated-run-failure-summary--passfail-breakdown-in-admin-ui--completed)
 - **37.** [Bug: `can call blocking only when running on the multi-threaded runtime` Panic in `evento server` (LDAP / `RunManager`)](#37-bug-can-call-blocking-only-when-running-on-the-multi-threaded-runtime-panic-in-evento-server-ldap--runmanager--completed)
+- **38.** [Poll Timeout and Run Limit Diagnostics](#38-poll-timeout-and-run-limit-diagnostics--completed)
 
 ---
 
@@ -241,7 +241,7 @@
   - Audited and hardened `src/engine/ldap.rs` with `resolve_ldap_pool` (for `search` and `ping`) and `collect_search_entries_pooled` (offloading `simple-ldap` `streaming_search` onto `multi_thread_runtime_handle()` across both `search` and search-then-bind `authenticate` whenever invoked from a `current_thread` runtime).
 - Covered in `tests/ldap_actix_runtime_test.rs` (100-VU LDAP stress, mid-stream `StreamDropWrapper` timeouts, replay, and managed TestCase run through real multi-worker `actix_web::HttpServer`, plus direct `current_thread` `LdapExecutor` and `RunManager` tests).
 
-### 38. Poll Timeout and Run Limit Diagnostics
+### 38. Poll Timeout and Run Limit Diagnostics — COMPLETED
 
 **Requirement**
 
@@ -262,6 +262,14 @@ Evento must report why a poll timed out and when a client can retry a submission
 
 For `json.workflowExecutionInfo.status == "Completed"`, report `Running` if that was the last observed status.
 When usage reaches 10 of 10 concurrent runs, return the run limit and a suggested retry delay.
+
+**Implementation summary**
+
+- **Poll Timeout Diagnostics:** Added `RuleEvalOutcome`, `primary_target_path`, and `evaluate_expr_with_detail` (`src/engine/validate_expr.rs`, `src/engine/context.rs`) plus `PollObservedState` (`value` | `null` | `missing` | `no_response`), `PollTerminationLimit` (`max_attempts` | `within_timeout` | `max_attempts_and_within_timeout` | `run_deadline` | `cancelled`), and `PollTimeoutDiagnostic` (`src/engine/state.rs`, `src/engine/worker.rs`) capturing step name, failed `poll.until` assertion, target path, distinct observed state (`value` vs `null` vs `missing` vs `no_response`), redacted last observed value / transport error / status code, attempts, elapsed ms, and terminating limit.
+- Propagated `poll_diagnostics` across `StepResult`, `FailureDetail`, `RunSummary`, `StepTelemetryCollector` (`MAX_POLL_DIAGNOSTICS = 50`, recorded even under `trace_mode: off`), distributed worker shard traces (`src/cluster/manager_grpc.rs`), `GET /api/v1/tests/runs/{run_id}`, MCP `get_run_results` (Embedded & Remote), and Admin UI (`RunInspector.tsx` + `StepTimeline.tsx`).
+- **Capacity Rejection Diagnostics:** Enriched `LimitExceeded` (`src/admin/server.rs`) with `limit_name` (`max_concurrent_runs` | `max_active_vus`), `current_usage`, `configured_limit`, `requested`, dynamic `retry_after_secs` (computed from active permit deadlines via `try_acquire_with_hint`, clamped `1..=30s`, defaulting to `EVENTO_CAPACITY_RETRY_AFTER_SECS` / `5s`), `to_error_json()`, and `from_http_rejection()`.
+- Updated `POST /api/v1/tests/run`, replay, test-case/suite launch (`src/admin/api.rs`, `src/admin/testcases_api.rs`, `src/testcases/suite_runner.rs`) to return HTTP `429` with `Retry-After` and zero persisted run records, and updated MCP `run_test` / `run_test_case` (`src/mcp/server.rs`, `src/mcp/testcases.rs`) to emit the same structured JSON error in both Embedded and Remote modes.
+- Covered with `tests/poll_and_limit_diagnostics_test.rs` and `ui/src/components/RunInspector.test.tsx`, and documented in `DSL_SPECIFICATION.md` (§5.8 and §12.3).
 
 ### 39. Admin UI Page Titles, Tables, Cards & Theme Styling
 

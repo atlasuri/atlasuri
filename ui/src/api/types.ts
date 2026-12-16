@@ -141,12 +141,38 @@ export interface CustomMetricSummary {
   by_dimension?: CustomMetricDimensionSummary[];
 }
 
+export type PollObservedState = 'value' | 'null' | 'missing' | 'no_response';
+
+export type PollTerminationLimit =
+  | 'max_attempts'
+  | 'within_timeout'
+  | 'max_attempts_and_within_timeout'
+  | 'run_deadline'
+  | 'cancelled';
+
+export interface PollTimeoutDiagnostic {
+  step_name: string;
+  failed_assertion: string;
+  target_path?: string | null;
+  observed_state: PollObservedState;
+  last_observed_value?: string | null;
+  last_error?: string | null;
+  last_status_code?: number | null;
+  attempts: number;
+  max_attempts: number;
+  elapsed_ms: number;
+  within_ms: number;
+  within: string;
+  terminated_by: PollTerminationLimit;
+}
+
 export interface FailureDetail {
   step_name: string;
   task_id: string;
   vu_id: number;
   retry_attempt: number;
   reason: string;
+  poll_diagnostics?: PollTimeoutDiagnostic | null;
   context_before: Record<string, string>;
   context_after: Record<string, string>;
 }
@@ -216,6 +242,7 @@ export interface RunSummary {
   max_latency_ms: number;
   failures: FailureDetail[];
   failure_groups?: FailureGroup[];
+  poll_diagnostics?: PollTimeoutDiagnostic[];
   started_at?: string | null;
   completed_at?: string | null;
   elapsed_ms?: number | null;
@@ -277,6 +304,7 @@ export interface StepResult {
   step_name: string;
   retry_attempt: number;
   status: StepStatus;
+  poll_diagnostics?: PollTimeoutDiagnostic | null;
   latency_ms: number;
   executed_at: string;
   request?: StepRequestTrace | null;
@@ -308,6 +336,7 @@ export interface RunDetail {
   secret_variable_names?: string[];
   step_traces_truncated?: boolean;
   progress?: RunProgress | null;
+  poll_diagnostics?: PollTimeoutDiagnostic[];
 }
 
 export interface ReplayConfigOverrides {

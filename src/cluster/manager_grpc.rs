@@ -664,16 +664,24 @@ impl ManagerGrpcService {
             step_traces_truncated = true;
         }
         let mut trace_failures = Vec::new();
+        let mut trace_poll_diagnostics = Vec::new();
         for tr in &traces {
             if let Ok(sr) = serde_json::from_str::<StepResult>(&tr.result_json)
                 && let StepStatus::Failed(reason) = sr.status
             {
+                if let Some(diag) = &sr.poll_diagnostics
+                    && trace_poll_diagnostics.len()
+                        < crate::metrics::collector::MAX_POLL_DIAGNOSTICS
+                {
+                    trace_poll_diagnostics.push(diag.clone());
+                }
                 trace_failures.push(FailureDetail {
                     step_name: sr.step_name,
                     task_id: sr.task_id,
                     vu_id: sr.vu_id,
                     retry_attempt: sr.retry_attempt,
                     reason,
+                    poll_diagnostics: sr.poll_diagnostics,
                     context_before: sr.context_before,
                     context_after: sr.context_after,
                 });
@@ -809,6 +817,9 @@ impl ManagerGrpcService {
         let mut final_summary = collector.to_run_summary(Some(&final_meta));
         if final_summary.failures.is_empty() && !trace_failures.is_empty() {
             final_summary.failures = trace_failures;
+        }
+        if final_summary.poll_diagnostics.is_empty() && !trace_poll_diagnostics.is_empty() {
+            final_summary.poll_diagnostics = trace_poll_diagnostics;
         }
         final_summary.step_traces_truncated |= step_traces_truncated;
         if let Ok(summary_json) = serde_json::to_string(&final_summary) {

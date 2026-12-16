@@ -24,9 +24,9 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 use rust_embed::Embed;
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
@@ -60,8 +60,34 @@ pub struct SystemMetricSnapshot {
     pub tasks_completed: usize,
 }
 
-#[derive(Debug, Clone)]
+pub const DEFAULT_CAPACITY_RETRY_AFTER_SECS: u64 = 5;
+pub const MIN_CAPACITY_RETRY_AFTER_SECS: u64 = 1;
+pub const MAX_CAPACITY_RETRY_AFTER_SECS: u64 = 30;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConcurrencyLimitName {
+    MaxConcurrentRuns,
+    MaxActiveVus,
+}
+
+impl ConcurrencyLimitName {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MaxConcurrentRuns => "max_concurrent_runs",
+            Self::MaxActiveVus => "max_active_vus",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LimitExceeded {
+    pub limit_name: ConcurrencyLimitName,
+    pub current_usage: usize,
+    pub configured_limit: usize,
+    pub requested: usize,
+    pub retry_after_secs: u64,
     pub reason: String,
     pub active_runs: usize,
     pub max_concurrent_runs: usize,
@@ -69,12 +95,131 @@ pub struct LimitExceeded {
     pub max_active_vus: u32,
 }
 
+impl LimitExceeded {
+    #[must_use]
+    pub fn to_error_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "error": "Concurrency limit exceeded",
+            "code": "concurrency_limit_exceeded",
+            "details": self.to_string(),
+            "limit_name": self.limit_name.as_str(),
+            "current_usage": self.current_usage,
+            "configured_limit": self.configured_limit,
+            "requested": self.requested,
+            "retry_after_secs": self.retry_after_secs,
+            "active_runs": self.active_runs,
+            "max_concurrent_runs": self.max_concurrent_runs,
+            "active_vus": self.active_vus,
+            "max_active_vus": self.max_active_vus,
+        })
+    }
+
+    #[must_use]
+    pub fn from_http_rejection(
+        status_code: u16,
+        retry_after_header: Option<u64>,
+        body: &str,
+    ) -> Option<Self> {
+        if status_code != 429 {
+            return None;
+        }
+        let parsed = serde_json::from_str::<serde_json::Value>(body).ok()?;
+        let limit_name = match parsed.get("limit_name").and_then(|v| v.as_str()) {
+            Some("max_concurrent_runs") => ConcurrencyLimitName::MaxConcurrentRuns,
+            Some("max_active_vus") => ConcurrencyLimitName::MaxActiveVus,
+            _ => {
+                let active_runs = parsed
+                    .get("active_runs")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                let max_runs = parsed
+                    .get("max_concurrent_runs")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                if max_runs > 0 && active_runs >= max_runs {
+                    ConcurrencyLimitName::MaxConcurrentRuns
+                } else {
+                    ConcurrencyLimitName::MaxActiveVus
+                }
+            }
+        };
+        let active_runs = parsed
+            .get("active_runs")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as usize;
+        let max_concurrent_runs = parsed
+            .get("max_concurrent_runs")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as usize;
+        let active_vus = parsed
+            .get("active_vus")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u32;
+        let max_active_vus = parsed
+            .get("max_active_vus")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u32;
+        let current_usage = parsed
+            .get("current_usage")
+            .and_then(|v| v.as_u64())
+            .map_or_else(
+                || match limit_name {
+                    ConcurrencyLimitName::MaxConcurrentRuns => active_runs,
+                    ConcurrencyLimitName::MaxActiveVus => active_vus as usize,
+                },
+                |v| v as usize,
+            );
+        let configured_limit = parsed
+            .get("configured_limit")
+            .and_then(|v| v.as_u64())
+            .map_or_else(
+                || match limit_name {
+                    ConcurrencyLimitName::MaxConcurrentRuns => max_concurrent_runs,
+                    ConcurrencyLimitName::MaxActiveVus => max_active_vus as usize,
+                },
+                |v| v as usize,
+            );
+        let requested = parsed
+            .get("requested")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(1) as usize;
+        let retry_after_secs = retry_after_header
+            .or_else(|| parsed.get("retry_after_secs").and_then(|v| v.as_u64()))
+            .unwrap_or(DEFAULT_CAPACITY_RETRY_AFTER_SECS)
+            .clamp(MIN_CAPACITY_RETRY_AFTER_SECS, MAX_CAPACITY_RETRY_AFTER_SECS);
+        let reason = parsed
+            .get("details")
+            .and_then(|v| v.as_str())
+            .or_else(|| parsed.get("error").and_then(|v| v.as_str()))
+            .unwrap_or("Concurrency limit exceeded")
+            .to_string();
+        Some(Self {
+            limit_name,
+            current_usage,
+            configured_limit,
+            requested,
+            retry_after_secs,
+            reason,
+            active_runs,
+            max_concurrent_runs,
+            active_vus,
+            max_active_vus,
+        })
+    }
+}
+
+impl std::error::Error for LimitExceeded {}
+
 impl fmt::Display for LimitExceeded {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} (runs: {}/{}, vus: {}/{})",
+            "{} (limit: {}, usage: {}/{}, retry_after_secs: {}, runs: {}/{}, vus: {}/{})",
             self.reason,
+            self.limit_name.as_str(),
+            self.current_usage,
+            self.configured_limit,
+            self.retry_after_secs,
             self.active_runs,
             self.max_concurrent_runs,
             self.active_vus,
@@ -107,6 +252,9 @@ pub struct RunLimiter {
     max_active_vus: AtomicU32,
     pub active_runs: AtomicUsize,
     pub active_vus: AtomicU32,
+    next_permit_id: AtomicU64,
+    active_deadlines: Mutex<HashMap<u64, Instant>>,
+    default_retry_after_secs: u64,
     guard: Mutex<()>,
     meta: Mutex<LimiterMetadata>,
 }
@@ -114,11 +262,20 @@ pub struct RunLimiter {
 impl RunLimiter {
     #[must_use]
     pub fn new(max_concurrent_runs: usize, max_active_vus: u32) -> Self {
+        let default_retry_after_secs = std::env::var("EVENTO_CAPACITY_RETRY_AFTER_SECS")
+            .ok()
+            .and_then(|raw| raw.trim().parse::<u64>().ok())
+            .filter(|&v| v >= MIN_CAPACITY_RETRY_AFTER_SECS)
+            .unwrap_or(DEFAULT_CAPACITY_RETRY_AFTER_SECS)
+            .clamp(MIN_CAPACITY_RETRY_AFTER_SECS, MAX_CAPACITY_RETRY_AFTER_SECS);
         Self {
             max_concurrent_runs: AtomicUsize::new(max_concurrent_runs),
             max_active_vus: AtomicU32::new(max_active_vus),
             active_runs: AtomicUsize::new(0),
             active_vus: AtomicU32::new(0),
+            next_permit_id: AtomicU64::new(1),
+            active_deadlines: Mutex::new(HashMap::new()),
+            default_retry_after_secs,
             guard: Mutex::new(()),
             meta: Mutex::new(LimiterMetadata {
                 updated_at: None,
@@ -224,9 +381,37 @@ impl RunLimiter {
         }
     }
 
+    fn suggested_retry_after_secs(&self) -> u64 {
+        let now = Instant::now();
+        let earliest = self
+            .active_deadlines
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .copied()
+            .filter(|&deadline| deadline > now)
+            .min();
+        match earliest {
+            Some(deadline) => {
+                let remaining = deadline.saturating_duration_since(now);
+                let secs = ((remaining.as_millis().saturating_add(999)) / 1000) as u64;
+                secs.clamp(MIN_CAPACITY_RETRY_AFTER_SECS, MAX_CAPACITY_RETRY_AFTER_SECS)
+            }
+            None => self.default_retry_after_secs,
+        }
+    }
+
     pub fn try_acquire(
         self: &Arc<Self>,
         requested_vus: u32,
+    ) -> std::result::Result<RunPermit, LimitExceeded> {
+        self.try_acquire_with_hint(requested_vus, None)
+    }
+
+    pub fn try_acquire_with_hint(
+        self: &Arc<Self>,
+        requested_vus: u32,
+        estimated_duration: Option<Duration>,
     ) -> std::result::Result<RunPermit, LimitExceeded> {
         let _lock = self.guard.lock().unwrap_or_else(|e| e.into_inner());
         let max_runs = self.max_concurrent_runs.load(Ordering::Acquire);
@@ -235,7 +420,13 @@ impl RunLimiter {
         let cur_vus = self.active_vus.load(Ordering::Acquire);
 
         if cur_runs >= max_runs {
+            let retry_after_secs = self.suggested_retry_after_secs();
             return Err(LimitExceeded {
+                limit_name: ConcurrencyLimitName::MaxConcurrentRuns,
+                current_usage: cur_runs,
+                configured_limit: max_runs,
+                requested: 1,
+                retry_after_secs,
                 reason: "Maximum concurrent runs reached".to_string(),
                 active_runs: cur_runs,
                 max_concurrent_runs: max_runs,
@@ -245,7 +436,13 @@ impl RunLimiter {
         }
 
         if cur_vus.saturating_add(requested_vus) > max_vus {
+            let retry_after_secs = self.suggested_retry_after_secs();
             return Err(LimitExceeded {
+                limit_name: ConcurrencyLimitName::MaxActiveVus,
+                current_usage: cur_vus as usize,
+                configured_limit: max_vus as usize,
+                requested: requested_vus as usize,
+                retry_after_secs,
                 reason: format!("Requested {} VUs exceeds available capacity", requested_vus),
                 active_runs: cur_runs,
                 max_concurrent_runs: max_runs,
@@ -254,23 +451,52 @@ impl RunLimiter {
             });
         }
 
+        let permit_id = self.next_permit_id.fetch_add(1, Ordering::Relaxed);
+        if let Some(dur) = estimated_duration
+            && !dur.is_zero()
+            && let Some(deadline) = Instant::now().checked_add(dur)
+        {
+            self.active_deadlines
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(permit_id, deadline);
+        }
+
         self.active_runs.fetch_add(1, Ordering::AcqRel);
         self.active_vus.fetch_add(requested_vus, Ordering::AcqRel);
 
         Ok(RunPermit {
             limiter: Arc::clone(self),
+            permit_id,
             vus: requested_vus,
         })
     }
 }
 
+/// Estimates run duration from `ExecutionPlan` so `RunLimiter` can suggest `Retry-After` delays.
+#[must_use]
+pub fn estimated_plan_duration(plan: &crate::engine::state::ExecutionPlan) -> Duration {
+    let ramp_ms = plan.config.ramp_up.as_ref().map_or(0, |r| r.duration_ms);
+    let total_ms = match plan.config.run_duration_ms {
+        Some(dur) => ramp_ms.saturating_add(dur),
+        None => plan.config.timeout_ms,
+    };
+    Duration::from_millis(total_ms)
+}
+
 pub struct RunPermit {
     limiter: Arc<RunLimiter>,
+    permit_id: u64,
     vus: u32,
 }
 
 impl Drop for RunPermit {
     fn drop(&mut self) {
+        self.limiter
+            .active_deadlines
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.permit_id);
         self.limiter.active_runs.fetch_sub(1, Ordering::AcqRel);
         self.limiter
             .active_vus

@@ -1,4 +1,6 @@
-use crate::engine::state::{CustomMetricSummary, RunOperationalStats, StepResult, StepStatus};
+use crate::engine::state::{
+    CustomMetricSummary, PollTimeoutDiagnostic, RunOperationalStats, StepResult, StepStatus,
+};
 use crate::metrics::{
     FailureDetail, FailureGroup, FailureGroupAggregator, MetricAcc, RunSummary, ScalarStats,
 };
@@ -16,6 +18,9 @@ pub const MAX_STORED_TRACES_PER_RUN: usize = 10_000;
 
 /// Maximum failure trace samples kept per `(step_name, error_signature)` in `failures_only` mode.
 pub const MAX_FAILURE_SAMPLES_PER_SIGNATURE: usize = 5;
+
+/// Maximum poll timeout diagnostic entries retained per `RunSummary`.
+pub const MAX_POLL_DIAGNOSTICS: usize = 50;
 
 /// Maximum distinct dimension label-sets tracked per custom metric before folding into `_other`.
 pub const MAX_CUSTOM_METRIC_DIMENSIONS: usize = 200;
@@ -160,6 +165,7 @@ struct CollectorInner {
     custom_metrics: BTreeMap<String, MetricAcc>,
     failures: Vec<FailureDetail>,
     failure_groups: FailureGroupAggregator,
+    poll_diagnostics: Vec<PollTimeoutDiagnostic>,
     failure_sig_counts: HashMap<(String, String), usize>,
     stored_trace_count: usize,
     step_traces_truncated: bool,
@@ -196,6 +202,7 @@ impl StepTelemetryCollector {
                 custom_metrics: BTreeMap::new(),
                 failures: Vec::new(),
                 failure_groups: FailureGroupAggregator::default(),
+                poll_diagnostics: Vec::new(),
                 failure_sig_counts: HashMap::new(),
                 stored_trace_count: 0,
                 step_traces_truncated: false,
@@ -327,6 +334,12 @@ impl StepTelemetryCollector {
             .or_insert_with(PendingBucketAcc::new)
             .record(&result);
 
+        if let Some(diag) = &result.poll_diagnostics
+            && inner.poll_diagnostics.len() < MAX_POLL_DIAGNOSTICS
+        {
+            inner.poll_diagnostics.push(diag.clone());
+        }
+
         match inner.trace_mode {
             TraceMode::Off => None,
             TraceMode::FailuresOnly => {
@@ -350,6 +363,7 @@ impl StepTelemetryCollector {
                     vu_id: result.vu_id,
                     retry_attempt: result.retry_attempt,
                     reason: reason.clone(),
+                    poll_diagnostics: result.poll_diagnostics.clone(),
                     context_before: result.context_before.clone(),
                     context_after: result.context_after.clone(),
                 });
@@ -368,6 +382,7 @@ impl StepTelemetryCollector {
                         vu_id: result.vu_id,
                         retry_attempt: result.retry_attempt,
                         reason: reason.clone(),
+                        poll_diagnostics: result.poll_diagnostics.clone(),
                         context_before: result.context_before.clone(),
                         context_after: result.context_after.clone(),
                     });
@@ -658,6 +673,7 @@ impl StepTelemetryCollector {
                 max_latency_ms: 0,
                 failures: inner.failures.clone(),
                 failure_groups: inner.failure_groups.to_groups(),
+                poll_diagnostics: inner.poll_diagnostics.clone(),
                 started_at,
                 completed_at,
                 elapsed_ms,
@@ -698,6 +714,7 @@ impl StepTelemetryCollector {
             max_latency_ms: inner.max_latency_ms,
             failures: inner.failures.clone(),
             failure_groups: inner.failure_groups.to_groups(),
+            poll_diagnostics: inner.poll_diagnostics.clone(),
             started_at,
             completed_at,
             elapsed_ms,
@@ -782,6 +799,7 @@ mod tests {
             retry_attempt,
             status,
             failure_class: None,
+            poll_diagnostics: None,
             latency_ms,
             executed_at: Utc::now(),
             request: None,

@@ -1,6 +1,11 @@
 import * as React from 'react';
 import { CheckCircle2, ChevronDown, ChevronRight, XCircle } from 'lucide-react';
-import type { ContextChange, ExecutionPlan, StepResult } from '@/api/types';
+import type {
+  ContextChange,
+  ExecutionPlan,
+  PollTimeoutDiagnostic,
+  StepResult,
+} from '@/api/types';
 import {
   ContextDiffIcon,
   MockStrategyIcon,
@@ -36,6 +41,65 @@ function getProtocolIcon(protocol: string) {
   if (lower.startsWith('grpc')) return ProtocolGrpcIcon;
   if (lower.includes('script') || lower.includes('rhai')) return ProtocolRhaiIcon;
   return StepTelemetryIcon;
+}
+
+function formatPollLimitLabel(diag: PollTimeoutDiagnostic): string {
+  switch (diag.terminated_by) {
+    case 'max_attempts':
+      return `max_attempts (${diag.max_attempts})`;
+    case 'within_timeout':
+      return `within (${diag.within})`;
+    case 'max_attempts_and_within_timeout':
+      return `max_attempts (${diag.max_attempts}) & within (${diag.within})`;
+    case 'run_deadline':
+      return 'run_deadline';
+    case 'cancelled':
+      return 'cancelled';
+  }
+}
+
+function formatPollObservedSummary(diag: PollTimeoutDiagnostic): string {
+  switch (diag.observed_state) {
+    case 'value':
+      return diag.last_observed_value ?? '""';
+    case 'null':
+      return 'JSON null';
+    case 'missing':
+      return 'Missing';
+    case 'no_response':
+      return diag.last_error ? `No response (${diag.last_error})` : 'No response';
+  }
+}
+
+function PollDiagnosticsBlock({ diag }: { diag: PollTimeoutDiagnostic }) {
+  return (
+    <div
+      data-testid="step-poll-diagnostics"
+      className="rounded-md border border-amber-500/40 bg-amber-500/5 p-3 space-y-1.5 text-xs"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-semibold text-foreground">Poll Timeout Diagnostics</span>
+        <Badge variant="outline" className="h-5 text-[10px] font-mono">
+          {diag.attempts}/{diag.max_attempts} attempts · {diag.elapsed_ms} ms ·{' '}
+          {formatPollLimitLabel(diag)}
+        </Badge>
+      </div>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5 font-mono text-[11px]">
+        <div>
+          <span className="text-muted-foreground">Failed assertion: </span>
+          <span className="text-rose-600 dark:text-rose-400 break-all">
+            {diag.failed_assertion}
+          </span>
+        </div>
+        <div>
+          <span className="text-muted-foreground">
+            Last observed{diag.target_path ? ` (${diag.target_path})` : ''}:{' '}
+          </span>
+          <span className="text-foreground break-all">{formatPollObservedSummary(diag)}</span>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function ContextDiffBlock({ diff }: { diff: Record<string, ContextChange> }) {
@@ -156,6 +220,8 @@ function StepCard({
             Error: {failReason}
           </div>
         )}
+
+        {result.poll_diagnostics && <PollDiagnosticsBlock diag={result.poll_diagnostics} />}
 
         {Array.isArray(result.validations) && result.validations.length > 0 && (
           <div className="rounded-md border border-border bg-muted/30 p-3 space-y-1 text-xs">

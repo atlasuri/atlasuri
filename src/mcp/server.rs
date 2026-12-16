@@ -1,6 +1,6 @@
 use crate::admin::auth::ServerAuthConfig;
 use crate::admin::metrics::PrometheusMetrics;
-use crate::admin::server::RunLimiter;
+use crate::admin::server::{LimitExceeded, RunLimiter, estimated_plan_duration};
 use crate::dsl::dsl_parser::TestPlan;
 use crate::dsl::globals::inspect_yaml_header;
 use crate::engine::compiler::{
@@ -172,6 +172,13 @@ pub enum McpBackend {
     },
 }
 
+pub(crate) fn format_mcp_tool_error(err: &anyhow::Error) -> String {
+    if let Some(limit_err) = err.downcast_ref::<LimitExceeded>() {
+        return limit_err.to_error_json().to_string();
+    }
+    json!({ "error": err.to_string() }).to_string()
+}
+
 impl McpBackend {
     pub async fn handle_tool(&self, tool_name: &str, args: &HashMap<String, Value>) -> String {
         match tool_name {
@@ -212,7 +219,7 @@ impl McpBackend {
                     .await
                 {
                     Ok(val) => val.to_string(),
-                    Err(e) => json!({ "error": e.to_string() }).to_string(),
+                    Err(e) => format_mcp_tool_error(&e),
                 }
             }
             "get_run_results" => {
@@ -556,8 +563,11 @@ impl McpBackend {
                     Some(&resolved_vars),
                 )?;
                 let permit = limiter
-                    .try_acquire(exec_plan.config.virtual_users)
-                    .map_err(|e| anyhow::anyhow!("Concurrency limit exceeded: {}", e))?;
+                    .try_acquire_with_hint(
+                        exec_plan.config.virtual_users,
+                        Some(estimated_plan_duration(&exec_plan)),
+                    )
+                    .map_err(anyhow::Error::new)?;
 
                 let run_id = exec_plan.run_id.clone();
                 let namespace = exec_plan.namespace.clone();
@@ -617,7 +627,17 @@ impl McpBackend {
                 let resp = client.post(&submit_url).json(&payload).send().await?;
                 if !resp.status().is_success() {
                     let status = resp.status();
+                    let retry_after_hdr = resp
+                        .headers()
+                        .get(reqwest::header::RETRY_AFTER)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.trim().parse::<u64>().ok());
                     let body = resp.text().await.unwrap_or_default();
+                    if let Some(limit_err) =
+                        LimitExceeded::from_http_rejection(status.as_u16(), retry_after_hdr, &body)
+                    {
+                        return Err(anyhow::Error::new(limit_err));
+                    }
                     anyhow::bail!("Server returned {}: {}", status, body);
                 }
                 let submitted: Value = resp.json().await?;
@@ -727,6 +747,7 @@ impl McpBackend {
                     "elapsed_ms": summary.elapsed_ms,
                     "resources": summary.resources,
                     "vu_stats": summary.vu_stats,
+                    "poll_diagnostics": summary.poll_diagnostics,
                     "summary": summary,
                     "results": parsed
                 }))
@@ -768,6 +789,7 @@ impl McpBackend {
                     "elapsed_ms": summary_val.get("elapsed_ms").or_else(|| run_val.get("elapsed_ms")).cloned().unwrap_or(Value::Null),
                     "resources": summary_val.get("resources").or_else(|| run_val.get("resources")).cloned().unwrap_or(Value::Null),
                     "vu_stats": summary_val.get("vu_stats").or_else(|| run_val.get("vu_stats")).cloned().unwrap_or_else(|| Value::Array(Vec::new())),
+                    "poll_diagnostics": summary_val.get("poll_diagnostics").or_else(|| run_val.get("poll_diagnostics")).cloned().unwrap_or_else(|| Value::Array(Vec::new())),
                     "summary": summary_val,
                     "results": results_val
                 }))
