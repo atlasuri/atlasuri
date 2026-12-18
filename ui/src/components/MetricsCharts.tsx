@@ -1,3 +1,4 @@
+import * as React from 'react';
 import {
   Area,
   AreaChart,
@@ -12,15 +13,76 @@ import {
 } from 'recharts';
 import type { SystemMetricSnapshot } from '@/api/types';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { computeMetricsChartSeries, formatBytes } from '@/lib/format';
+import {
+  computeMetricsChartSeries,
+  formatBytesAsGb,
+  pickEvenlySpacedTicks,
+} from '@/lib/format';
 
 interface MetricsChartsProps {
   history: SystemMetricSnapshot[];
+  theme?: 'dark' | 'light';
+}
+
+interface ChartThemeColors {
+  grid: string;
+  cpu: string;
+  memory: string;
+  axisMuted: string;
+}
+
+function readChartThemeColors(themeProp?: 'dark' | 'light'): ChartThemeColors {
+  if (typeof document === 'undefined') {
+    return {
+      grid: '#1e293b',
+      cpu: '#38bdf8',
+      memory: '#a78bfa',
+      axisMuted: '#64748b',
+    };
+  }
+  const root = document.documentElement;
+  const isDark =
+    themeProp === 'dark' ||
+    root.getAttribute('data-theme') === 'dark' ||
+    root.classList.contains('dark');
+  const style = getComputedStyle(root);
+  const readVar = (name: string, fallback: string) =>
+    style.getPropertyValue(name).trim() || fallback;
+
+  return {
+    grid: readVar('--chart-grid', isDark ? '#1e293b' : '#e2e8f0'),
+    cpu: readVar('--chart-cpu', isDark ? '#38bdf8' : '#2563eb'),
+    memory: readVar('--chart-memory', isDark ? '#a78bfa' : '#7c3aed'),
+    axisMuted: readVar('--text-muted', '#64748b'),
+  };
+}
+
+function useChartThemeColors(theme?: 'dark' | 'light'): ChartThemeColors {
+  const [colors, setColors] = React.useState<ChartThemeColors>(() =>
+    readChartThemeColors(theme),
+  );
+
+  React.useEffect(() => {
+    setColors(readChartThemeColors(theme));
+    if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') {
+      return;
+    }
+    const observer = new MutationObserver(() => {
+      setColors(readChartThemeColors(theme));
+    });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['class', 'data-theme', 'style'],
+    });
+    return () => observer.disconnect();
+  }, [theme]);
+
+  return colors;
 }
 
 function EmptyChartState({ message }: { message: string }) {
   return (
-    <div className="h-[220px] flex items-center justify-center rounded-md border border-dashed border-border text-xs text-muted-foreground">
+    <div className="h-[220px] flex items-center justify-center rounded-[4px] border border-dashed border-[var(--border-subtle)] text-xs text-muted-foreground">
       {message}
     </div>
   );
@@ -28,18 +90,40 @@ function EmptyChartState({ message }: { message: string }) {
 
 const tooltipStyle = {
   backgroundColor: 'var(--popover)',
-  borderColor: 'var(--border)',
+  borderColor: 'var(--border-subtle)',
   borderRadius: '8px',
   fontSize: '12px',
   color: 'var(--popover-foreground)',
 };
 
-export function MetricsCharts({ history }: MetricsChartsProps) {
+export function MetricsCharts({ history, theme }: MetricsChartsProps) {
+  const colors = useChartThemeColors(theme);
   const series = computeMetricsChartSeries(history);
   const latest = history.length > 0 ? history[history.length - 1] : null;
+  const xTicks = React.useMemo(
+    () => pickEvenlySpacedTicks(series.map((point) => point.time), 5),
+    [series],
+  );
+  const totalMemGb = latest ? latest.memory_total / (1024 * 1024 * 1024) : 0;
+  const xTickProps = {
+    fontSize: 12,
+    fill: colors.axisMuted,
+    style: { fontVariantNumeric: 'tabular-nums' },
+  };
+  const yTickProps = {
+    fontSize: 11,
+    fill: colors.axisMuted,
+    style: { fontVariantNumeric: 'tabular-nums' },
+  };
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <div
+      data-testid="metrics-charts"
+      data-chart-grid={colors.grid}
+      data-chart-cpu={colors.cpu}
+      data-chart-memory={colors.memory}
+      className="grid grid-cols-1 lg:grid-cols-2 gap-4 tabular-nums"
+    >
       <Card>
         <CardHeader className="flex-row items-center justify-between space-y-0 pb-2">
           <div>
@@ -47,7 +131,10 @@ export function MetricsCharts({ history }: MetricsChartsProps) {
             <CardDescription>Host CPU utilization over rolling window</CardDescription>
           </div>
           {latest && (
-            <span className="text-sm font-semibold tabular-nums text-sky-500">
+            <span
+              className="text-sm font-semibold tabular-nums"
+              style={{ color: colors.cpu }}
+            >
               {latest.cpu_usage.toFixed(1)}%
             </span>
           )}
@@ -61,31 +148,32 @@ export function MetricsCharts({ history }: MetricsChartsProps) {
                 <AreaChart data={series}>
                   <defs>
                     <linearGradient id="cpuFill" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="var(--chart-1)" stopOpacity={0.35} />
-                      <stop offset="95%" stopColor="var(--chart-1)" stopOpacity={0.02} />
+                      <stop offset="5%" stopColor={colors.cpu} stopOpacity={0.35} />
+                      <stop offset="95%" stopColor={colors.cpu} stopOpacity={0.02} />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
+                  <CartesianGrid strokeDasharray="3 3" stroke={colors.grid} vertical={false} />
                   <XAxis
                     dataKey="time"
-                    tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
+                    ticks={xTicks}
+                    interval={0}
+                    tick={xTickProps}
                     tickLine={false}
                     axisLine={false}
-                    minTickGap={24}
                   />
                   <YAxis
                     domain={[0, 'auto']}
-                    tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
+                    tick={yTickProps}
                     tickLine={false}
                     axisLine={false}
-                    width={36}
+                    width={38}
                   />
                   <Tooltip contentStyle={tooltipStyle} />
                   <Area
                     type="monotone"
                     dataKey="cpuPct"
                     name="CPU (%)"
-                    stroke="var(--chart-1)"
+                    stroke={colors.cpu}
                     strokeWidth={2}
                     fill="url(#cpuFill)"
                     isAnimationActive={false}
@@ -100,16 +188,20 @@ export function MetricsCharts({ history }: MetricsChartsProps) {
       <Card>
         <CardHeader className="flex-row items-center justify-between space-y-0 pb-2">
           <div>
-            <CardTitle>Memory Consumption (MB)</CardTitle>
-            <CardDescription>
+            <CardTitle>Memory Consumption (GB)</CardTitle>
+            <CardDescription className="tabular-nums">
               {latest
-                ? `${formatBytes(latest.memory_used)} of ${formatBytes(latest.memory_total)}`
+                ? `${formatBytesAsGb(latest.memory_used)} of ${formatBytesAsGb(latest.memory_total)}`
                 : 'Host memory usage over rolling window'}
             </CardDescription>
           </div>
           {latest && (
-            <span className="text-sm font-semibold tabular-nums text-emerald-500">
-              {(latest.memory_used / 1024 / 1024).toFixed(0)} MB
+            <span
+              data-testid="memory-chart-primary-value"
+              className="text-sm font-semibold tabular-nums"
+              style={{ color: colors.memory }}
+            >
+              {formatBytesAsGb(latest.memory_used)}
             </span>
           )}
         </CardHeader>
@@ -122,31 +214,41 @@ export function MetricsCharts({ history }: MetricsChartsProps) {
                 <AreaChart data={series}>
                   <defs>
                     <linearGradient id="memFill" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="var(--chart-2)" stopOpacity={0.35} />
-                      <stop offset="95%" stopColor="var(--chart-2)" stopOpacity={0.02} />
+                      <stop offset="5%" stopColor={colors.memory} stopOpacity={0.35} />
+                      <stop offset="95%" stopColor={colors.memory} stopOpacity={0.02} />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
+                  <CartesianGrid strokeDasharray="3 3" stroke={colors.grid} vertical={false} />
                   <XAxis
                     dataKey="time"
-                    tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
+                    ticks={xTicks}
+                    interval={0}
+                    tick={xTickProps}
                     tickLine={false}
                     axisLine={false}
-                    minTickGap={24}
                   />
                   <YAxis
-                    domain={[0, 'auto']}
-                    tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
+                    domain={[
+                      0,
+                      totalMemGb > 0
+                        ? Math.max(0.5, Number(Math.ceil(totalMemGb * 10) / 10))
+                        : 'auto',
+                    ]}
+                    tick={yTickProps}
+                    tickFormatter={(value: number) => `${Number(value).toFixed(1)} GB`}
                     tickLine={false}
                     axisLine={false}
-                    width={44}
+                    width={54}
                   />
-                  <Tooltip contentStyle={tooltipStyle} />
+                  <Tooltip
+                    contentStyle={tooltipStyle}
+                    formatter={(value: unknown) => [`${Number(value).toFixed(2)} GB`, 'Memory (GB)']}
+                  />
                   <Area
                     type="monotone"
-                    dataKey="memoryMb"
-                    name="Memory (MB)"
-                    stroke="var(--chart-2)"
+                    dataKey="memoryGb"
+                    name="Memory (GB)"
+                    stroke={colors.memory}
                     strokeWidth={2}
                     fill="url(#memFill)"
                     isAnimationActive={false}
@@ -172,20 +274,21 @@ export function MetricsCharts({ history }: MetricsChartsProps) {
             <div className="h-[220px] w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={series}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
+                  <CartesianGrid strokeDasharray="3 3" stroke={colors.grid} vertical={false} />
                   <XAxis
                     dataKey="time"
-                    tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
+                    ticks={xTicks}
+                    interval={0}
+                    tick={xTickProps}
                     tickLine={false}
                     axisLine={false}
-                    minTickGap={24}
                   />
                   <YAxis
                     domain={[0, 'auto']}
-                    tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
+                    tick={yTickProps}
                     tickLine={false}
                     axisLine={false}
-                    width={44}
+                    width={46}
                   />
                   <Tooltip contentStyle={tooltipStyle} />
                   <Legend wrapperStyle={{ fontSize: '12px' }} />
@@ -228,18 +331,19 @@ export function MetricsCharts({ history }: MetricsChartsProps) {
             <div className="h-[220px] w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={series}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
+                  <CartesianGrid strokeDasharray="3 3" stroke={colors.grid} vertical={false} />
                   <XAxis
                     dataKey="time"
-                    tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
+                    ticks={xTicks}
+                    interval={0}
+                    tick={xTickProps}
                     tickLine={false}
                     axisLine={false}
-                    minTickGap={24}
                   />
                   <YAxis
                     domain={[0, 'auto']}
                     allowDecimals={false}
-                    tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
+                    tick={yTickProps}
                     tickLine={false}
                     axisLine={false}
                     width={36}
@@ -250,7 +354,7 @@ export function MetricsCharts({ history }: MetricsChartsProps) {
                     type="monotone"
                     dataKey="tasksCreated"
                     name="Created"
-                    stroke="var(--chart-1)"
+                    stroke={colors.cpu}
                     strokeWidth={2}
                     dot={false}
                     isAnimationActive={false}
@@ -259,7 +363,7 @@ export function MetricsCharts({ history }: MetricsChartsProps) {
                     type="monotone"
                     dataKey="tasksCompleted"
                     name="Completed"
-                    stroke="var(--chart-2)"
+                    stroke={colors.memory}
                     strokeWidth={2}
                     dot={false}
                     isAnimationActive={false}

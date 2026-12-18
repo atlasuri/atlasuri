@@ -248,7 +248,7 @@ export function ClusterPage({ autoRefresh, onInspectRun }: ClusterPageProps) {
               <span
                 key={stateKey}
                 className={cn(
-                  'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium',
+                  'inline-flex items-center gap-1.5 rounded-[4px] border px-2.5 py-0.5 text-[11px] font-medium',
                   meta.pillClass,
                 )}
               >
@@ -356,7 +356,7 @@ export function ClusterPage({ autoRefresh, onInspectRun }: ClusterPageProps) {
                       )
                     }
                     className={cn(
-                      'inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium transition-colors',
+                      'inline-flex items-center gap-2 rounded-[4px] border px-3 py-1 text-xs font-medium transition-colors',
                       meta.pillClass,
                       selectedWorkerId === w.worker_id && 'ring-2 ring-primary ring-offset-1',
                     )}
@@ -452,7 +452,7 @@ export function ClusterPage({ autoRefresh, onInspectRun }: ClusterPageProps) {
                               )
                             }
                             className={cn(
-                              'inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium transition-colors',
+                              'inline-flex items-center gap-2 rounded-[4px] border px-3 py-1 text-xs font-medium transition-colors',
                               meta.pillClass,
                               isSelected && 'ring-2 ring-primary ring-offset-1',
                             )}

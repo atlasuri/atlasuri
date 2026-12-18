@@ -1,0 +1,41 @@
+test: azure.phase2.platform_e2e
+description: "Phase 2 end-to-end validation of Profiles (azperf/sut_nginx), Blob Data Sources (dataset://customers), and Managed Test Cases"
+config:
+  mode: realtime
+  env: azperf
+  virtual_users: 6
+  iterations: 2
+  timeout: 30s
+  trace_mode: failures_only
+  mock_strategy: disabled
+  strict_variables: true
+
+data_sources:
+  - name: customers
+    source: csv
+    path: "dataset://customers"
+    sampling: shuffle
+
+scenario:
+  - name: nginx_profile_ok
+    protocol: http
+    connection: sut_nginx
+    endpoint: /ok
+    method: GET
+    validate:
+      - response.status == 200
+      - json.status == "ok"
+
+  - name: httpbin_echo_dataset
+    protocol: http
+    endpoint: http://sut-httpbin.sut.svc.cluster.local/anything
+    method: POST
+    headers:
+      Content-Type: application/json
+    body:
+      customer_id: "${$context.customers.customer_id}"
+      tier: "${$context.customers.tier}"
+    validate:
+      - response.status == 200
+      - json.json.customer_id exists
+      - json.json.tier exists

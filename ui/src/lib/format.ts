@@ -47,6 +47,7 @@ export interface MetricsChartPoint {
   timestamp: number;
   cpuPct: number;
   memoryMb: number;
+  memoryGb: number;
   netRxKbps: number;
   netTxKbps: number;
   tasksCreated: number;
@@ -121,6 +122,31 @@ export function formatBytes(bytes: number | null | undefined): string {
   if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
   if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(2)} MB`;
   return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+export function formatBytesAsGb(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined || Number.isNaN(Number(bytes))) {
+    return '0.00 GB';
+  }
+  const gb = Number(bytes) / (1024 * 1024 * 1024);
+  return `${gb.toFixed(2)} GB`;
+}
+
+export function pickEvenlySpacedTicks(labels: string[], targetCount = 5): string[] {
+  const unique = Array.from(new Set(labels));
+  if (unique.length <= targetCount) {
+    return unique;
+  }
+  const count = Math.max(2, Math.min(5, targetCount));
+  const ticks: string[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const idx = Math.round((i * (unique.length - 1)) / (count - 1));
+    const val = unique[idx];
+    if (ticks[ticks.length - 1] !== val) {
+      ticks.push(val);
+    }
+  }
+  return ticks;
 }
 
 export function formatJsonOrText(val: unknown): string {
@@ -270,6 +296,7 @@ export function computeMetricsChartSeries(
       timestamp: point.timestamp,
       cpuPct: Number(point.cpu_usage.toFixed(1)),
       memoryMb: Number((point.memory_used / 1024 / 1024).toFixed(1)),
+      memoryGb: Number((point.memory_used / (1024 * 1024 * 1024)).toFixed(2)),
       netRxKbps: Number(netRxKbps.toFixed(2)),
       netTxKbps: Number(netTxKbps.toFixed(2)),
       tasksCreated: point.tasks_created,

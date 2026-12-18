@@ -649,6 +649,14 @@ describe('Evento Admin UI App', () => {
     const failedPill = screen.getByTestId('failed-status-pill');
     expect(failedPill).toHaveTextContent('Failed · 50%');
     expect(failedPill.getAttribute('style')).toContain('linear-gradient');
+    expect(failedPill).toHaveClass('rounded-[4px]');
+
+    // Theme toggling syncs data-theme attribute on documentElement (#39)
+    expect(document.documentElement).toHaveAttribute('data-theme', 'dark');
+    await user.click(screen.getByRole('button', { name: 'Switch to light theme' }));
+    expect(document.documentElement).toHaveAttribute('data-theme', 'light');
+    await user.click(screen.getByRole('button', { name: 'Switch to dark theme' }));
+    expect(document.documentElement).toHaveAttribute('data-theme', 'dark');
   });
 
   it('shows degraded connection banner when /api/status fails', async () => {
@@ -747,6 +755,8 @@ describe('Evento Admin UI App', () => {
     // Active row Replay button triggers immediate re-run without opening RunInspector
     const activeReplayBtn = document.querySelector('#btn-replay-run-completed-1111') as HTMLButtonElement;
     expect(activeReplayBtn).toBeEnabled();
+    expect(activeReplayBtn).toHaveClass('opacity-70', 'hover:opacity-100', 'bg-transparent');
+    expect(activeReplayBtn.closest('tr')).toHaveClass('h-[46px]');
     await user.click(activeReplayBtn);
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
@@ -1353,5 +1363,58 @@ describe('Evento Admin UI App', () => {
     expect(
       await screen.findByText(/referenced by an active run and cannot be deleted/),
     ).toBeInTheDocument();
+  });
+
+  it('renders top-bar breadcrumbs, single global Refresh, and underline tabs across Compare, Test Cases, Data Sources, and Profiles (#39)', async () => {
+    const user = userEvent.setup();
+    renderApp();
+    await screen.findAllByText('payments/checkout');
+
+    // Compare breadcrumb + no duplicate body h2 title
+    await user.click(screen.getByRole('button', { name: 'Compare' }));
+    expect(document.querySelector('#topbar-page-title')).toHaveTextContent('Evento / Compare');
+    expect(screen.queryByRole('heading', { name: /Compare Runs/i })).not.toBeInTheDocument();
+
+    // Test Cases breadcrumb, single global Refresh, underline tabs
+    await user.click(screen.getByRole('button', { name: 'Test Cases' }));
+    expect(document.querySelector('#topbar-page-title')).toHaveTextContent('Evento / Test Cases');
+    expect(screen.queryByRole('heading', { name: /Test Cases, Suites/i })).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /Refresh/i })).toHaveLength(1);
+    const tcTabsList = document.querySelector('[data-slot="tabs-list"]');
+    expect(tcTabsList).toHaveAttribute('data-variant', 'underline');
+
+    // Global Refresh triggers Test Cases reload
+    const tcFetchesBefore = fetchMock.mock.calls.filter(([u]) => String(u) === '/api/v1/testcases').length;
+    await user.click(screen.getByRole('button', { name: 'Refresh data' }));
+    await waitFor(() => {
+      const tcFetchesAfter = fetchMock.mock.calls.filter(([u]) => String(u) === '/api/v1/testcases').length;
+      expect(tcFetchesAfter).toBeGreaterThan(tcFetchesBefore);
+    });
+
+    // Cluster breadcrumb
+    await user.click(screen.getByRole('button', { name: 'Cluster' }));
+    expect(document.querySelector('#topbar-page-title')).toHaveTextContent('Evento / Cluster');
+    expect(document.querySelector('#topbar-page-title')).not.toHaveTextContent('Test Executions');
+
+    // Data Sources breadcrumb, single global Refresh, preserves dataset:// guidance
+    await user.click(screen.getByRole('button', { name: 'Data Sources' }));
+    expect(document.querySelector('#topbar-page-title')).toHaveTextContent('Evento / Data Sources');
+    expect(document.querySelector('#topbar-page-title')).not.toHaveTextContent('Test Executions');
+    expect(screen.queryByRole('heading', { name: 'Data Sources' })).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /Refresh/i })).toHaveLength(1);
+    expect(screen.getAllByText(/dataset:\/\/<name>/).length).toBeGreaterThanOrEqual(1);
+
+    // Global Refresh triggers Data Sources reload
+    const dsFetchesBefore = fetchMock.mock.calls.filter(([u]) => String(u) === '/api/v1/data-sources').length;
+    await user.click(screen.getByRole('button', { name: 'Refresh data' }));
+    await waitFor(() => {
+      const dsFetchesAfter = fetchMock.mock.calls.filter(([u]) => String(u) === '/api/v1/data-sources').length;
+      expect(dsFetchesAfter).toBeGreaterThan(dsFetchesBefore);
+    });
+
+    // Profiles & Connections underline tabs
+    await user.click(screen.getByRole('button', { name: 'Profiles' }));
+    const profileTabsList = document.querySelector('[data-slot="tabs-list"]');
+    expect(profileTabsList).toHaveAttribute('data-variant', 'underline');
   });
 });

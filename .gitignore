@@ -8,3 +8,13 @@ scratch_*
 /ui/node_modules
 /ui/dist/*
 !/ui/dist/.gitkeep
+/perf-results/
+/deploy/grafana/
+/docs/azure/
+/docs/cookbook/
+/infra/
+/infra.zip
+/k8s/
+/scripts/
+/test_file.txt
+/tests/azure/functions-sut/node_modules/

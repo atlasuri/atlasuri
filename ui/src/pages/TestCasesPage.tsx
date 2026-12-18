@@ -4,7 +4,6 @@ import {
   CalendarClock,
   CheckCircle2,
   Clock,
-  FileCode2,
   GitCompare,
   History,
   Layers,
@@ -86,6 +85,7 @@ interface TestCasesPageProps {
     rightVersion?: number;
     autoRun?: boolean;
   }) => void;
+  refreshSignal?: number;
 }
 
 const DEFAULT_YAML = `test: shop.smoke.health
@@ -131,7 +131,7 @@ function runStateVariant(
   return 'secondary';
 }
 
-export function TestCasesPage({ onInspectRun, onOpenCompare }: TestCasesPageProps) {
+export function TestCasesPage({ onInspectRun, onOpenCompare, refreshSignal }: TestCasesPageProps) {
   const [subTab, setSubTab] = React.useState<'cases' | 'suites' | 'schedules'>(
     'cases',
   );
@@ -139,7 +139,6 @@ export function TestCasesPage({ onInspectRun, onOpenCompare }: TestCasesPageProp
   const [suites, setSuites] = React.useState<SuiteRecord[]>([]);
   const [suiteRuns, setSuiteRuns] = React.useState<SuiteRunRecord[]>([]);
   const [schedules, setSchedules] = React.useState<ScheduleRecord[]>([]);
-  const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [actionMsg, setActionMsg] = React.useState<string | null>(null);
 
@@ -220,7 +219,6 @@ export function TestCasesPage({ onInspectRun, onOpenCompare }: TestCasesPageProp
   );
 
   const loadAll = React.useCallback(async () => {
-    setLoading(true);
     setError(null);
     try {
       const [tcList, suiteList, srList, schedList] = await Promise.all([
@@ -237,14 +235,18 @@ export function TestCasesPage({ onInspectRun, onOpenCompare }: TestCasesPageProp
       setError(
         err instanceof Error ? err.message : 'Failed to load test cases',
       );
-    } finally {
-      setLoading(false);
     }
   }, []);
 
   React.useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  React.useEffect(() => {
+    if (refreshSignal && refreshSignal > 0) {
+      void loadAll();
+    }
+  }, [refreshSignal, loadAll]);
 
   const filteredCases = React.useMemo(() => {
     const q = searchFilter.trim().toLowerCase();
@@ -564,19 +566,10 @@ export function TestCasesPage({ onInspectRun, onOpenCompare }: TestCasesPageProp
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight flex items-center gap-2">
-            <FileCode2 className="size-6 text-primary" />
-            Test Cases, Suites & Schedules
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            Manage versioned eDSL test cases, run regression suites, and automate cron or one-time executions.
-          </p>
-        </div>
+        <p className="text-xs text-[var(--text-secondary)]">
+          Manage versioned eDSL test cases, run regression suites, and schedule executions.
+        </p>
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => void loadAll()} disabled={loading}>
-            Refresh
-          </Button>
           <Button size="sm" onClick={openCreateTc}>
             <Plus className="size-4 mr-1" />
             New Test Case
@@ -604,7 +597,7 @@ export function TestCasesPage({ onInspectRun, onOpenCompare }: TestCasesPageProp
         value={subTab}
         onValueChange={(v) => setSubTab(v as 'cases' | 'suites' | 'schedules')}
       >
-        <TabsList>
+        <TabsList variant="underline">
           <TabsTrigger value="cases">Test Cases ({cases.length})</TabsTrigger>
           <TabsTrigger value="suites">
             <Layers className="size-3.5 mr-1.5" />

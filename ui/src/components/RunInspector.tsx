@@ -878,7 +878,7 @@ export function RunInspector({
                   </div>
                 </div>
                 {(stepsTotal > 0 || (vuBreakdown && vuBreakdown.total > 0)) && (
-                  <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden flex">
+                  <div className="h-1.5 w-full rounded-[4px] bg-muted overflow-hidden flex">
                     <div
                       className="h-full bg-emerald-500 transition-all"
                       style={{ width: `${barPassPct.toFixed(1)}%` }}
@@ -1169,7 +1169,7 @@ export function RunInspector({
             </div>
 
             {progress?.overall_percent !== null && progress?.overall_percent !== undefined && (
-              <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
+              <div className="h-2 w-full rounded-[4px] bg-muted overflow-hidden">
                 <div
                   className="h-full bg-primary transition-all duration-300"
                   style={{
@@ -1201,7 +1201,7 @@ export function RunInspector({
                       </span>
                     </div>
                     {feed.percent_complete !== null && feed.percent_complete !== undefined && (
-                      <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+                      <div className="h-1.5 w-full rounded-[4px] bg-muted overflow-hidden">
                         <div
                           className={cn(
                             'h-full transition-all duration-300',
@@ -1426,7 +1426,7 @@ export function RunInspector({
                             {Number(vu.avg_latency_ms || 0).toFixed(1)} ms
                           </TableCell>
                           <TableCell>
-                            <div className="h-2 w-full rounded-full bg-muted overflow-hidden flex">
+                            <div className="h-2 w-full rounded-[4px] bg-muted overflow-hidden flex">
                               <div
                                 className="h-full bg-emerald-500"
                                 style={{ width: `${passPct.toFixed(1)}%` }}
@@ -1456,7 +1456,7 @@ export function RunInspector({
                         <TableCell>—</TableCell>
                         <TableCell>—</TableCell>
                         <TableCell>
-                          <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
+                          <div className="h-2 w-full rounded-[4px] bg-muted overflow-hidden">
                             <div
                               className={cn(
                                 'h-full w-full',

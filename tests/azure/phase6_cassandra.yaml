@@ -1,0 +1,28 @@
+test: azure.phase6.cassandra_auth
+description: "Phase 6 Cassandra auth-only CQL INSERT and SELECT against evento-mocks-vm:9042"
+config:
+  mode: realtime
+  env: azperf
+  virtual_users: 6
+  iterations: 2
+  timeout: 45s
+  trace_mode: failures_only
+  mock_strategy: disabled
+
+scenario:
+  - name: insert_order_cql
+    protocol: cassandra
+    connection: azperf_cassandra
+    timeout: 20s
+    query: "INSERT INTO evento_sut.orders (order_id, customer_id, amount_cents, status) VALUES ('${$faker.uuid}', '00123', 1999, 'created')"
+    validate:
+      - response.status == 200
+
+  - name: select_orders_cql
+    protocol: cassandra
+    connection: azperf_cassandra
+    timeout: 20s
+    query: "SELECT order_id, status FROM evento_sut.orders LIMIT 5"
+    validate:
+      - response.status == 200
+      - json.row_count >= 1

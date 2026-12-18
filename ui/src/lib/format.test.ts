@@ -7,9 +7,11 @@ import {
   computeStepSuccessPct,
   extractBaseNamespace,
   formatBytes,
+  formatBytesAsGb,
   formatDurationMs,
   formatUptime,
   parseRunState,
+  pickEvenlySpacedTicks,
 } from './format';
 
 describe('format utilities', () => {
@@ -108,8 +110,17 @@ describe('format utilities', () => {
     expect(series[0].netTxKbps).toBe(0);
     expect(series[1].cpuPct).toBe(25);
     expect(series[1].memoryMb).toBe(120);
+    expect(series[1].memoryGb).toBe(0.12);
     expect(series[1].netRxKbps).toBeCloseTo(2, 2);
     expect(series[1].netTxKbps).toBe(0);
+    expect(formatBytesAsGb(2 * 1024 * 1024 * 1024)).toBe('2.00 GB');
+    expect(pickEvenlySpacedTicks(['01:00', '01:10', '01:20', '01:30', '01:40', '01:50', '02:00'], 5)).toEqual([
+      '01:00',
+      '01:20',
+      '01:30',
+      '01:50',
+      '02:00',
+    ]);
   });
 
   it('computes step success percentages and gradient styles for failed runs', () => {

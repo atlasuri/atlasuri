@@ -8,6 +8,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+/// Dead nodes whose last heartbeat is older than 1 day (86,400 seconds) are hidden from topology.
+pub const DEAD_NODE_HIDE_AFTER_SECS: i64 = 86_400;
+
 /// Aggregate cluster-wide node and VU capacity metrics for REST, Prometheus, MCP, and UI.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ClusterSummary {
@@ -169,8 +172,18 @@ pub async fn build_cluster_topology(
     store: &SqlStore,
     now: DateTime<Utc>,
 ) -> Result<ClusterTopologyResponse> {
-    let managers_raw = store.list_managers().await?;
-    let workers_raw = store.list_workers().await?;
+    let managers_raw: Vec<ManagerRecord> = store
+        .list_managers()
+        .await?
+        .into_iter()
+        .filter(|m| (now - m.last_heartbeat_at).num_seconds().max(0) <= DEAD_NODE_HIDE_AFTER_SECS)
+        .collect();
+    let workers_raw: Vec<WorkerRecord> = store
+        .list_workers()
+        .await?
+        .into_iter()
+        .filter(|w| (now - w.last_heartbeat_at).num_seconds().max(0) <= DEAD_NODE_HIDE_AFTER_SECS)
+        .collect();
     let active_shards_raw = store.list_active_shards().await?;
     let queued = store.list_queued_runs_fifo(1000).await?;
 
@@ -260,4 +273,78 @@ pub async fn build_cluster_topology(
         unassigned_workers,
         active_shards,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::config::StorageConfig;
+    use chrono::Duration;
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn hides_managers_and_workers_dead_over_one_day() {
+        let dir = tempdir().expect("tempdir");
+        let store = SqlStore::new(&StorageConfig {
+            data_dir: dir.path().to_path_buf(),
+            ..Default::default()
+        })
+        .expect("open sqlite");
+        let now = Utc::now();
+
+        let mk_mgr = |id: &str, age_secs: i64| ManagerRecord {
+            manager_id: id.to_string(),
+            hostname: id.to_string(),
+            http_addr: "127.0.0.1:8080".to_string(),
+            grpc_addr: "127.0.0.1:50051".to_string(),
+            mode: "standalone".to_string(),
+            version: "0.4.7".to_string(),
+            is_scheduler_leader: age_secs < 60,
+            cpu_pct: 1.0,
+            rss_mb: 50.0,
+            started_at: now - Duration::seconds(age_secs + 60),
+            last_heartbeat_at: now - Duration::seconds(age_secs),
+        };
+        let mk_wkr = |id: &str, mgr_id: &str, age_secs: i64| WorkerRecord {
+            worker_id: id.to_string(),
+            manager_id: mgr_id.to_string(),
+            hostname: "host".to_string(),
+            kind: "embedded".to_string(),
+            version: "0.4.7".to_string(),
+            status: if age_secs < 60 { "online" } else { "offline" }.to_string(),
+            max_vus: 500,
+            active_vus: 0,
+            available_vus: 500,
+            effective_available_vus: if age_secs < 60 { 500 } else { 0 },
+            active_shards: 0,
+            cpu_pct: 1.0,
+            mem_used_mb: 50.0,
+            mem_total_mb: 1000.0,
+            mem_pct: 5.0,
+            accepting_work: age_secs < 60,
+            tags_json: "[]".to_string(),
+            started_at: now - Duration::seconds(age_secs + 60),
+            last_heartbeat_at: now - Duration::seconds(age_secs),
+        };
+
+        store.upsert_manager(&mk_mgr("mgr-live", 5)).await.unwrap();
+        store.upsert_manager(&mk_mgr("mgr-recent-offline", 3600)).await.unwrap();
+        store.upsert_manager(&mk_mgr("mgr-old-dead", 86_401)).await.unwrap();
+
+        store.upsert_worker(&mk_wkr("w-live", "mgr-live", 5)).await.unwrap();
+        store.upsert_worker(&mk_wkr("w-recent-offline", "mgr-recent-offline", 3600)).await.unwrap();
+        store.upsert_worker(&mk_wkr("w-old-dead", "mgr-old-dead", 86_401)).await.unwrap();
+        store.upsert_worker(&mk_wkr("w-old-orphan", "missing", 90_000)).await.unwrap();
+
+        let topo = build_cluster_topology(&store, now).await.expect("topology");
+        assert_eq!(topo.summary.managers_online, 1);
+        assert_eq!(topo.summary.managers_total, 2);
+        assert_eq!(topo.summary.workers_online, 1);
+        assert_eq!(topo.summary.workers_total, 2);
+        assert_eq!(topo.managers.len(), 2);
+        assert!(topo.managers.iter().any(|m| m.manager_id == "mgr-live"));
+        assert!(topo.managers.iter().any(|m| m.manager_id == "mgr-recent-offline"));
+        assert!(!topo.managers.iter().any(|m| m.manager_id == "mgr-old-dead"));
+        assert!(topo.unassigned_workers.is_empty());
+    }
 }

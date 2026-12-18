@@ -27,7 +27,7 @@ interface RouteState {
 }
 
 function parseLocationRoute(): RouteState {
-  const path = window.location.pathname;
+  const path = (window.location.pathname.replace(/\/+$/, '') || '/');
   if (path === '/cluster') {
     return { tab: 'cluster', runId: null };
   }
@@ -40,7 +40,7 @@ function parseLocationRoute(): RouteState {
   if (path === '/testcases') {
     return { tab: 'testcases', runId: null };
   }
-  if (path === '/data-sources') {
+  if (path === '/data-sources' || path === '/datasources') {
     return { tab: 'datasources', runId: null };
   }
   if (path === '/runs') {
@@ -90,18 +90,16 @@ export function App() {
   const [runsLoading, setRunsLoading] = React.useState(false);
   const [runsError, setRunsError] = React.useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = React.useState(false);
+  const [refreshSignal, setRefreshSignal] = React.useState(0);
   const [comparePreset, setComparePreset] = React.useState<ComparePreset | null>(
     null,
   );
 
-  // Sync theme class with document root
+  // Sync theme class and data-theme attribute with document root
   React.useEffect(() => {
     const root = document.documentElement;
-    if (theme === 'dark') {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
-    }
+    root.classList.toggle('dark', theme === 'dark');
+    root.setAttribute('data-theme', theme);
     try {
       localStorage.setItem('evento-theme', theme);
     } catch {
@@ -256,6 +254,7 @@ export function App() {
 
   const handleManualRefresh = React.useCallback(async () => {
     setIsRefreshing(true);
+    setRefreshSignal((prev) => prev + 1);
     await Promise.all([loadStatus(), loadConcurrencySettings(), loadMetrics(), loadRuns()]);
     setIsRefreshing(false);
   }, [loadStatus, loadConcurrencySettings, loadMetrics, loadRuns]);
@@ -284,6 +283,7 @@ export function App() {
           onInspectRun={handleInspectRunFromDashboard}
           onViewAllRuns={() => handleSelectTab('runs')}
           onOpenCluster={() => handleSelectTab('cluster')}
+          theme={theme}
         />
       ) : activeTab === 'cluster' ? (
         <ClusterPage
@@ -296,9 +296,10 @@ export function App() {
         <TestCasesPage
           onInspectRun={handleInspectRunFromDashboard}
           onOpenCompare={handleOpenCompare}
+          refreshSignal={refreshSignal}
         />
       ) : activeTab === 'datasources' ? (
-        <DataSourcesPage />
+        <DataSourcesPage refreshSignal={refreshSignal} />
       ) : activeTab === 'profiles' ? (
         <ProfilesPage />
       ) : (

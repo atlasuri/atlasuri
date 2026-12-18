@@ -1,0 +1,36 @@
+test: azure.phase7.ldap_ldaps
+description: "Phase 7 OpenLDAP and LDAPS bind/search/authenticate validation on evento-mocks-vm"
+config:
+  mode: realtime
+  env: azperf
+  virtual_users: 6
+  iterations: 2
+  timeout: 45s
+  trace_mode: failures_only
+  mock_strategy: disabled
+
+scenario:
+  - name: ldaps_search_user
+    protocol: ldap
+    connection: azperf_ldaps
+    timeout: 15s
+    ldap:
+      operation: search
+      base_dn: "ou=users,dc=evento,dc=local"
+      scope: subtree
+      filter: "(uid=user0001)"
+      attributes: ["uid", "mail", "cn"]
+    validate:
+      - response.status == 0
+      - json.count >= 1
+
+  - name: ldaps_authenticate_user
+    protocol: ldap
+    connection: azperf_ldaps
+    timeout: 15s
+    ldap:
+      operation: authenticate
+      user_dn: "uid=user0001,ou=users,dc=evento,dc=local"
+      password: "perf-user-pass"
+    validate:
+      - response.status == 0

@@ -26,7 +26,7 @@ export function RunStatusBadge({ run, summary, className }: RunStatusBadgeProps)
           title={`${progress.passed}/${progress.total} steps succeeded (${progress.pct}%)`}
           style={{ backgroundImage: buildFailedGradientStyle(progress.pct) }}
           className={cn(
-            'inline-flex min-w-[104px] items-center justify-center rounded-full border px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap shrink-0 tabular-nums',
+            'inline-flex min-w-[104px] items-center justify-center rounded-[4px] border px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap shrink-0 tabular-nums',
             isZeroPct
               ? 'border-rose-500/30 text-rose-600 dark:text-rose-400'
               : 'border-rose-500/40 text-rose-800 dark:text-rose-100',

@@ -1,6 +1,6 @@
 @import "tailwindcss";
 
-@custom-variant dark (&:is(.dark *));
+@custom-variant dark (&:is(.dark *, [data-theme="dark"] *));
 
 @theme inline {
   --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -73,9 +73,23 @@
   --sidebar-border: oklch(0.898 0.01 255);
   --sidebar-accent: oklch(0.925 0.012 255);
   --sidebar-accent-foreground: oklch(0.141 0.005 285.823);
+
+  --border-subtle: #e2e8f0;
+  --accent-primary: #2563eb;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --surface-track: #e2e8f0;
+  --status-success: #16a34a;
+  --status-info: #2563eb;
+  --status-warning: #d97706;
+  --status-danger: #dc2626;
+  --chart-grid: #e2e8f0;
+  --chart-cpu: #2563eb;
+  --chart-memory: #7c3aed;
 }
 
-.dark {
+.dark,
+[data-theme="dark"] {
   --background: #0b1120;
   --foreground: #f1f5f9;
   --card: #111827;
@@ -105,6 +119,19 @@
   --sidebar-border: rgba(148, 163, 184, 0.14);
   --sidebar-accent: #172033;
   --sidebar-accent-foreground: #f8fafc;
+
+  --border-subtle: rgba(148, 163, 184, 0.16);
+  --accent-primary: #3b82f6;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+  --surface-track: rgba(148, 163, 184, 0.14);
+  --status-success: #22c55e;
+  --status-info: #38bdf8;
+  --status-warning: #f59e0b;
+  --status-danger: #ef4444;
+  --chart-grid: #1e293b;
+  --chart-cpu: #38bdf8;
+  --chart-memory: #a78bfa;
 }
 
 @layer base {

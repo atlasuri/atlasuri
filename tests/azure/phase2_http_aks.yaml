@@ -1,0 +1,80 @@
+test: azure.phase2.http_aks
+description: "Phase 2 distributed HTTP validation against in-cluster sut-nginx and sut-httpbin on AKS"
+config:
+  mode: realtime
+  virtual_users: 12
+  iterations: 2
+  timeout: 30s
+  trace_mode: failures_only
+  mock_strategy: disabled
+  strict_variables: true
+
+scenario:
+  - name: nginx_ok
+    protocol: http
+    endpoint: http://sut-nginx.sut.svc.cluster.local/ok
+    method: GET
+    extract:
+      nginx_status: json.status
+    validate:
+      - response.status == 200
+      - json.status == "ok"
+      - json.service == "sut-nginx"
+
+  - name: nginx_expected_500
+    protocol: http
+    endpoint: http://sut-nginx.sut.svc.cluster.local/fail
+    method: GET
+    expected_status: [500]
+    fail_on_http_error: false
+    validate:
+      - response.status == 500
+      - json.status == "error"
+
+  - name: nginx_xml
+    protocol: http
+    endpoint: http://sut-nginx.sut.svc.cluster.local/xml
+    method: GET
+    validate:
+      - response.status == 200
+      - response.body contains "<service>sut</service>"
+
+  - name: nginx_html_502
+    protocol: http
+    endpoint: http://sut-nginx.sut.svc.cluster.local/html502
+    method: GET
+    expected_status: [502]
+    fail_on_http_error: false
+    validate:
+      - response.status == 502
+      - response.body contains "502 Bad Gateway"
+
+  - name: nginx_empty_204
+    protocol: http
+    endpoint: http://sut-nginx.sut.svc.cluster.local/empty204
+    method: GET
+    expected_status: [204]
+    validate:
+      - response.status == 204
+
+  - name: httpbin_post_echo
+    protocol: http
+    endpoint: http://sut-httpbin.sut.svc.cluster.local/anything
+    method: POST
+    headers:
+      Content-Type: application/json
+      x-phase: phase2-aks
+    body:
+      nginx_status: "${$context.nginx_status}"
+      source: "aks-worker"
+    extract:
+      echo_source: json.json.source
+    validate:
+      - response.status == 200
+      - json.json.source == "aks-worker"
+      - json.json.nginx_status == "ok"
+      - json.headers["X-Phase"][0] == "phase2-aks"
+
+  - name: pacing_delay
+    protocol: delay
+    delay: 50ms

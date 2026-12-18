@@ -442,7 +442,7 @@ export function RunsPage({
                     <TableRow
                       key={run.run_id}
                       data-state={isSelected ? 'selected' : undefined}
-                      className="cursor-pointer"
+                      className="h-[46px] cursor-pointer [&>td]:py-1.5"
                       onClick={() => onSelectRun(isSelected ? null : run.run_id)}
                     >
                       <TableCell onClick={(e) => e.stopPropagation()}>
@@ -511,7 +511,7 @@ export function RunsPage({
                               </div>
                               {run.progress.overall_percent !== null &&
                                 run.progress.overall_percent !== undefined && (
-                                  <div className="h-1 w-full rounded-full bg-muted overflow-hidden">
+                                  <div className="h-1 w-full rounded-[4px] bg-[var(--surface-track)] overflow-hidden">
                                     <div
                                       className="h-full bg-primary"
                                       style={{
@@ -525,7 +525,7 @@ export function RunsPage({
                         </div>
                       </TableCell>
                       <TableCell
-                        className="text-xs text-muted-foreground whitespace-nowrap"
+                        className="text-xs text-muted-foreground whitespace-nowrap tabular-nums"
                         title={formatTimestamp(run.started_at)}
                       >
                         {formatRelativeTime(run.started_at)}
@@ -548,13 +548,13 @@ export function RunsPage({
                             >
                               <Button
                                 id={`btn-replay-${run.run_id}`}
-                                variant="outline"
-                                size="sm"
+                                variant="ghost"
+                                size="icon"
                                 className={cn(
-                                  'h-7 px-2.5 text-xs transition-colors',
+                                  'size-8 rounded-[4px] border-0 bg-transparent shadow-none text-[var(--text-secondary)] hover:bg-transparent hover:text-foreground transition-opacity',
                                   canReplay
-                                    ? 'border-orange-500/50 bg-orange-500/15 text-orange-600 dark:text-orange-400 hover:bg-orange-500 hover:text-white hover:border-orange-500'
-                                    : 'bg-muted/40 text-muted-foreground/70 border-border/70 cursor-not-allowed',
+                                    ? 'opacity-70 hover:opacity-100'
+                                    : 'opacity-30 hover:opacity-30 cursor-not-allowed',
                                 )}
                                 disabled={!canReplay || isReplaying}
                                 aria-label={`Replay run ${run.run_id}`}

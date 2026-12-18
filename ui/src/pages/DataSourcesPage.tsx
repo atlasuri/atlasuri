@@ -1,9 +1,7 @@
 import * as React from 'react';
 import {
   AlertTriangle,
-  Database,
   Eye,
-  RefreshCw,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -53,7 +51,11 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
 }
 
-export function DataSourcesPage() {
+interface DataSourcesPageProps {
+  refreshSignal?: number;
+}
+
+export function DataSourcesPage({ refreshSignal }: DataSourcesPageProps = {}) {
   const [items, setItems] = React.useState<DataSourceItem[]>([]);
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
@@ -95,6 +97,12 @@ export function DataSourcesPage() {
   React.useEffect(() => {
     void load();
   }, [load]);
+
+  React.useEffect(() => {
+    if (refreshSignal && refreshSignal > 0) {
+      void load();
+    }
+  }, [refreshSignal, load]);
 
   const handleUploadSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -167,29 +175,11 @@ export function DataSourcesPage() {
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight flex items-center gap-2">
-            <Database className="h-6 w-6 text-primary" />
-            Data Sources
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            Content-addressed CSV, JSON array, and NDJSON feeds bound via{' '}
-            <code className="text-xs">dataset://&lt;name&gt;</code> for
-            memory-mapped HA leasing.
-          </p>
-        </div>
+        <p className="text-xs text-[var(--text-secondary)]">
+          Content-addressed CSV, JSON array, and NDJSON feeds bound via{' '}
+          <code className="font-mono">dataset://&lt;name&gt;</code> for memory-mapped HA leasing.
+        </p>
         <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => void load()}
-            disabled={loading}
-          >
-            <RefreshCw
-              className={`h-4 w-4 mr-1.5 ${loading ? 'animate-spin' : ''}`}
-            />
-            Refresh
-          </Button>
           <Button size="sm" onClick={() => setUploadOpen(true)}>
             <Upload className="h-4 w-4 mr-1.5" />
             Upload Dataset

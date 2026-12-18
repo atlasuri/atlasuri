@@ -1,0 +1,26 @@
+test: azure.phase4.postgres_and_feeds
+description: "Phase 4 PostgreSQL adapter + dataset:// Blob HA data feed validation"
+config:
+  mode: realtime
+  env: azperf
+  virtual_users: 12
+  iterations: 2
+  timeout: 45s
+  trace_mode: failures_only
+  mock_strategy: disabled
+  strict_variables: true
+
+data_sources:
+  - name: customers
+    source: csv
+    path: "dataset://customers"
+    sampling: shuffle
+
+scenario:
+  - name: select_customer_pg
+    protocol: postgres
+    connection: sut_pg
+    query: "SELECT customer_id, full_name, tier FROM customers WHERE customer_id = '${$context.customers.customer_id}' LIMIT 1"
+    validate:
+      - response.status == 200
+      - json.row_count >= 1

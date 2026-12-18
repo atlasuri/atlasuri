@@ -76,6 +76,14 @@ describe('DashboardPage Server Concurrency Limits (#31)', () => {
     expect(document.querySelector('#concurrency-runs-ratio')).toHaveTextContent('2 / 10');
     expect(document.querySelector('#concurrency-vus-ratio')).toHaveTextContent('50 / 500');
     expect(screen.getByText('source: default')).toBeInTheDocument();
+    expect(screen.getByText('System health')).toHaveClass('text-[13px]', 'font-semibold');
+    expect(screen.getByText('Server concurrency limits')).toHaveClass('text-[13px]', 'font-semibold');
+    expect(screen.getByText('System metrics')).toHaveClass('text-[13px]', 'font-semibold');
+    expect(document.querySelector('#card-evento')).toHaveClass('py-4', 'px-5', 'rounded-[8px]', 'shadow-none');
+    expect(document.querySelector('#badge-evento [aria-hidden="true"]')).toHaveClass('size-[6px]', 'rounded-full');
+    expect(screen.getByTestId('concurrency-grid-divider')).toBeInTheDocument();
+    expect(screen.getByTestId('concurrency-runs-bar')).toHaveAttribute('data-bar-tone', 'accent');
+    expect(screen.getByTestId('concurrency-vus-bar')).toHaveAttribute('data-bar-tone', 'accent');
 
     await user.click(screen.getByRole('button', { name: 'Edit Limits' }));
     const runsInput = screen.getByLabelText(/Max Concurrent Runs/i);
@@ -161,5 +169,94 @@ describe('DashboardPage Server Concurrency Limits (#31)', () => {
         'database unavailable',
       );
     });
+  });
+
+  it('uses warning (70-89%) and danger (>=90%) concurrency progress bar thresholds and renders GB + theme-reactive charts (#39)', () => {
+    document.documentElement.setAttribute('data-theme', 'dark');
+    document.documentElement.style.setProperty('--chart-grid', '#1e293b');
+    document.documentElement.style.setProperty('--chart-cpu', '#38bdf8');
+    document.documentElement.style.setProperty('--chart-memory', '#a78bfa');
+
+    const { rerender } = render(
+      <TooltipProvider>
+        <DashboardPage
+          status={baseStatus}
+          metricsHistory={[
+            {
+              timestamp: 1700000000,
+              cpu_usage: 24.5,
+              memory_used: 2 * 1024 * 1024 * 1024,
+              memory_total: 16 * 1024 * 1024 * 1024,
+              network_rx: 1024,
+              network_tx: 2048,
+              tasks_created: 4,
+              tasks_completed: 3,
+            },
+          ]}
+          recentRuns={[]}
+          concurrencySettings={{
+            ...baseSettings,
+            active_runs: 7,
+            max_concurrent_runs: 10,
+            active_vus: 450,
+            max_active_vus: 500,
+          }}
+          theme="dark"
+          onInspectRun={vi.fn()}
+          onViewAllRuns={vi.fn()}
+        />
+      </TooltipProvider>,
+    );
+
+    expect(screen.getByTestId('concurrency-runs-bar')).toHaveAttribute('data-bar-tone', 'warning');
+    expect(screen.getByTestId('concurrency-vus-bar')).toHaveAttribute('data-bar-tone', 'danger');
+    expect(screen.getByText('Memory Consumption (GB)')).toBeInTheDocument();
+    expect(screen.getByTestId('memory-chart-primary-value')).toHaveTextContent('2.00 GB');
+    expect(screen.getByText('2.00 GB of 16.00 GB')).toBeInTheDocument();
+
+    const chartsEl = screen.getByTestId('metrics-charts');
+    expect(chartsEl).toHaveAttribute('data-chart-grid', '#1e293b');
+    expect(chartsEl).toHaveAttribute('data-chart-cpu', '#38bdf8');
+    expect(chartsEl).toHaveAttribute('data-chart-memory', '#a78bfa');
+
+    document.documentElement.setAttribute('data-theme', 'light');
+    document.documentElement.style.setProperty('--chart-grid', '#e2e8f0');
+    document.documentElement.style.setProperty('--chart-cpu', '#2563eb');
+    document.documentElement.style.setProperty('--chart-memory', '#7c3aed');
+
+    rerender(
+      <TooltipProvider>
+        <DashboardPage
+          status={baseStatus}
+          metricsHistory={[
+            {
+              timestamp: 1700000000,
+              cpu_usage: 24.5,
+              memory_used: 2 * 1024 * 1024 * 1024,
+              memory_total: 16 * 1024 * 1024 * 1024,
+              network_rx: 1024,
+              network_tx: 2048,
+              tasks_created: 4,
+              tasks_completed: 3,
+            },
+          ]}
+          recentRuns={[]}
+          concurrencySettings={{
+            ...baseSettings,
+            active_runs: 7,
+            max_concurrent_runs: 10,
+            active_vus: 450,
+            max_active_vus: 500,
+          }}
+          theme="light"
+          onInspectRun={vi.fn()}
+          onViewAllRuns={vi.fn()}
+        />
+      </TooltipProvider>,
+    );
+
+    expect(chartsEl).toHaveAttribute('data-chart-grid', '#e2e8f0');
+    expect(chartsEl).toHaveAttribute('data-chart-cpu', '#2563eb');
+    expect(chartsEl).toHaveAttribute('data-chart-memory', '#7c3aed');
   });
 });

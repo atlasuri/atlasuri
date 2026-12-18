@@ -1,0 +1,108 @@
+test: azure.phase9.multiprotocol_ecommerce
+description: "Phase 9 end-to-end multi-protocol orchestration across Functions, Postgres, Event Hubs, Cassandra, LDAPS, gRPC, and nginx"
+config:
+  mode: realtime
+  env: azperf
+  virtual_users: 6
+  iterations: 2
+  timeout: 60s
+  trace_mode: failures_only
+  mock_strategy: disabled
+
+data_sources:
+  - name: customers
+    source: csv
+    path: "dataset://customers"
+    sampling: shuffle
+
+scenario:
+  - name: create_order_functions
+    protocol: http
+    connection: func_sut
+    endpoint: /orders
+    method: POST
+    headers:
+      Content-Type: application/json
+    body:
+      customer_id: "${$context.customers.customer_id}"
+      tier: "${$context.customers.tier}"
+    extract:
+      order_id: json.order_id
+    validate:
+      - response.status == 201
+      - json.authenticated == true
+      - json.order_id exists
+
+  - name: record_order_postgres
+    protocol: postgres
+    connection: sut_pg
+    query: "INSERT INTO orders (customer_id, sku, quantity) VALUES ('${$context.customers.customer_id}', 'SKU-0001', 1)"
+    validate:
+      - response.status == 200
+
+  - name: fanout_downstream_subsystems
+    parallel:
+      - - name: publish_eventhub
+          protocol: eventhub
+          connection: azperf_eventhub_sas
+          topic: orders.new
+          timeout: 20s
+          body:
+            event: "order.created"
+            order_id: "${$context.order_id}"
+            customer_id: "${$context.customers.customer_id}"
+            source: "aks-phase9"
+          validate:
+            - response.status == 200
+
+      - - name: write_cassandra_order
+          protocol: cassandra
+          connection: azperf_cassandra
+          timeout: 20s
+          query: "INSERT INTO evento_sut.orders (order_id, customer_id, amount_cents, status) VALUES ('${$context.order_id}', '${$context.customers.customer_id}', 2599, 'created')"
+          validate:
+            - response.status == 200
+
+      - - name: lookup_customer_ldaps
+          protocol: ldap
+          connection: azperf_ldaps
+          timeout: 15s
+          ldap:
+            operation: search
+            base_dn: "ou=users,dc=evento,dc=local"
+            scope: subtree
+            filter: "(uid=user0001)"
+            attributes: ["uid", "mail"]
+          validate:
+            - response.status == 0
+            - json.count >= 1
+
+      - - name: verify_grpc_unary
+          protocol: grpc
+          connection: azperf_grpc
+          timeout: 15s
+          service: grpcbin.GRPCBin/DummyUnary
+          message:
+            f_string: "phase9-${$context.order_id}"
+            f_int32: 9
+          validate:
+            - response.status == 0
+            - json.fInt32 == 9
+
+  - name: confirm_nginx_health
+    protocol: http
+    connection: sut_nginx
+    endpoint: /ok
+    method: GET
+    validate:
+      - response.status == 200
+    track_metric:
+      name: ecommerce_flow_ok
+      value: "response.status == 200"
+
+validation:
+  business_rules:
+    - name: ecommerce_sla
+      operator: ">="
+      threshold: 1.0
+      actual: "metrics.ecommerce_flow_ok"

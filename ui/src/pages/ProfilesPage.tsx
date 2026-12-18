@@ -830,7 +830,7 @@ export function ProfilesPage() {
         value={activeKind}
         onValueChange={(v) => setActiveKind(v as ProfileKind)}
       >
-        <TabsList>
+        <TabsList variant="underline">
           <TabsTrigger value="connections" className="gap-1.5">
             <Network className="size-3.5" />
             Connections ({connections.length})

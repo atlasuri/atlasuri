@@ -1,0 +1,39 @@
+test: azure.phase5.eventhubs_kafka
+description: "Phase 5 Azure Event Hubs Kafka produce + live observe over Workload Identity"
+config:
+  mode: realtime
+  env: azperf
+  virtual_users: 1
+  iterations: 1
+  timeout: 45s
+  trace_mode: failures_only
+  mock_strategy: disabled
+
+scenario:
+  - name: produce_order_event
+    protocol: eventhub
+    connection: azperf_eventhub_sas
+    topic: orders.new
+    timeout: 30s
+    body:
+      event: "order.created"
+      order_id: "${$faker.uuid}"
+      source: "aks-phase5"
+    validate:
+      - response.status == 200
+
+  - name: observe_order_event
+    protocol: eventhub
+    connection: azperf_eventhub_sas
+    topic: orders.new
+    mode: observe
+    timeout: 30s
+    within:
+      since: produce_order_event
+      duration: 20s
+    observe:
+      partitions: all
+      format: json
+      match:
+        - 'message.source == "aks-phase5"'
+      min_count: 1

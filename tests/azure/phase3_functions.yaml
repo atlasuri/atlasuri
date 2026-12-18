@@ -1,0 +1,63 @@
+test: azure.phase3.functions_sut
+description: "Phase 3 HTTPS + OAuth2 client_credentials validation against Azure Functions Flex Consumption"
+config:
+  mode: realtime
+  env: azperf
+  virtual_users: 12
+  iterations: 2
+  timeout: 45s
+  trace_mode: failures_only
+  mock_strategy: disabled
+  strict_variables: true
+
+data_sources:
+  - name: customers
+    source: csv
+    path: "dataset://customers"
+    sampling: shuffle
+
+scenario:
+  - name: func_get_ok
+    protocol: http
+    connection: func_sut
+    endpoint: /ok
+    method: GET
+    validate:
+      - response.status == 200
+      - json.status == "ok"
+      - json.service == "azure-functions-sut"
+
+  - name: func_post_order_oauth
+    protocol: http
+    connection: func_sut
+    endpoint: /orders
+    method: POST
+    headers:
+      Content-Type: application/json
+    body:
+      customer_id: "${$context.customers.customer_id}"
+      tier: "${$context.customers.tier}"
+    validate:
+      - response.status == 201
+      - json.authenticated == true
+      - json.order_id exists
+
+  - name: func_get_xml
+    protocol: http
+    connection: func_sut
+    endpoint: /xml
+    method: GET
+    validate:
+      - response.status == 200
+      - response.body contains "<service>azure-functions-sut</service>"
+
+  - name: func_get_slow
+    protocol: http
+    connection: func_sut
+    endpoint: /slow
+    method: GET
+    params:
+      ms: "100"
+    validate:
+      - response.status == 200
+      - json.delayed_ms == 100

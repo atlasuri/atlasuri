@@ -4,7 +4,6 @@ import {
   Bot,
   CheckCircle2,
   Download,
-  GitCompare,
   Loader2,
   Settings2,
   Sparkles,
@@ -375,15 +374,9 @@ export function ComparePage({ runs, preset = null }: ComparePageProps) {
   return (
     <div id="compare-page" className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-lg font-semibold flex items-center gap-2">
-            <GitCompare className="size-5 text-primary" />
-            Compare Runs, Test Cases &amp; Suites
-          </h2>
-          <p className="text-xs text-muted-foreground">
-            Compare latency percentiles, throughput, resources, config diffs, business rules, and AI bottleneck inferences.
-          </p>
-        </div>
+        <p className="text-xs text-[var(--text-secondary)]">
+          Compare latency percentiles, throughput, resources, config diffs, business rules, and AI bottleneck inferences.
+        </p>
 
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="outline" className="gap-1.5 text-xs">

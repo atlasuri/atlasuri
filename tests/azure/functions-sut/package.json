@@ -1,0 +1,12 @@
+{
+  "name": "evento-azure-functions-sut",
+  "version": "1.0.0",
+  "description": "Node.js 22 Azure Functions v4 HTTP SUT for Evento Phase 3",
+  "main": "src/functions/*.js",
+  "scripts": {
+    "start": "func start"
+  },
+  "dependencies": {
+    "@azure/functions": "^4.5.0"
+  }
+}

@@ -189,10 +189,10 @@ export function AppShell({
                 type="button"
                 onClick={() => handleNavClick(item.id)}
                 className={cn(
-                  'w-full flex items-center rounded-md text-sm font-medium transition-colors cursor-pointer text-left',
+                  'w-full flex items-center rounded-[4px] text-sm font-medium transition-colors cursor-pointer text-left',
                   sidebarCollapsed ? 'justify-center p-2.5' : 'gap-2.5 px-3 py-2',
                   active
-                    ? 'bg-sidebar-accent text-sidebar-accent-foreground border border-border/70 shadow-xs'
+                    ? 'bg-sidebar-accent text-sidebar-accent-foreground border border-[var(--border-subtle)] shadow-none'
                     : 'text-muted-foreground hover:bg-sidebar-accent/60 hover:text-sidebar-foreground',
                 )}
                 aria-current={active ? 'page' : undefined}
@@ -321,7 +321,7 @@ export function AppShell({
 
       {/* Main Column */}
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="sticky top-0 z-30 h-14 border-b border-border bg-background/90 backdrop-blur-sm px-4 lg:px-6 flex items-center justify-between gap-4">
+        <header className="sticky top-0 z-30 h-14 border-b border-[var(--border-subtle)] bg-background/90 backdrop-blur-sm px-4 lg:px-6 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <Button
               variant="ghost"
@@ -332,12 +332,34 @@ export function AppShell({
             >
               <Menu className="size-4" />
             </Button>
-            <h1 className="text-base font-semibold tracking-tight">
-              {activeTab === 'dashboard'
-                ? 'System Overview'
-                : activeTab === 'profiles'
-                  ? 'Profiles & Connections'
-                  : 'Test Executions'}
+            <h1 id="topbar-page-title" className="text-base font-semibold tracking-tight">
+              {activeTab === 'dashboard' ? (
+                'System Overview'
+              ) : activeTab === 'profiles' ? (
+                'Profiles & Connections'
+              ) : activeTab === 'cluster' ? (
+                <>
+                  <span className="font-normal text-[var(--text-muted)]">Evento / </span>
+                  <span>Cluster</span>
+                </>
+              ) : activeTab === 'compare' ? (
+                <>
+                  <span className="font-normal text-[var(--text-muted)]">Evento / </span>
+                  <span>Compare</span>
+                </>
+              ) : activeTab === 'testcases' ? (
+                <>
+                  <span className="font-normal text-[var(--text-muted)]">Evento / </span>
+                  <span>Test Cases</span>
+                </>
+              ) : activeTab === 'datasources' ? (
+                <>
+                  <span className="font-normal text-[var(--text-muted)]">Evento / </span>
+                  <span>Data Sources</span>
+                </>
+              ) : (
+                'Test Executions'
+              )}
             </h1>
           </div>
 

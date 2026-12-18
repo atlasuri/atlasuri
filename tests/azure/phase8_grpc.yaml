@@ -1,0 +1,37 @@
+test: azure.phase8.grpc_mocks
+description: "Phase 8 gRPC unary + server streaming validation against moul/grpcbin on evento-mocks-vm"
+config:
+  mode: realtime
+  env: azperf
+  virtual_users: 6
+  iterations: 2
+  timeout: 45s
+  trace_mode: failures_only
+  mock_strategy: disabled
+
+scenario:
+  - name: grpc_dummy_unary
+    protocol: grpc
+    connection: azperf_grpc
+    timeout: 15s
+    service: grpcbin.GRPCBin/DummyUnary
+    message:
+      f_string: "evento-phase8"
+      f_int32: 42
+      f_bool: true
+    validate:
+      - response.status == 0
+      - json.fString == "evento-phase8"
+      - json.fInt32 == 42
+
+  - name: grpc_server_streaming
+    protocol: grpc.server_streaming
+    connection: azperf_grpc
+    timeout: 15s
+    service: grpcbin.GRPCBin/DummyServerStream
+    message:
+      f_string: "stream-phase8"
+    validate:
+      - response.status == 0
+      - json.count == 10
+      - json.messages[0].fString == "stream-phase8"
