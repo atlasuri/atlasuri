@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ConcurrencySettings, SystemStatus } from '@/api/types';
+import type { ConcurrencySettings, StoragePoolSettings, SystemStatus } from '@/api/types';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { DashboardPage } from '@/pages/DashboardPage';
 
@@ -258,5 +258,100 @@ describe('DashboardPage Server Concurrency Limits (#31)', () => {
     expect(chartsEl).toHaveAttribute('data-chart-grid', '#e2e8f0');
     expect(chartsEl).toHaveAttribute('data-chart-cpu', '#2563eb');
     expect(chartsEl).toHaveAttribute('data-chart-memory', '#7c3aed');
+  });
+
+  it('displays database connection pool card, updates via PUT, and shows restart-required badge (#58)', async () => {
+    const user = userEvent.setup();
+    const basePool: StoragePoolSettings = {
+      backend: 'PostgreSQL',
+      active_max_connections: 20,
+      configured_max_connections: 20,
+      default_max_connections: 20,
+      max_connections_cap: 1000,
+      restart_required: false,
+      source: 'default',
+      cli_or_env_override: false,
+      pool_size: 4,
+      pool_idle: 3,
+    };
+    const updatedPool: StoragePoolSettings = {
+      ...basePool,
+      configured_max_connections: 8,
+      restart_required: true,
+      source: 'persisted_pending_restart',
+    };
+
+    const fetchMock = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'PUT') {
+        return Promise.resolve(
+          new Response(JSON.stringify(updatedPool), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 404 }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const onUpdated = vi.fn();
+    const { rerender } = render(
+      <TooltipProvider>
+        <DashboardPage
+          status={baseStatus}
+          metricsHistory={[]}
+          recentRuns={[]}
+          storageSettings={basePool}
+          onStorageSettingsUpdated={onUpdated}
+          onInspectRun={vi.fn()}
+          onViewAllRuns={vi.fn()}
+        />
+      </TooltipProvider>,
+    );
+
+    expect(document.querySelector('#card-storage-pool')).toBeInTheDocument();
+    expect(document.querySelector('#storage-pool-ratio')).toHaveTextContent('4 / 20 max (3 idle)');
+    expect(document.querySelector('#storage-pool-restart-badge')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Edit Pool Size' }));
+    const poolInput = screen.getByLabelText(/DB Max Connections/i);
+    await user.clear(poolInput);
+    await user.type(poolInput, '0');
+    await user.click(screen.getByRole('button', { name: 'Save Pool Size' }));
+
+    expect(document.querySelector('#storage-pool-error')).toHaveTextContent(/between 1 and 1,000/i);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await user.clear(poolInput);
+    await user.type(poolInput, '8');
+    await user.click(screen.getByRole('button', { name: 'Save Pool Size' }));
+
+    await waitFor(() => {
+      expect(onUpdated).toHaveBeenCalledWith(updatedPool);
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/v1/admin/settings/storage',
+      expect.objectContaining({
+        method: 'PUT',
+        body: JSON.stringify({ db_max_connections: 8 }),
+      }),
+    );
+
+    rerender(
+      <TooltipProvider>
+        <DashboardPage
+          status={baseStatus}
+          metricsHistory={[]}
+          recentRuns={[]}
+          storageSettings={updatedPool}
+          onStorageSettingsUpdated={onUpdated}
+          onInspectRun={vi.fn()}
+          onViewAllRuns={vi.fn()}
+        />
+      </TooltipProvider>,
+    );
+    expect(document.querySelector('#storage-pool-restart-badge')).toHaveTextContent(
+      'Restart required (pending: 8)',
+    );
   });
 });

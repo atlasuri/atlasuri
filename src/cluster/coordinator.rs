@@ -105,6 +105,7 @@ impl ClusterCoordinator {
             grpc_addr: self.grpc_addr.clone(),
             mode: self.mode.clone(),
             version: self.version.clone(),
+            status: "Online".to_string(),
             is_scheduler_leader: self.is_scheduler_leader.load(Ordering::SeqCst),
             cpu_pct: sanitize_pct(cpu_pct),
             rss_mb: if rss_mb.is_finite() {
@@ -116,6 +117,26 @@ impl ClusterCoordinator {
             last_heartbeat_at: now,
         };
         self.store.upsert_manager(&record).await
+    }
+
+    /// Gracefully marks this manager `Offline` and releases any held leader leases on shutdown.
+    pub async fn deregister_self(&self, now: DateTime<Utc>) -> Result<()> {
+        self.is_scheduler_leader.store(false, Ordering::SeqCst);
+        let marked_offline = self
+            .store
+            .mark_manager_offline(&self.manager_id, now)
+            .await?;
+        let released_leases = self
+            .store
+            .release_leases_by_holder(&self.manager_id)
+            .await?;
+        info!(
+            manager_id = %self.manager_id,
+            marked_offline,
+            released_leases,
+            "manager gracefully deregistered"
+        );
+        Ok(())
     }
 
     /// Upserts the colocated embedded worker (`kind = 'embedded'`) linked to this manager.
@@ -194,6 +215,10 @@ impl ClusterCoordinator {
         }
 
         let offline_before = now - ChronoDuration::seconds(NODE_OFFLINE_AFTER_SECS);
+        let _managers_marked_offline = self
+            .store
+            .mark_stale_managers_offline(offline_before)
+            .await?;
         let workers_marked_offline = self
             .store
             .mark_stale_workers_offline(offline_before)

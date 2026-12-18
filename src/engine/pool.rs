@@ -1,10 +1,10 @@
 use crate::dsl::dsl_parser::Step;
 use crate::engine::config::parse_duration;
-use crate::engine::context::ResettableCookieJar;
+use crate::engine::context::{ResettableCookieJar, TaskLocalCookieStore, proxy_env_fingerprint};
 use crate::profiles::{
-    AuthProfile, CompositeSecretResolver, ConnectionProfile, OAuthTokenCache, PoolConfig,
-    ProfileError, ProfileRegistry, ResolvedVariables, StoredProfile, TlsProfile, TokenCacheKey,
-    build_reqwest_client_with_tls,
+    AuthProfile, CompositeSecretResolver, ConnectionProfile, HttpCookieMode, OAuthTokenCache,
+    PoolConfig, ProfileError, ProfileRegistry, ResolvedVariables, StoredProfile, TlsProfile,
+    TokenCacheKey, build_reqwest_client_with_cookie_store, build_reqwest_client_with_tls,
 };
 use anyhow::{Result, anyhow};
 use base64::Engine as _;
@@ -37,6 +37,7 @@ pub struct PlanProfileDefaults {
     pub connection: Option<String>,
     pub auth_profile: Option<String>,
     pub tls_profile: Option<String>,
+    pub isolated_client: bool,
 }
 
 /// Resolved auth source (named profile or inline on a connection).
@@ -444,14 +445,24 @@ impl PoolManager {
         Ok(Some(permit))
     }
 
-    /// Returns a worker-shared `reqwest::Client` (used for `cookie_mode: none`).
+    /// Returns the number of cached worker-shared `reqwest::Client` instances currently held.
+    #[must_use]
+    pub fn shared_http_client_count(&self) -> usize {
+        self.http_clients.read().map(|g| g.len()).unwrap_or(0)
+    }
+
+    /// Returns a worker-shared `reqwest::Client` keyed by TLS, pool, timeout, cookie mode, and proxy env.
+    ///
+    /// When `cookie_mode == HttpCookieMode::PerVu`, the shared client delegates cookies to
+    /// [`TaskLocalCookieStore`] so connection pools are shared across VUs while cookies remain isolated.
     pub async fn get_shared_http_client(
         &self,
         tls: Option<&StoredProfile<TlsProfile>>,
         pool: Option<&PoolConfig>,
         timeout: Option<Duration>,
+        cookie_mode: HttpCookieMode,
     ) -> Result<reqwest::Client> {
-        let key = http_client_cache_key(tls, pool, timeout);
+        let key = http_client_cache_key(tls, pool, timeout, cookie_mode);
         let slot = slot_for(&self.http_clients, &key);
         let mut guard = slot.lock().await;
         if let Some(client) = guard.as_ref() {
@@ -462,15 +473,40 @@ impl PoolManager {
             None => None,
         };
         let max_idle = pool.and_then(|p| p.max_idle_per_host);
-        let client = build_reqwest_client_with_tls(None, tls_mat.as_ref(), max_idle, timeout)?;
+        let client = match cookie_mode {
+            HttpCookieMode::PerVu => build_reqwest_client_with_cookie_store(
+                Some(Arc::new(TaskLocalCookieStore)),
+                tls_mat.as_ref(),
+                max_idle,
+                timeout,
+            )?,
+            HttpCookieMode::None => build_reqwest_client_with_cookie_store::<TaskLocalCookieStore>(
+                None,
+                tls_mat.as_ref(),
+                max_idle,
+                timeout,
+            )?,
+        };
         *guard = Some(client.clone());
         Ok(client)
     }
 
-    /// Builds a per-VU `reqwest::Client` backed by the VU's `ResettableCookieJar` and TLS profile.
+    /// Builds an isolated per-VU `reqwest::Client` with optional `ResettableCookieJar` and TLS profile.
     pub async fn build_per_vu_http_client(
         &self,
         jar: Arc<ResettableCookieJar>,
+        tls: Option<&StoredProfile<TlsProfile>>,
+        pool: Option<&PoolConfig>,
+        timeout: Option<Duration>,
+    ) -> Result<reqwest::Client> {
+        self.build_isolated_http_client(Some(jar), tls, pool, timeout)
+            .await
+    }
+
+    /// Builds an isolated per-VU `reqwest::Client` with an optional cookie jar (`None` disables cookies).
+    pub async fn build_isolated_http_client(
+        &self,
+        jar: Option<Arc<ResettableCookieJar>>,
         tls: Option<&StoredProfile<TlsProfile>>,
         pool: Option<&PoolConfig>,
         timeout: Option<Duration>,
@@ -481,7 +517,7 @@ impl PoolManager {
         };
         let max_idle = pool.and_then(|p| p.max_idle_per_host);
         Ok(build_reqwest_client_with_tls(
-            Some(jar),
+            jar,
             tls_mat.as_ref(),
             max_idle,
             timeout,
@@ -952,15 +988,59 @@ impl PoolManager {
     }
 }
 
-fn http_client_cache_key(
+static DEFAULT_SHARED_HTTP_CLIENTS: std::sync::OnceLock<RwLock<HashMap<String, reqwest::Client>>> =
+    std::sync::OnceLock::new();
+
+/// Returns a process-shared default `reqwest::Client` keyed by `(cookie_mode, proxy_env)`
+/// for HTTP steps executed without a [`PoolManager`].
+pub fn default_shared_http_client(cookie_mode: HttpCookieMode) -> Result<reqwest::Client> {
+    let mode_label = match cookie_mode {
+        HttpCookieMode::PerVu => "per_vu",
+        HttpCookieMode::None => "none",
+    };
+    let key = format!("mode={mode_label}|proxy={}", proxy_env_fingerprint());
+    let map = DEFAULT_SHARED_HTTP_CLIENTS.get_or_init(|| RwLock::new(HashMap::new()));
+    if let Ok(guard) = map.read()
+        && let Some(client) = guard.get(&key)
+    {
+        return Ok(client.clone());
+    }
+    let client = match cookie_mode {
+        HttpCookieMode::PerVu => build_reqwest_client_with_cookie_store(
+            Some(Arc::new(TaskLocalCookieStore)),
+            None,
+            None,
+            None,
+        )?,
+        HttpCookieMode::None => {
+            build_reqwest_client_with_cookie_store::<TaskLocalCookieStore>(None, None, None, None)?
+        }
+    };
+    if let Ok(mut guard) = map.write() {
+        let entry = guard.entry(key).or_insert_with(|| client.clone());
+        return Ok(entry.clone());
+    }
+    Ok(client)
+}
+
+#[must_use]
+pub fn http_client_cache_key(
     tls: Option<&StoredProfile<TlsProfile>>,
     pool: Option<&PoolConfig>,
     timeout: Option<Duration>,
+    cookie_mode: HttpCookieMode,
 ) -> String {
     let tls_key = tls
         .map(|t| format!("{}:{}:{}", t.env, t.name, t.version))
         .unwrap_or_default();
     let max_idle = pool.and_then(|p| p.max_idle_per_host).unwrap_or(0);
     let to_ms = timeout.map(|d| d.as_millis()).unwrap_or(30_000);
-    format!("tls={tls_key}|idle={max_idle}|to={to_ms}")
+    let mode_label = match cookie_mode {
+        HttpCookieMode::PerVu => "per_vu",
+        HttpCookieMode::None => "none",
+    };
+    format!(
+        "tls={tls_key}|idle={max_idle}|to={to_ms}|mode={mode_label}|proxy={}",
+        proxy_env_fingerprint()
+    )
 }

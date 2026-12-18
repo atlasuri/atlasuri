@@ -1,5 +1,7 @@
 use crate::admin::metrics::PrometheusMetrics;
-use crate::engine::config::StorageConfig;
+use crate::engine::config::{
+    DEFAULT_SQLITE_MAX_CONNECTIONS, StorageConfig, validate_db_max_connections,
+};
 use crate::engine::state::{StepResult, StepStatus};
 use crate::engine::storage::{
     ArtifactStore, ControlPlaneStore, DataFeedBatchClaim, DataFeedLeaseRecord, DataSourceRecord,
@@ -106,11 +108,21 @@ pub struct RetentionPruneReport {
 /// Key under `server_settings` storing runtime-editable server concurrency limits.
 pub const SETTING_CONCURRENCY_LIMITS: &str = "concurrency_limits";
 
+/// Key under `server_settings` storing configured PostgreSQL / SQL storage pool sizing.
+pub const SETTING_STORAGE_POOL: &str = "storage_pool";
+
 /// Persisted concurrency limits record stored in `server_settings`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PersistedConcurrencyLimits {
     pub max_concurrent_runs: usize,
     pub max_active_vus: u32,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Persisted SQL storage pool sizing record stored in `server_settings` (applied on restart).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PersistedStoragePoolSettings {
+    pub db_max_connections: u32,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -124,6 +136,9 @@ enum SqlBackend {
 struct SqlStoreInner {
     backend: SqlBackend,
     data_dir: PathBuf,
+    max_connections: u32,
+    db_max_connections_override: bool,
+    db_max_connections_source: String,
 }
 
 /// Unified SQLite (local) and PostgreSQL (Kubernetes) persistence store.
@@ -435,21 +450,58 @@ impl SqlStore {
     }
 
     async fn connect_and_init(config: StorageConfig) -> Result<Self> {
-        let backend = match config
+        validate_db_max_connections(config.db_max_connections).map_err(|e| anyhow!(e))?;
+
+        let (backend, active_max_connections, source) = match config
             .database_url
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
             Some(url) if url.starts_with("postgres://") || url.starts_with("postgresql://") => {
-                let pool = PgPoolOptions::new()
-                    .max_connections(20)
+                let target_max = config.db_max_connections;
+                let mut pool = PgPoolOptions::new()
+                    .max_connections(target_max)
                     .acquire_timeout(Duration::from_secs(5))
                     .connect(url)
                     .await
                     .with_context(|| "Failed to connect to PostgreSQL database")?;
                 init_postgres_schema(&pool).await?;
-                SqlBackend::Postgres(pool)
+
+                let mut active_max = target_max;
+                let mut src = if config.db_max_connections_override {
+                    "cli_or_env".to_string()
+                } else {
+                    "default".to_string()
+                };
+
+                if !config.db_max_connections_override
+                    && let Ok(Some(row)) =
+                        sqlx::query("SELECT value_json FROM server_settings WHERE key = $1")
+                            .bind(SETTING_STORAGE_POOL)
+                            .fetch_optional(&pool)
+                            .await
+                    && let Ok(value_json) = row.try_get::<String, _>("value_json")
+                    && let Ok(persisted) =
+                        serde_json::from_str::<PersistedStoragePoolSettings>(&value_json)
+                    && validate_db_max_connections(persisted.db_max_connections).is_ok()
+                {
+                    src = "persisted".to_string();
+                    if persisted.db_max_connections != target_max {
+                        pool.close().await;
+                        pool = PgPoolOptions::new()
+                            .max_connections(persisted.db_max_connections)
+                            .acquire_timeout(Duration::from_secs(5))
+                            .connect(url)
+                            .await
+                            .with_context(
+                                || "Failed to reconnect to PostgreSQL with persisted pool size",
+                            )?;
+                        active_max = persisted.db_max_connections;
+                    }
+                }
+
+                (SqlBackend::Postgres(pool), active_max, src)
             }
             Some(url) if url.starts_with("sqlite:") => {
                 if !config.data_dir.exists() {
@@ -457,6 +509,16 @@ impl SqlStore {
                         format!("Failed to create data directory at {:?}", config.data_dir)
                     })?;
                 }
+                let active_max = if config.db_max_connections_override {
+                    config.db_max_connections
+                } else {
+                    DEFAULT_SQLITE_MAX_CONNECTIONS
+                };
+                let src = if config.db_max_connections_override {
+                    "cli_or_env".to_string()
+                } else {
+                    "default".to_string()
+                };
                 let opts = SqliteConnectOptions::from_str(url)
                     .with_context(|| format!("Invalid SQLite URL '{url}'"))?
                     .create_if_missing(true)
@@ -465,12 +527,12 @@ impl SqlStore {
                     .busy_timeout(Duration::from_secs(10))
                     .foreign_keys(true);
                 let pool = SqlitePoolOptions::new()
-                    .max_connections(8)
+                    .max_connections(active_max)
                     .connect_with(opts)
                     .await
                     .with_context(|| format!("Failed to open SQLite database '{url}'"))?;
                 init_sqlite_schema(&pool).await?;
-                SqlBackend::Sqlite(pool)
+                (SqlBackend::Sqlite(pool), active_max, src)
             }
             Some(other) => {
                 bail!(
@@ -484,6 +546,16 @@ impl SqlStore {
                         format!("Failed to create data directory at {:?}", config.data_dir)
                     })?;
                 }
+                let active_max = if config.db_max_connections_override {
+                    config.db_max_connections
+                } else {
+                    DEFAULT_SQLITE_MAX_CONNECTIONS
+                };
+                let src = if config.db_max_connections_override {
+                    "cli_or_env".to_string()
+                } else {
+                    "default".to_string()
+                };
                 let db_path = config.sqlite_path();
                 let opts = SqliteConnectOptions::new()
                     .filename(&db_path)
@@ -493,12 +565,12 @@ impl SqlStore {
                     .busy_timeout(Duration::from_secs(10))
                     .foreign_keys(true);
                 let pool = SqlitePoolOptions::new()
-                    .max_connections(8)
+                    .max_connections(active_max)
                     .connect_with(opts)
                     .await
                     .with_context(|| format!("Failed to open SQLite database at {:?}", db_path))?;
                 init_sqlite_schema(&pool).await?;
-                SqlBackend::Sqlite(pool)
+                (SqlBackend::Sqlite(pool), active_max, src)
             }
         };
 
@@ -506,6 +578,9 @@ impl SqlStore {
             inner: Arc::new(SqlStoreInner {
                 backend,
                 data_dir: config.data_dir,
+                max_connections: active_max_connections,
+                db_max_connections_override: config.db_max_connections_override,
+                db_max_connections_source: source,
             }),
         })
     }
@@ -522,6 +597,33 @@ impl SqlStore {
         match &self.inner.backend {
             SqlBackend::Sqlite(_) => StorageBackendKind::Sqlite,
             SqlBackend::Postgres(_) => StorageBackendKind::Postgres,
+        }
+    }
+
+    /// Returns the active SQL connection pool `max_connections` cap initialized at startup.
+    #[must_use]
+    pub fn max_connections(&self) -> u32 {
+        self.inner.max_connections
+    }
+
+    /// Returns `true` if `EVENTO_DB_MAX_CONNECTIONS` or `--db-max-connections` overrode the pool size.
+    #[must_use]
+    pub fn db_max_connections_override(&self) -> bool {
+        self.inner.db_max_connections_override
+    }
+
+    /// Returns the provenance of the active pool size (`"cli_or_env"`, `"persisted"`, or `"default"`).
+    #[must_use]
+    pub fn db_max_connections_source(&self) -> &str {
+        &self.inner.db_max_connections_source
+    }
+
+    /// Returns live pool connection counts `(total_connections, idle_connections)`.
+    #[must_use]
+    pub fn pool_stats(&self) -> (u32, usize) {
+        match &self.inner.backend {
+            SqlBackend::Sqlite(pool) => (pool.size(), pool.num_idle()),
+            SqlBackend::Postgres(pool) => (pool.size(), pool.num_idle()),
         }
     }
 
@@ -1673,21 +1775,27 @@ impl SqlStoreInner {
     }
 
     async fn upsert_manager_impl(&self, m: &ManagerRecord) -> Result<()> {
+        let status = if m.status.trim().is_empty() {
+            "Online"
+        } else {
+            m.status.as_str()
+        };
         match &self.backend {
             SqlBackend::Sqlite(pool) => {
                 sqlx::query(
                     r#"
                     INSERT INTO managers (
                         manager_id, hostname, http_addr, grpc_addr, mode, version,
-                        is_scheduler_leader, cpu_pct, rss_mb, started_at, last_heartbeat_at
+                        status, is_scheduler_leader, cpu_pct, rss_mb, started_at, last_heartbeat_at
                     )
-                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                     ON CONFLICT (manager_id) DO UPDATE SET
                         hostname = excluded.hostname,
                         http_addr = excluded.http_addr,
                         grpc_addr = excluded.grpc_addr,
                         mode = excluded.mode,
                         version = excluded.version,
+                        status = excluded.status,
                         is_scheduler_leader = excluded.is_scheduler_leader,
                         cpu_pct = excluded.cpu_pct,
                         rss_mb = excluded.rss_mb,
@@ -1700,6 +1808,7 @@ impl SqlStoreInner {
                 .bind(&m.grpc_addr)
                 .bind(&m.mode)
                 .bind(&m.version)
+                .bind(status)
                 .bind(i32::from(m.is_scheduler_leader))
                 .bind(m.cpu_pct)
                 .bind(m.rss_mb)
@@ -1713,15 +1822,16 @@ impl SqlStoreInner {
                     r#"
                     INSERT INTO managers (
                         manager_id, hostname, http_addr, grpc_addr, mode, version,
-                        is_scheduler_leader, cpu_pct, rss_mb, started_at, last_heartbeat_at
+                        status, is_scheduler_leader, cpu_pct, rss_mb, started_at, last_heartbeat_at
                     )
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
                     ON CONFLICT (manager_id) DO UPDATE SET
                         hostname = EXCLUDED.hostname,
                         http_addr = EXCLUDED.http_addr,
                         grpc_addr = EXCLUDED.grpc_addr,
                         mode = EXCLUDED.mode,
                         version = EXCLUDED.version,
+                        status = EXCLUDED.status,
                         is_scheduler_leader = EXCLUDED.is_scheduler_leader,
                         cpu_pct = EXCLUDED.cpu_pct,
                         rss_mb = EXCLUDED.rss_mb,
@@ -1734,6 +1844,7 @@ impl SqlStoreInner {
                 .bind(&m.grpc_addr)
                 .bind(&m.mode)
                 .bind(&m.version)
+                .bind(status)
                 .bind(m.is_scheduler_leader)
                 .bind(m.cpu_pct)
                 .bind(m.rss_mb)
@@ -1752,7 +1863,7 @@ impl SqlStoreInner {
                 let rows = sqlx::query(
                     r#"
                     SELECT manager_id, hostname, http_addr, grpc_addr, mode, version,
-                           is_scheduler_leader, cpu_pct, rss_mb, started_at, last_heartbeat_at
+                           status, is_scheduler_leader, cpu_pct, rss_mb, started_at, last_heartbeat_at
                     FROM managers ORDER BY manager_id ASC
                     "#,
                 )
@@ -1767,6 +1878,7 @@ impl SqlStoreInner {
                         grpc_addr: r.get("grpc_addr"),
                         mode: r.get("mode"),
                         version: r.get("version"),
+                        status: r.get("status"),
                         is_scheduler_leader: r.get::<i32, _>("is_scheduler_leader") != 0,
                         cpu_pct: r.get("cpu_pct"),
                         rss_mb: r.get("rss_mb"),
@@ -1780,7 +1892,7 @@ impl SqlStoreInner {
                 let rows = sqlx::query(
                     r#"
                     SELECT manager_id, hostname, http_addr, grpc_addr, mode, version,
-                           is_scheduler_leader, cpu_pct, rss_mb, started_at, last_heartbeat_at
+                           status, is_scheduler_leader, cpu_pct, rss_mb, started_at, last_heartbeat_at
                     FROM managers ORDER BY manager_id ASC
                     "#,
                 )
@@ -1795,6 +1907,7 @@ impl SqlStoreInner {
                         grpc_addr: r.get("grpc_addr"),
                         mode: r.get("mode"),
                         version: r.get("version"),
+                        status: r.get("status"),
                         is_scheduler_leader: r.get("is_scheduler_leader"),
                         cpu_pct: r.get("cpu_pct"),
                         rss_mb: r.get("rss_mb"),
@@ -2686,6 +2799,179 @@ impl SqlStoreInner {
         Ok(usize::try_from(affected).unwrap_or(0))
     }
 
+    async fn mark_manager_offline_impl(
+        &self,
+        manager_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        let affected = match &self.backend {
+            SqlBackend::Sqlite(pool) => sqlx::query(
+                r#"
+                UPDATE managers
+                SET status = 'Offline',
+                    is_scheduler_leader = 0,
+                    last_heartbeat_at = ?1
+                WHERE manager_id = ?2
+                "#,
+            )
+            .bind(fmt_ts(now))
+            .bind(manager_id)
+            .execute(pool)
+            .await?
+            .rows_affected(),
+            SqlBackend::Postgres(pool) => sqlx::query(
+                r#"
+                UPDATE managers
+                SET status = 'Offline',
+                    is_scheduler_leader = FALSE,
+                    last_heartbeat_at = $1
+                WHERE manager_id = $2
+                "#,
+            )
+            .bind(now)
+            .bind(manager_id)
+            .execute(pool)
+            .await?
+            .rows_affected(),
+        };
+        Ok(affected > 0)
+    }
+
+    async fn mark_stale_managers_offline_impl(
+        &self,
+        offline_before: DateTime<Utc>,
+    ) -> Result<usize> {
+        let affected = match &self.backend {
+            SqlBackend::Sqlite(pool) => sqlx::query(
+                r#"
+                UPDATE managers
+                SET status = 'Offline',
+                    is_scheduler_leader = 0
+                WHERE last_heartbeat_at < ?1
+                  AND status != 'Offline'
+                "#,
+            )
+            .bind(fmt_ts(offline_before))
+            .execute(pool)
+            .await?
+            .rows_affected(),
+            SqlBackend::Postgres(pool) => sqlx::query(
+                r#"
+                UPDATE managers
+                SET status = 'Offline',
+                    is_scheduler_leader = FALSE
+                WHERE last_heartbeat_at < $1
+                  AND status != 'Offline'
+                "#,
+            )
+            .bind(offline_before)
+            .execute(pool)
+            .await?
+            .rows_affected(),
+        };
+        Ok(usize::try_from(affected).unwrap_or(0))
+    }
+
+    async fn mark_worker_offline_impl(&self, worker_id: &str, now: DateTime<Utc>) -> Result<bool> {
+        let affected = match &self.backend {
+            SqlBackend::Sqlite(pool) => sqlx::query(
+                r#"
+                UPDATE workers
+                SET status = 'Offline',
+                    accepting_work = 0,
+                    active_vus = 0,
+                    available_vus = 0,
+                    effective_available_vus = 0,
+                    active_shards = 0,
+                    last_heartbeat_at = ?1
+                WHERE worker_id = ?2
+                "#,
+            )
+            .bind(fmt_ts(now))
+            .bind(worker_id)
+            .execute(pool)
+            .await?
+            .rows_affected(),
+            SqlBackend::Postgres(pool) => sqlx::query(
+                r#"
+                UPDATE workers
+                SET status = 'Offline',
+                    accepting_work = FALSE,
+                    active_vus = 0,
+                    available_vus = 0,
+                    effective_available_vus = 0,
+                    active_shards = 0,
+                    last_heartbeat_at = $1
+                WHERE worker_id = $2
+                "#,
+            )
+            .bind(now)
+            .bind(worker_id)
+            .execute(pool)
+            .await?
+            .rows_affected(),
+        };
+        Ok(affected > 0)
+    }
+
+    async fn release_leases_by_holder_impl(&self, holder_id: &str) -> Result<usize> {
+        let affected = match &self.backend {
+            SqlBackend::Sqlite(pool) => {
+                sqlx::query("DELETE FROM cluster_leases WHERE holder_id = ?1")
+                    .bind(holder_id)
+                    .execute(pool)
+                    .await?
+                    .rows_affected()
+            }
+            SqlBackend::Postgres(pool) => {
+                sqlx::query("DELETE FROM cluster_leases WHERE holder_id = $1")
+                    .bind(holder_id)
+                    .execute(pool)
+                    .await?
+                    .rows_affected()
+            }
+        };
+        Ok(usize::try_from(affected).unwrap_or(0))
+    }
+
+    async fn release_worker_queued_shards_impl(
+        &self,
+        worker_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<usize> {
+        let affected = match &self.backend {
+            SqlBackend::Sqlite(pool) => sqlx::query(
+                r#"
+                UPDATE run_shards
+                SET target_worker_id = NULL,
+                    updated_at = ?1
+                WHERE status = 'Queued'
+                  AND target_worker_id = ?2
+                "#,
+            )
+            .bind(fmt_ts(now))
+            .bind(worker_id)
+            .execute(pool)
+            .await?
+            .rows_affected(),
+            SqlBackend::Postgres(pool) => sqlx::query(
+                r#"
+                UPDATE run_shards
+                SET target_worker_id = NULL,
+                    updated_at = $1
+                WHERE status = 'Queued'
+                  AND target_worker_id = $2
+                "#,
+            )
+            .bind(now)
+            .bind(worker_id)
+            .execute(pool)
+            .await?
+            .rows_affected(),
+        };
+        Ok(usize::try_from(affected).unwrap_or(0))
+    }
+
     async fn insert_metric_bucket_impl(&self, b: &MetricBucketRecord) -> Result<()> {
         match &self.backend {
             SqlBackend::Sqlite(pool) => {
@@ -3335,6 +3621,30 @@ impl SqlStore {
         run_async(async move {
             inner
                 .set_concurrency_limits_impl(max_concurrent_runs, max_active_vus, updated_at)
+                .await
+        })
+        .await
+    }
+
+    /// Reads persisted SQL storage pool sizing from `server_settings`.
+    pub async fn get_storage_pool_settings_async(
+        &self,
+    ) -> Result<Option<PersistedStoragePoolSettings>> {
+        let inner = Arc::clone(&self.inner);
+        run_async(async move { inner.get_storage_pool_settings_impl().await }).await
+    }
+
+    /// Upserts SQL storage pool sizing into `server_settings` (applied on server restart).
+    pub async fn set_storage_pool_settings_async(
+        &self,
+        db_max_connections: u32,
+        updated_at: DateTime<Utc>,
+    ) -> Result<PersistedStoragePoolSettings> {
+        validate_db_max_connections(db_max_connections).map_err(|e| anyhow::anyhow!(e))?;
+        let inner = Arc::clone(&self.inner);
+        run_async(async move {
+            inner
+                .set_storage_pool_settings_impl(db_max_connections, updated_at)
                 .await
         })
         .await
@@ -4164,6 +4474,34 @@ impl SqlStoreInner {
             .await?;
         Ok(record)
     }
+
+    async fn get_storage_pool_settings_impl(&self) -> Result<Option<PersistedStoragePoolSettings>> {
+        let Some((value_json, updated_at)) =
+            self.get_server_setting_impl(SETTING_STORAGE_POOL).await?
+        else {
+            return Ok(None);
+        };
+        let mut parsed: PersistedStoragePoolSettings = serde_json::from_str(&value_json)
+            .map_err(|e| anyhow::anyhow!("invalid persisted storage_pool JSON: {e}"))?;
+        parsed.updated_at = updated_at;
+        validate_db_max_connections(parsed.db_max_connections).map_err(|e| anyhow::anyhow!(e))?;
+        Ok(Some(parsed))
+    }
+
+    async fn set_storage_pool_settings_impl(
+        &self,
+        db_max_connections: u32,
+        updated_at: DateTime<Utc>,
+    ) -> Result<PersistedStoragePoolSettings> {
+        let record = PersistedStoragePoolSettings {
+            db_max_connections,
+            updated_at,
+        };
+        let value_json = serde_json::to_string(&record)?;
+        self.set_server_setting_impl(SETTING_STORAGE_POOL, &value_json, updated_at)
+            .await?;
+        Ok(record)
+    }
 }
 
 fn row_to_data_source_sqlite(r: &sqlx::sqlite::SqliteRow) -> Result<DataSourceRecord> {
@@ -4443,6 +4781,44 @@ impl ControlPlaneStore for SqlStore {
     async fn mark_stale_workers_offline(&self, offline_before: DateTime<Utc>) -> Result<usize> {
         let inner = Arc::clone(&self.inner);
         run_async(async move { inner.mark_stale_workers_offline_impl(offline_before).await }).await
+    }
+
+    async fn mark_manager_offline(&self, manager_id: &str, now: DateTime<Utc>) -> Result<bool> {
+        let inner = Arc::clone(&self.inner);
+        let manager_id = manager_id.to_string();
+        run_async(async move { inner.mark_manager_offline_impl(&manager_id, now).await }).await
+    }
+
+    async fn mark_stale_managers_offline(&self, offline_before: DateTime<Utc>) -> Result<usize> {
+        let inner = Arc::clone(&self.inner);
+        run_async(async move { inner.mark_stale_managers_offline_impl(offline_before).await }).await
+    }
+
+    async fn mark_worker_offline(&self, worker_id: &str, now: DateTime<Utc>) -> Result<bool> {
+        let inner = Arc::clone(&self.inner);
+        let worker_id = worker_id.to_string();
+        run_async(async move { inner.mark_worker_offline_impl(&worker_id, now).await }).await
+    }
+
+    async fn release_leases_by_holder(&self, holder_id: &str) -> Result<usize> {
+        let inner = Arc::clone(&self.inner);
+        let holder_id = holder_id.to_string();
+        run_async(async move { inner.release_leases_by_holder_impl(&holder_id).await }).await
+    }
+
+    async fn release_worker_queued_shards(
+        &self,
+        worker_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<usize> {
+        let inner = Arc::clone(&self.inner);
+        let worker_id = worker_id.to_string();
+        run_async(async move {
+            inner
+                .release_worker_queued_shards_impl(&worker_id, now)
+                .await
+        })
+        .await
     }
 }
 
@@ -5007,6 +5383,7 @@ async fn init_sqlite_schema(pool: &SqlitePool) -> Result<()> {
             grpc_addr TEXT NOT NULL,
             mode TEXT NOT NULL,
             version TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'Online',
             is_scheduler_leader INTEGER NOT NULL DEFAULT 0,
             cpu_pct REAL NOT NULL DEFAULT 0.0,
             rss_mb REAL NOT NULL DEFAULT 0.0,
@@ -5142,6 +5519,17 @@ async fn init_sqlite_schema(pool: &SqlitePool) -> Result<()> {
         .execute(pool)
         .await?;
     }
+    let mgr_cols = sqlx::query("PRAGMA table_info(managers)")
+        .fetch_all(pool)
+        .await?;
+    let has_mgr_status = mgr_cols
+        .iter()
+        .any(|r| r.get::<String, _>("name") == "status");
+    if !has_mgr_status {
+        sqlx::query("ALTER TABLE managers ADD COLUMN status TEXT NOT NULL DEFAULT 'Online'")
+            .execute(pool)
+            .await?;
+    }
     Ok(())
 }
 
@@ -5261,6 +5649,7 @@ async fn init_postgres_schema(pool: &PgPool) -> Result<()> {
             grpc_addr TEXT NOT NULL,
             mode TEXT NOT NULL,
             version TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'Online',
             is_scheduler_leader BOOLEAN NOT NULL DEFAULT FALSE,
             cpu_pct DOUBLE PRECISION NOT NULL DEFAULT 0.0,
             rss_mb DOUBLE PRECISION NOT NULL DEFAULT 0.0,
@@ -5380,6 +5769,11 @@ async fn init_postgres_schema(pool: &PgPool) -> Result<()> {
     .await?;
     sqlx::query(
         "ALTER TABLE data_sources ADD COLUMN IF NOT EXISTS index_byte_size BIGINT NOT NULL DEFAULT 0",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "ALTER TABLE managers ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'Online'",
     )
     .execute(pool)
     .await?;
@@ -5620,6 +6014,7 @@ mod tests {
                 grpc_addr: "0.0.0.0:50051".to_string(),
                 mode: "manager-only".to_string(),
                 version: "0.4.4".to_string(),
+                status: "Online".to_string(),
                 is_scheduler_leader: true,
                 cpu_pct: 5.0,
                 rss_mb: 64.0,

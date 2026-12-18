@@ -6,6 +6,24 @@ pub const DEFAULT_MAX_CONCURRENT_RUNS: usize = 10;
 pub const DEFAULT_MAX_ACTIVE_VUS: u32 = 500;
 pub const MAX_CONCURRENT_RUNS_CAP: usize = 10_000;
 pub const MAX_ACTIVE_VUS_CAP: u32 = 100_000;
+pub const DEFAULT_DB_MAX_CONNECTIONS: u32 = 20;
+pub const DEFAULT_SQLITE_MAX_CONNECTIONS: u32 = 8;
+pub const MAX_DB_MAX_CONNECTIONS_CAP: u32 = 1_000;
+
+fn default_db_max_connections() -> u32 {
+    DEFAULT_DB_MAX_CONNECTIONS
+}
+
+/// Validates PostgreSQL / storage connection pool size (`1..=1000`).
+pub fn validate_db_max_connections(max_connections: u32) -> Result<(), String> {
+    if max_connections == 0 || max_connections > MAX_DB_MAX_CONNECTIONS_CAP {
+        return Err(format!(
+            "invalid db_max_connections {}: expected integer between 1 and {}",
+            max_connections, MAX_DB_MAX_CONNECTIONS_CAP
+        ));
+    }
+    Ok(())
+}
 
 /// Validates runtime or startup concurrency limits (`1..=cap`).
 pub fn validate_concurrency_limits(
@@ -169,6 +187,14 @@ pub struct StorageConfig {
 
     /// Default interval for live in-run telemetry snapshots and SSE updates (`1m`, `5m`, or `10m`)
     pub live_stats_interval: LiveStatsInterval,
+
+    /// Maximum SQL storage connection pool size (PostgreSQL default: 20)
+    #[serde(default = "default_db_max_connections")]
+    pub db_max_connections: u32,
+
+    /// True if `EVENTO_DB_MAX_CONNECTIONS` or `--db-max-connections` explicitly overrode the pool size
+    #[serde(default)]
+    pub db_max_connections_override: bool,
 }
 
 impl Default for StorageConfig {
@@ -224,6 +250,18 @@ impl Default for StorageConfig {
 
         let live_stats_interval = LiveStatsInterval::from_env().unwrap_or_default();
 
+        let (db_max_connections, db_max_connections_override) =
+            match std::env::var("EVENTO_DB_MAX_CONNECTIONS") {
+                Ok(raw) if !raw.trim().is_empty() => raw
+                    .trim()
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|&v| (1..=MAX_DB_MAX_CONNECTIONS_CAP).contains(&v))
+                    .map(|v| (v, true))
+                    .unwrap_or((DEFAULT_DB_MAX_CONNECTIONS, false)),
+                _ => (DEFAULT_DB_MAX_CONNECTIONS, false),
+            };
+
         Self {
             data_dir,
             health_check_interval_ms: 60_000,
@@ -236,6 +274,8 @@ impl Default for StorageConfig {
             retention_max_runs,
             retention_sweep_interval,
             live_stats_interval,
+            db_max_connections,
+            db_max_connections_override,
         }
     }
 }
@@ -265,6 +305,24 @@ impl StorageConfig {
                     )
                 })?;
                 validate_concurrency_limits(DEFAULT_MAX_CONCURRENT_RUNS, val)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Strictly validates `EVENTO_DB_MAX_CONNECTIONS` at server startup.
+    pub fn validate_startup_db_env() -> Result<(), String> {
+        if let Ok(raw) = std::env::var("EVENTO_DB_MAX_CONNECTIONS") {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                let val = trimmed.parse::<u32>().map_err(|_| {
+                    format!(
+                        "invalid EVENTO_DB_MAX_CONNECTIONS '{}': expected integer between 1 and {}",
+                        raw, MAX_DB_MAX_CONNECTIONS_CAP
+                    )
+                })?;
+                validate_db_max_connections(val)
+                    .map_err(|e| format!("invalid EVENTO_DB_MAX_CONNECTIONS '{raw}': {e}"))?;
             }
         }
         Ok(())
@@ -350,5 +408,14 @@ mod tests {
         assert!(LiveStatsInterval::parse("30s").is_err());
         assert!(LiveStatsInterval::parse("0").is_err());
         assert!(LiveStatsInterval::parse("").is_err());
+    }
+
+    #[test]
+    fn test_validate_db_max_connections_boundaries() {
+        assert!(validate_db_max_connections(0).is_err());
+        assert!(validate_db_max_connections(1).is_ok());
+        assert!(validate_db_max_connections(DEFAULT_DB_MAX_CONNECTIONS).is_ok());
+        assert!(validate_db_max_connections(MAX_DB_MAX_CONNECTIONS_CAP).is_ok());
+        assert!(validate_db_max_connections(MAX_DB_MAX_CONNECTIONS_CAP + 1).is_err());
     }
 }

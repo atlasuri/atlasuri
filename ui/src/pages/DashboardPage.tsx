@@ -2,14 +2,16 @@ import * as React from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  Database,
   Network,
   Pencil,
   SlidersHorizontal,
 } from 'lucide-react';
-import { updateConcurrencySettings } from '@/api/client';
+import { updateConcurrencySettings, updateStorageSettings } from '@/api/client';
 import type {
   ConcurrencySettings,
   RunDetail,
+  StoragePoolSettings,
   SystemMetricSnapshot,
   SystemStatus,
 } from '@/api/types';
@@ -47,6 +49,8 @@ interface DashboardPageProps {
   recentRuns: RunDetail[];
   concurrencySettings?: ConcurrencySettings | null;
   onConcurrencySettingsUpdated?: (next: ConcurrencySettings) => void;
+  storageSettings?: StoragePoolSettings | null;
+  onStorageSettingsUpdated?: (next: StoragePoolSettings) => void;
   onInspectRun: (runId: string) => void;
   onViewAllRuns: () => void;
   onOpenCluster?: () => void;
@@ -82,6 +86,8 @@ export function DashboardPage({
   recentRuns,
   concurrencySettings = null,
   onConcurrencySettingsUpdated,
+  storageSettings = null,
+  onStorageSettingsUpdated,
   onInspectRun,
   onViewAllRuns,
   onOpenCluster,
@@ -93,12 +99,62 @@ export function DashboardPage({
   const [savingLimits, setSavingLimits] = React.useState(false);
   const [limitsError, setLimitsError] = React.useState<string | null>(null);
 
+  const [editingStoragePool, setEditingStoragePool] = React.useState(false);
+  const [poolMaxInput, setPoolMaxInput] = React.useState('');
+  const [savingStoragePool, setSavingStoragePool] = React.useState(false);
+  const [storagePoolError, setStoragePoolError] = React.useState<string | null>(null);
+
   React.useEffect(() => {
     if (!editingLimits && concurrencySettings) {
       setRunsInput(String(concurrencySettings.max_concurrent_runs));
       setVusInput(String(concurrencySettings.max_active_vus));
     }
   }, [concurrencySettings, editingLimits]);
+
+  React.useEffect(() => {
+    if (!editingStoragePool && storageSettings) {
+      setPoolMaxInput(String(storageSettings.configured_max_connections));
+    }
+  }, [storageSettings, editingStoragePool]);
+
+  const startEditingStoragePool = () => {
+    if (!storageSettings) return;
+    setPoolMaxInput(String(storageSettings.configured_max_connections));
+    setStoragePoolError(null);
+    setEditingStoragePool(true);
+  };
+
+  const handleSaveStoragePool = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!storageSettings) return;
+    const parsedMax = Number(poolMaxInput.trim());
+    if (
+      !Number.isInteger(parsedMax) ||
+      parsedMax < 1 ||
+      parsedMax > storageSettings.max_connections_cap
+    ) {
+      setStoragePoolError(
+        `Max connections must be an integer between 1 and ${storageSettings.max_connections_cap.toLocaleString()}`,
+      );
+      return;
+    }
+
+    setSavingStoragePool(true);
+    setStoragePoolError(null);
+    try {
+      const updated = await updateStorageSettings({
+        db_max_connections: parsedMax,
+      });
+      onStorageSettingsUpdated?.(updated);
+      setEditingStoragePool(false);
+    } catch (err) {
+      setStoragePoolError(
+        err instanceof Error ? err.message : 'Failed to update storage pool settings',
+      );
+    } finally {
+      setSavingStoragePool(false);
+    }
+  };
 
   const startEditingLimits = () => {
     if (!concurrencySettings) return;
@@ -488,6 +544,124 @@ export function DashboardPage({
                     </Button>
                     <Button type="submit" size="sm" disabled={savingLimits}>
                       {savingLimits ? 'Saving...' : 'Save Limits'}
+                    </Button>
+                  </div>
+                </form>
+              )}
+            </CardContent>
+          </Card>
+        </section>
+      )}
+
+      {storageSettings && (
+        <section aria-labelledby="storage-pool-heading" className="space-y-3">
+          <Card id="card-storage-pool">
+            <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <h2
+                    id="storage-pool-heading"
+                    className="text-[13px] font-semibold text-[var(--text-secondary)] flex items-center gap-2"
+                  >
+                    <Database className="size-4 text-primary" />
+                    Database connection pool
+                  </h2>
+                  <span className="text-[12px] font-normal text-[var(--text-muted)]">
+                    {storageSettings.backend} · source: {storageSettings.source}
+                  </span>
+                  {storageSettings.restart_required && (
+                    <Badge id="storage-pool-restart-badge" variant="warning" className="gap-1">
+                      <AlertTriangle className="size-3" />
+                      Restart required (pending: {storageSettings.configured_max_connections})
+                    </Badge>
+                  )}
+                </div>
+                <CardDescription>
+                  Per-manager SQL connection pool cap (`--db-max-connections` / `EVENTO_DB_MAX_CONNECTIONS`).
+                  {storageSettings.cli_or_env_override
+                    ? ' CLI/env override is active and takes precedence over persisted settings on restart.'
+                    : ' Changes persist to server_settings and apply on next Manager restart.'}
+                </CardDescription>
+              </div>
+              {!editingStoragePool && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={startEditingStoragePool}
+                >
+                  <Pencil className="size-3.5" />
+                  Edit Pool Size
+                </Button>
+              )}
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="flex flex-wrap items-baseline justify-between gap-4">
+                <div className="space-y-1">
+                  <span className="text-[11px] font-medium uppercase tracking-[0.05em] text-[var(--text-secondary)]">
+                    Active Pool Connections
+                  </span>
+                  <div id="storage-pool-ratio" className="flex items-baseline gap-1.5 tabular-nums">
+                    <span className="text-[24px] leading-none font-bold text-foreground tabular-nums">
+                      {storageSettings.pool_size}
+                    </span>
+                    <span className="text-[14px] font-normal text-[var(--text-muted)] tabular-nums">
+                      {' '}
+                      / {storageSettings.active_max_connections} max ({storageSettings.pool_idle} idle)
+                    </span>
+                  </div>
+                </div>
+                <div className="text-xs text-[var(--text-muted)] tabular-nums">
+                  Configured: {storageSettings.configured_max_connections} · Default: {storageSettings.default_max_connections}
+                </div>
+              </div>
+
+              {storagePoolError && (
+                <Alert id="storage-pool-error" variant="destructive">
+                  <AlertTriangle className="size-4" />
+                  <AlertTitle>Storage Pool Update Failed</AlertTitle>
+                  <AlertDescription className="text-xs font-mono">{storagePoolError}</AlertDescription>
+                </Alert>
+              )}
+
+              {editingStoragePool && (
+                <form
+                  noValidate
+                  onSubmit={(e) => void handleSaveStoragePool(e)}
+                  className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end rounded-lg border border-border bg-muted/20 p-3.5"
+                >
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="input-db-max-connections"
+                      className="text-xs font-medium text-muted-foreground block"
+                    >
+                      DB Max Connections (1–{storageSettings.max_connections_cap.toLocaleString()})
+                    </label>
+                    <Input
+                      id="input-db-max-connections"
+                      type="number"
+                      min={1}
+                      max={storageSettings.max_connections_cap}
+                      value={poolMaxInput}
+                      onChange={(e) => setPoolMaxInput(e.target.value)}
+                      disabled={savingStoragePool}
+                    />
+                  </div>
+                  <div className="flex items-center gap-2 justify-end">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={savingStoragePool}
+                      onClick={() => {
+                        setEditingStoragePool(false);
+                        setStoragePoolError(null);
+                      }}
+                    >
+                      Cancel
+                    </Button>
+                    <Button type="submit" size="sm" disabled={savingStoragePool}>
+                      {savingStoragePool ? 'Saving...' : 'Save Pool Size'}
                     </Button>
                   </div>
                 </form>

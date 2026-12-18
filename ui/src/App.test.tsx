@@ -500,6 +500,20 @@ describe('Evento Admin UI App', () => {
           source: 'default',
         });
       }
+      if (url === '/api/v1/admin/settings/storage') {
+        return jsonResponse({
+          backend: 'SQLite',
+          active_max_connections: 8,
+          configured_max_connections: 8,
+          default_max_connections: 8,
+          max_connections_cap: 1000,
+          restart_required: false,
+          source: 'default',
+          cli_or_env_override: false,
+          pool_size: 1,
+          pool_idle: 1,
+        });
+      }
       if (url === '/api/v1/system/metrics/history') return jsonResponse(mockMetrics);
       if (url === '/api/v1/cluster/topology') return jsonResponse(mockClusterTopology);
       if (url === '/api/v1/environments') {
@@ -912,6 +926,20 @@ describe('Evento Admin UI App', () => {
           source: 'default',
         });
       }
+      if (url === '/api/v1/admin/settings/storage') {
+        return jsonResponse({
+          backend: 'SQLite',
+          active_max_connections: 8,
+          configured_max_connections: 8,
+          default_max_connections: 8,
+          max_connections_cap: 1000,
+          restart_required: false,
+          source: 'default',
+          cli_or_env_override: false,
+          pool_size: 1,
+          pool_idle: 1,
+        });
+      }
       if (url === '/api/v1/system/metrics/history') return jsonResponse(mockMetrics);
       if (url === '/api/v1/cluster/topology') return jsonResponse(mockClusterTopology);
       if (url === '/api/v1/tests/runs') return jsonResponse([]);
@@ -1075,6 +1103,20 @@ describe('Evento Admin UI App', () => {
           max_active_vus_cap: 100000,
           over_limit: false,
           source: 'default',
+        });
+      }
+      if (url === '/api/v1/admin/settings/storage') {
+        return jsonResponse({
+          backend: 'SQLite',
+          active_max_connections: 8,
+          configured_max_connections: 8,
+          default_max_connections: 8,
+          max_connections_cap: 1000,
+          restart_required: false,
+          source: 'default',
+          cli_or_env_override: false,
+          pool_size: 1,
+          pool_idle: 1,
         });
       }
       if (url === '/api/v1/system/metrics/history') return jsonResponse(mockMetrics);

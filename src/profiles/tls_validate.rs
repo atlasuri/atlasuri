@@ -364,6 +364,20 @@ pub fn build_reqwest_client_with_tls(
     max_idle_per_host: Option<usize>,
     timeout: Option<std::time::Duration>,
 ) -> Result<reqwest::Client, ProfileError> {
+    build_reqwest_client_with_cookie_store(cookie_jar, tls, max_idle_per_host, timeout)
+}
+
+/// Builds a `reqwest::Client` with an arbitrary `CookieStore` provider, optional TLS material,
+/// pool settings, and env proxies while disabling OS auto-proxy lookup.
+pub fn build_reqwest_client_with_cookie_store<C>(
+    cookie_store: Option<std::sync::Arc<C>>,
+    tls: Option<&ResolvedTlsMaterial>,
+    max_idle_per_host: Option<usize>,
+    timeout: Option<std::time::Duration>,
+) -> Result<reqwest::Client, ProfileError>
+where
+    C: reqwest::cookie::CookieStore + 'static,
+{
     crate::telemetry::ensure_rustls_crypto_provider();
     let effective_timeout = timeout.unwrap_or_else(|| std::time::Duration::from_secs(30));
     let mut builder = reqwest::Client::builder()
@@ -372,8 +386,8 @@ pub fn build_reqwest_client_with_tls(
         .timeout(effective_timeout)
         .no_proxy();
 
-    if let Some(jar) = cookie_jar {
-        builder = builder.cookie_provider(jar);
+    if let Some(store) = cookie_store {
+        builder = builder.cookie_provider(store);
     }
     if let Some(max_idle) = max_idle_per_host {
         builder = builder.pool_max_idle_per_host(max_idle);

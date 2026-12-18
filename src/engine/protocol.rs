@@ -1,10 +1,15 @@
 use crate::dsl::dsl_parser::Step;
 use crate::engine::config::parse_duration;
-use crate::engine::context::{ResettableCookieJar, VuContext};
+use crate::engine::context::{
+    ResettableCookieJar, VuContext, proxy_env_fingerprint, with_vu_cookie_jar,
+};
+use crate::engine::error::{
+    ConnectorError, ConnectorResult, classify_anyhow_error, classify_reqwest_error,
+    classify_scylla_error, classify_sqlx_error,
+};
 pub use crate::engine::grpc::GrpcExecutor;
-use crate::engine::pool::{ResolvedAuthSource, ResolvedHttpAuth};
+use crate::engine::pool::{ResolvedAuthSource, ResolvedHttpAuth, default_shared_http_client};
 use crate::profiles::{AuthProfile, HttpCookieMode};
-use anyhow::Result;
 use async_trait::async_trait;
 use reqwest::Method;
 use std::collections::HashMap;
@@ -129,7 +134,7 @@ fn split_json_path(path: &str) -> Vec<String> {
 #[async_trait]
 pub trait ProtocolExecutor {
     /// Executes the given step and returns a ProtocolResponse.
-    async fn execute(&self, step: &Step, ctx: &mut VuContext) -> Result<ProtocolResponse>;
+    async fn execute(&self, step: &Step, ctx: &mut VuContext) -> ConnectorResult<ProtocolResponse>;
 }
 
 /// Interpolates an HTTP `endpoint` and appends sorted, URL-encoded query `params`.
@@ -280,25 +285,37 @@ pub struct HttpExecutor;
 #[async_trait]
 impl ProtocolExecutor for HttpExecutor {
     #[tracing::instrument(level = "debug", name = "evento.protocol.http", skip_all, fields(step_name = %step.name))]
-    async fn execute(&self, step: &Step, ctx: &mut VuContext) -> Result<ProtocolResponse> {
+    async fn execute(&self, step: &Step, ctx: &mut VuContext) -> ConnectorResult<ProtocolResponse> {
         let method = step.method.as_deref().unwrap_or("GET");
-        let reqwest_method = match method.to_uppercase().as_str() {
+        let reqwest_method = match method.trim().to_ascii_uppercase().as_str() {
             "GET" => Method::GET,
             "POST" => Method::POST,
             "PUT" => Method::PUT,
             "DELETE" => Method::DELETE,
             "PATCH" => Method::PATCH,
-            _ => Method::GET,
+            "HEAD" => Method::HEAD,
+            "OPTIONS" => Method::OPTIONS,
+            other => {
+                return Err(ConnectorError::config(format!(
+                    "Unsupported HTTP method '{other}' (expected GET, POST, PUT, DELETE, PATCH, HEAD, or OPTIONS)"
+                )));
+            }
         };
 
         let pm_opt = ctx.pool_manager.clone();
         let effective = match &pm_opt {
-            Some(pm) => Some(pm.resolve_step_profiles(step, &ctx.profile_defaults)?),
+            Some(pm) => Some(
+                pm.resolve_step_profiles(step, &ctx.profile_defaults)
+                    .map_err(|e| classify_anyhow_error("http", e))?,
+            ),
             None => None,
         };
 
         let _permit = match (&pm_opt, &effective) {
-            (Some(pm), Some(eff)) => pm.acquire_http_permit(eff.connection.as_ref()).await?,
+            (Some(pm), Some(eff)) => pm
+                .acquire_http_permit(eff.connection.as_ref())
+                .await
+                .map_err(|e| classify_anyhow_error("http", e))?,
             _ => None,
         };
 
@@ -310,7 +327,10 @@ impl ProtocolExecutor for HttpExecutor {
                 && let Some(base_url) = conn.spec.base_url.as_deref()
             {
                 let resolved_base = if let Some(pm) = &pm_opt {
-                    pm.resolver.resolve_str(base_url).await?
+                    pm.resolver
+                        .resolve_str(base_url)
+                        .await
+                        .map_err(|e| classify_anyhow_error("http", e))?
                 } else {
                     base_url.to_string()
                 };
@@ -324,7 +344,10 @@ impl ProtocolExecutor for HttpExecutor {
                 && let Some(base_url) = conn.spec.base_url.as_deref()
             {
                 let resolved_base = if let Some(pm) = &pm_opt {
-                    pm.resolver.resolve_str(base_url).await?
+                    pm.resolver
+                        .resolve_str(base_url)
+                        .await
+                        .map_err(|e| classify_anyhow_error("http", e))?
                 } else {
                     base_url.to_string()
                 };
@@ -337,7 +360,10 @@ impl ProtocolExecutor for HttpExecutor {
             && let Some(base_url) = conn.spec.base_url.as_deref()
         {
             if let Some(pm) = &pm_opt {
-                pm.resolver.resolve_str(base_url).await?
+                pm.resolver
+                    .resolve_str(base_url)
+                    .await
+                    .map_err(|e| classify_anyhow_error("http", e))?
             } else {
                 base_url.to_string()
             }
@@ -369,41 +395,76 @@ impl ProtocolExecutor for HttpExecutor {
             .and_then(|p| p.cookie_mode)
             .unwrap_or(HttpCookieMode::PerVu);
 
-        let client: reqwest::Client = match (&pm_opt, &effective) {
-            (Some(pm), Some(eff)) if cookie_mode == HttpCookieMode::None => {
-                pm.get_shared_http_client(eff.tls.as_ref(), pool_cfg, conn_timeout)
-                    .await?
-            }
-            (Some(pm), Some(eff))
-                if eff.tls.is_some() || pool_cfg.is_some() || conn_timeout.is_some() =>
-            {
-                let tls_key = eff
-                    .tls
-                    .as_ref()
-                    .map(|t| format!("{}:{}:{}", t.env, t.name, t.version))
-                    .unwrap_or_default();
-                let idle = pool_cfg.and_then(|p| p.max_idle_per_host).unwrap_or(0);
-                let to_ms = conn_timeout.map(|d| d.as_millis()).unwrap_or(30_000);
-                let cache_key = format!("tls={tls_key}|idle={idle}|to={to_ms}");
-                if let Some((cached_client, _)) = ctx.clients.http_by_profile.get(&cache_key) {
-                    cached_client.clone()
-                } else {
-                    let jar = Arc::new(ResettableCookieJar::default());
-                    let built = pm
-                        .build_per_vu_http_client(
-                            Arc::clone(&jar),
-                            eff.tls.as_ref(),
-                            pool_cfg,
-                            conn_timeout,
-                        )
-                        .await?;
-                    ctx.clients
-                        .http_by_profile
-                        .insert(cache_key, (built.clone(), jar));
-                    built
+        let isolated = step
+            .isolated_client
+            .unwrap_or(ctx.profile_defaults.isolated_client);
+        let eff_tls = effective.as_ref().and_then(|e| e.tls.as_ref());
+
+        let (client, use_task_local_jar): (reqwest::Client, bool) = if !isolated {
+            let shared = match &pm_opt {
+                Some(pm) => pm
+                    .get_shared_http_client(eff_tls, pool_cfg, conn_timeout, cookie_mode)
+                    .await
+                    .map_err(|e| classify_anyhow_error("http", e))?,
+                None => default_shared_http_client(cookie_mode)
+                    .map_err(|e| classify_anyhow_error("http", e))?,
+            };
+            (shared, cookie_mode == HttpCookieMode::PerVu)
+        } else {
+            let per_vu = match (&pm_opt, &effective) {
+                (Some(pm), Some(eff))
+                    if eff.tls.is_some()
+                        || pool_cfg.is_some()
+                        || conn_timeout.is_some()
+                        || cookie_mode == HttpCookieMode::None =>
+                {
+                    let tls_key = eff
+                        .tls
+                        .as_ref()
+                        .map(|t| format!("{}:{}:{}", t.env, t.name, t.version))
+                        .unwrap_or_default();
+                    let idle = pool_cfg.and_then(|p| p.max_idle_per_host).unwrap_or(0);
+                    let to_ms = conn_timeout.map(|d| d.as_millis()).unwrap_or(30_000);
+                    let mode_label = match cookie_mode {
+                        HttpCookieMode::PerVu => "per_vu",
+                        HttpCookieMode::None => "none",
+                    };
+                    let cache_key = format!(
+                        "tls={tls_key}|idle={idle}|to={to_ms}|mode={mode_label}|proxy={}",
+                        proxy_env_fingerprint()
+                    );
+                    if let Some((cached_client, _)) = ctx.clients.http_by_profile.get(&cache_key) {
+                        cached_client.clone()
+                    } else {
+                        let jar = Arc::new(ResettableCookieJar::default());
+                        let built = if cookie_mode == HttpCookieMode::None {
+                            pm.build_isolated_http_client(
+                                None,
+                                eff.tls.as_ref(),
+                                pool_cfg,
+                                conn_timeout,
+                            )
+                            .await
+                            .map_err(|e| classify_anyhow_error("http", e))?
+                        } else {
+                            pm.build_per_vu_http_client(
+                                Arc::clone(&jar),
+                                eff.tls.as_ref(),
+                                pool_cfg,
+                                conn_timeout,
+                            )
+                            .await
+                            .map_err(|e| classify_anyhow_error("http", e))?
+                        };
+                        ctx.clients
+                            .http_by_profile
+                            .insert(cache_key, (built.clone(), jar));
+                        built
+                    }
                 }
-            }
-            _ => ctx.get_http_client().clone(),
+                _ => ctx.get_http_client().clone(),
+            };
+            (per_vu, false)
         };
 
         // Step inline Authorization header takes precedence over profile auth
@@ -415,7 +476,11 @@ impl ProtocolExecutor for HttpExecutor {
             && let (Some(pm), Some(eff)) = (&pm_opt, &effective)
             && let Some(auth_src) = &eff.auth
         {
-            Some(pm.resolve_http_auth(auth_src, &eff.env).await?)
+            Some(
+                pm.resolve_http_auth(auth_src, &eff.env)
+                    .await
+                    .map_err(|e| classify_anyhow_error("http", e))?,
+            )
         } else {
             None
         };
@@ -431,8 +496,9 @@ impl ProtocolExecutor for HttpExecutor {
             _ => None,
         };
 
+        let vu_jar_opt = use_task_local_jar.then(|| ctx.get_or_init_cookie_jar());
         let start = std::time::Instant::now();
-        let mut response = build_http_request(
+        let req = build_http_request(
             &client,
             reqwest_method.clone(),
             &url,
@@ -440,9 +506,13 @@ impl ProtocolExecutor for HttpExecutor {
             conn_headers,
             auth_hdr_pair,
             ctx,
-        )
-        .send()
-        .await?;
+        );
+        let mut response = match &vu_jar_opt {
+            Some(jar) => with_vu_cookie_jar(Arc::clone(jar), async move { req.send().await })
+                .await
+                .map_err(classify_reqwest_error)?,
+            None => req.send().await.map_err(classify_reqwest_error)?,
+        };
 
         if response.status().as_u16() == 401
             && let Some(ResolvedHttpAuth::Header {
@@ -454,7 +524,10 @@ impl ProtocolExecutor for HttpExecutor {
             && let (Some(pm), Some(eff)) = (&pm_opt, &effective)
             && let Some(auth_src) = &eff.auth
         {
-            let refreshed = pm.refresh_http_auth(auth_src, failed_tok, &eff.env).await?;
+            let refreshed = pm
+                .refresh_http_auth(auth_src, failed_tok, &eff.env)
+                .await
+                .map_err(|e| classify_anyhow_error("http", e))?;
             resolved_auth = Some(refreshed);
             let retry_pair = match &resolved_auth {
                 Some(ResolvedHttpAuth::Header { name, value, .. }) => {
@@ -462,7 +535,7 @@ impl ProtocolExecutor for HttpExecutor {
                 }
                 _ => None,
             };
-            response = build_http_request(
+            let retry_req = build_http_request(
                 &client,
                 reqwest_method,
                 &url,
@@ -470,9 +543,15 @@ impl ProtocolExecutor for HttpExecutor {
                 conn_headers,
                 retry_pair,
                 ctx,
-            )
-            .send()
-            .await?;
+            );
+            response = match &vu_jar_opt {
+                Some(jar) => {
+                    with_vu_cookie_jar(Arc::clone(jar), async move { retry_req.send().await })
+                        .await
+                        .map_err(classify_reqwest_error)?
+                }
+                None => retry_req.send().await.map_err(classify_reqwest_error)?,
+            };
         }
 
         let latency_ms = start.elapsed().as_millis() as u64;
@@ -485,7 +564,11 @@ impl ProtocolExecutor for HttpExecutor {
             }
         }
 
-        let bytes = response.bytes().await?.to_vec();
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(classify_reqwest_error)?
+            .to_vec();
 
         let mut body_json = None;
         let mut body_text = None;
@@ -514,10 +597,13 @@ pub struct PostgresExecutor;
 #[async_trait]
 impl ProtocolExecutor for PostgresExecutor {
     #[tracing::instrument(level = "debug", name = "evento.protocol.postgres", skip_all, fields(step_name = %step.name))]
-    async fn execute(&self, step: &Step, ctx: &mut VuContext) -> Result<ProtocolResponse> {
+    async fn execute(&self, step: &Step, ctx: &mut VuContext) -> ConnectorResult<ProtocolResponse> {
         let pm_opt = ctx.pool_manager.clone();
         let eff_opt = match &pm_opt {
-            Some(pm) => Some(pm.resolve_step_profiles(step, &ctx.profile_defaults)?),
+            Some(pm) => Some(
+                pm.resolve_step_profiles(step, &ctx.profile_defaults)
+                    .map_err(|e| classify_anyhow_error("postgres", e))?,
+            ),
             None => None,
         };
 
@@ -527,8 +613,8 @@ impl ProtocolExecutor for PostgresExecutor {
             .as_deref()
             .or_else(|| step.body.as_ref().and_then(|v| v.as_str()))
             .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "Postgres protocol requires a SQL query string in the 'query' or 'body' field"
+                ConnectorError::config(
+                    "Postgres protocol requires a SQL query string in the 'query' or 'body' field",
                 )
             })?;
 
@@ -549,7 +635,8 @@ impl ProtocolExecutor for PostgresExecutor {
                     eff.auth.as_ref(),
                     eff.tls.as_ref(),
                 )
-                .await?
+                .await
+                .map_err(|e| classify_anyhow_error("postgres", e))?
             }
             _ => {
                 let endpoint_str = step
@@ -557,16 +644,24 @@ impl ProtocolExecutor for PostgresExecutor {
                     .as_deref()
                     .or(step.endpoint.as_deref())
                     .ok_or_else(|| {
-                        anyhow::anyhow!("Postgres protocol requires an endpoint or connection")
+                        ConnectorError::config(
+                            "Postgres protocol requires an endpoint or connection",
+                        )
                     })?;
                 let url = ctx.interpolate(endpoint_str);
-                ctx.get_postgres_client(&url).await?.clone()
+                ctx.get_postgres_client(&url)
+                    .await
+                    .map_err(|e| classify_anyhow_error("postgres", e))?
+                    .clone()
             }
         };
 
         use sqlx::{Column, Row};
         let start = std::time::Instant::now();
-        let rows = sqlx::query(&query_str).fetch_all(&pool).await?;
+        let rows = sqlx::query(&query_str)
+            .fetch_all(&pool)
+            .await
+            .map_err(classify_sqlx_error)?;
         let latency_ms = start.elapsed().as_millis() as u64;
 
         let mut result_obj = serde_json::Map::new();
@@ -616,12 +711,18 @@ pub struct KafkaExecutor;
 #[async_trait]
 impl ProtocolExecutor for KafkaExecutor {
     #[tracing::instrument(level = "debug", name = "evento.protocol.kafka", skip_all, fields(step_name = %step.name))]
-    async fn execute(&self, step: &Step, ctx: &mut VuContext) -> Result<ProtocolResponse> {
+    async fn execute(&self, step: &Step, ctx: &mut VuContext) -> ConnectorResult<ProtocolResponse> {
         match step.mode.as_deref() {
             None | Some("produce") => {}
-            Some("observe") => anyhow::bail!("observe requires the read-only observer"),
+            Some("observe") => {
+                return Err(ConnectorError::config(
+                    "observe requires the read-only observer",
+                ));
+            }
             Some(mode) => {
-                anyhow::bail!("unknown Kafka mode '{mode}', expected 'produce' or 'observe'")
+                return Err(ConnectorError::config(format!(
+                    "unknown Kafka mode '{mode}', expected 'produce' or 'observe'"
+                )));
             }
         }
         let (client, default_topic) = super::kafka_client::resolve(
@@ -630,7 +731,8 @@ impl ProtocolExecutor for KafkaExecutor {
             step.endpoint.as_deref(),
             step.tls_profile.as_deref(),
         )
-        .await?;
+        .await
+        .map_err(|e| classify_anyhow_error("kafka", e))?;
         let topic_name = step
             .topic
             .as_deref()
@@ -641,7 +743,7 @@ impl ProtocolExecutor for KafkaExecutor {
             })
             .or(default_topic.as_deref())
             .ok_or_else(|| {
-                anyhow::anyhow!("Kafka protocol requires a 'topic' field or 'headers.topic'")
+                ConnectorError::config("Kafka protocol requires a 'topic' field or 'headers.topic'")
             })?;
         let topic_name = ctx.interpolate(topic_name);
 
@@ -686,10 +788,13 @@ pub struct CassandraExecutor;
 #[async_trait]
 impl ProtocolExecutor for CassandraExecutor {
     #[tracing::instrument(level = "debug", name = "evento.protocol.cassandra", skip_all, fields(step_name = %step.name))]
-    async fn execute(&self, step: &Step, ctx: &mut VuContext) -> Result<ProtocolResponse> {
+    async fn execute(&self, step: &Step, ctx: &mut VuContext) -> ConnectorResult<ProtocolResponse> {
         let pm_opt = ctx.pool_manager.clone();
         let eff_opt = match &pm_opt {
-            Some(pm) => Some(pm.resolve_step_profiles(step, &ctx.profile_defaults)?),
+            Some(pm) => Some(
+                pm.resolve_step_profiles(step, &ctx.profile_defaults)
+                    .map_err(|e| classify_anyhow_error("cassandra", e))?,
+            ),
             None => None,
         };
 
@@ -699,8 +804,8 @@ impl ProtocolExecutor for CassandraExecutor {
             .as_deref()
             .or_else(|| step.body.as_ref().and_then(|v| v.as_str()))
             .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "Cassandra protocol requires a CQL query string in the 'query' or 'body' field"
+                ConnectorError::config(
+                    "Cassandra protocol requires a CQL query string in the 'query' or 'body' field",
                 )
             })?;
 
@@ -711,39 +816,52 @@ impl ProtocolExecutor for CassandraExecutor {
             && let Some(nodes) = &cp.spec.nodes
         {
             let creds = match &eff.auth {
-                Some(ResolvedAuthSource::Profile(p)) => {
-                    match pm.resolver.resolve_auth(&p.spec).await? {
-                        AuthProfile::Credentials { username, password }
-                        | AuthProfile::Basic { username, password } => Some((username, password)),
-                        _ => None,
-                    }
-                }
-                Some(ResolvedAuthSource::Inline { auth, .. }) => {
-                    match pm.resolver.resolve_auth(auth).await? {
-                        AuthProfile::Credentials { username, password }
-                        | AuthProfile::Basic { username, password } => Some((username, password)),
-                        _ => None,
-                    }
-                }
+                Some(ResolvedAuthSource::Profile(p)) => match pm
+                    .resolver
+                    .resolve_auth(&p.spec)
+                    .await
+                    .map_err(|e| classify_anyhow_error("cassandra", e))?
+                {
+                    AuthProfile::Credentials { username, password }
+                    | AuthProfile::Basic { username, password } => Some((username, password)),
+                    _ => None,
+                },
+                Some(ResolvedAuthSource::Inline { auth, .. }) => match pm
+                    .resolver
+                    .resolve_auth(auth)
+                    .await
+                    .map_err(|e| classify_anyhow_error("cassandra", e))?
+                {
+                    AuthProfile::Credentials { username, password }
+                    | AuthProfile::Basic { username, password } => Some((username, password)),
+                    _ => None,
+                },
                 None => None,
             };
             pm.get_cassandra_session(nodes, cp.spec.keyspace.as_deref(), creds)
-                .await?
+                .await
+                .map_err(|e| classify_anyhow_error("cassandra", e))?
         } else {
             let endpoint_str = step
                 .connection
                 .as_deref()
                 .or(step.endpoint.as_deref())
                 .ok_or_else(|| {
-                    anyhow::anyhow!("Cassandra protocol requires an endpoint or connection")
+                    ConnectorError::config("Cassandra protocol requires an endpoint or connection")
                 })?;
             let url = ctx.interpolate(endpoint_str);
-            ctx.get_cassandra_client(&url).await?.clone()
+            ctx.get_cassandra_client(&url)
+                .await
+                .map_err(|e| classify_anyhow_error("cassandra", e))?
+                .clone()
         };
 
         let start = std::time::Instant::now();
         // Execute CQL
-        let result = session.query_unpaged(query_str, &[]).await?;
+        let result = session
+            .query_unpaged(query_str, &[])
+            .await
+            .map_err(classify_scylla_error)?;
         let latency_ms = start.elapsed().as_millis() as u64;
 
         let mut result_obj = serde_json::Map::new();
@@ -773,11 +891,11 @@ pub struct ScriptExecutor;
 #[async_trait]
 impl ProtocolExecutor for ScriptExecutor {
     #[tracing::instrument(level = "debug", name = "evento.protocol.script", skip_all, fields(step_name = %step.name))]
-    async fn execute(&self, step: &Step, ctx: &mut VuContext) -> Result<ProtocolResponse> {
+    async fn execute(&self, step: &Step, ctx: &mut VuContext) -> ConnectorResult<ProtocolResponse> {
         let script_content = step
             .script
             .as_deref()
-            .ok_or_else(|| anyhow::anyhow!("Script protocol requires 'script' field"))?;
+            .ok_or_else(|| ConnectorError::config("Script protocol requires 'script' field"))?;
 
         let mut engine = rhai::Engine::new();
         // Enforce sandbox safety limits to prevent infinite loops or memory exhaustion
@@ -848,7 +966,7 @@ impl ProtocolExecutor for ScriptExecutor {
         let start = std::time::Instant::now();
         engine
             .eval_with_scope::<()>(&mut scope, script_content)
-            .map_err(|e| anyhow::anyhow!("Script error: {}", e))?;
+            .map_err(|e| ConnectorError::business(format!("Script error: {e}")))?;
         let latency_ms = start.elapsed().as_millis() as u64;
 
         // Sync modified/new entries from `context` (preserving untouched typed entries)
@@ -1136,6 +1254,7 @@ mod tests {
             body: None,
             expected_status: None,
             fail_on_http_error: None,
+            isolated_client: None,
             topic: None,
             message: None,
             mode: None,

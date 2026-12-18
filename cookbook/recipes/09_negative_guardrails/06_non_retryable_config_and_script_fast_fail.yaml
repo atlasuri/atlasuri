@@ -1,0 +1,32 @@
+test: cookbook.guard.non_retryable_connector_error_fast_fail
+description: "Recipe 9.6: Non-retryable ConnectorError config and business script failures fail fast on attempt 1 without retry sleep and route cleanly via on_failure"
+config:
+  mock_strategy: auto
+  virtual_users: 1
+  trace_mode: full
+scenario:
+  - name: invalid_http_method_fast_fail
+    description: Unknown HTTP method fails immediately with error_kind="config" and failure_class="business" without waiting for retries
+    protocol: http
+    endpoint: http://127.0.0.1:1/never
+    method: FOOBAR
+    retry:
+      max_attempts: 4
+      delay: 500ms
+    on_failure: script_error_fast_fail
+
+  - name: script_error_fast_fail
+    description: Rhai script runtime error fails immediately with error_kind="business" and failure_class="business" without retrying
+    protocol: script
+    script: |
+      throw "business_validation_error";
+    retry:
+      max_attempts: 4
+      delay: 500ms
+    on_failure: record_fast_fail_guard
+
+  - name: record_fast_fail_guard
+    description: Confirm fast-fail guardrail chain recovered cleanly
+    protocol: script
+    script: |
+      context.fast_fail_guard_ok = "true";

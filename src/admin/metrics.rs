@@ -222,6 +222,9 @@ pub struct PrometheusMetrics {
     data_feed_index_bytes: RwLock<BTreeMap<String, u64>>,
     data_feed_index_build_seconds: RwLock<IndexBuildHistogramState>,
     data_feed_sidecar_total: RwLock<BTreeMap<String, u64>>,
+    db_pool_max_connections: AtomicU64,
+    db_pool_connections_total: AtomicU64,
+    db_pool_connections_idle: AtomicU64,
 }
 
 impl PrometheusMetrics {
@@ -300,6 +303,16 @@ impl PrometheusMetrics {
     /// Sets `evento_sled_runs_stored`.
     pub fn set_sled_runs_stored(&self, count: u64) {
         self.sled_runs_stored.store(count, Ordering::Relaxed);
+    }
+
+    /// Updates SQL storage connection pool gauges (`max_connections`, `total`, `idle`).
+    pub fn set_db_pool_metrics(&self, max_connections: u32, total: u32, idle: usize) {
+        self.db_pool_max_connections
+            .store(u64::from(max_connections), Ordering::Relaxed);
+        self.db_pool_connections_total
+            .store(u64::from(total), Ordering::Relaxed);
+        self.db_pool_connections_idle
+            .store(u64::try_from(idle).unwrap_or(u64::MAX), Ordering::Relaxed);
     }
 
     /// Updates `evento_test_cases_total`, `evento_suites_total`, and `evento_schedules_enabled`.
@@ -1037,6 +1050,25 @@ impl PrometheusMetrics {
                 cnt
             );
         }
+
+        write_gauge(
+            &mut out,
+            "evento_db_pool_max_connections",
+            "Configured maximum SQL storage pool connections for this node",
+            self.db_pool_max_connections.load(Ordering::Relaxed),
+        );
+        write_gauge(
+            &mut out,
+            "evento_db_pool_connections_total",
+            "Current total connections open in the SQL storage pool",
+            self.db_pool_connections_total.load(Ordering::Relaxed),
+        );
+        write_gauge(
+            &mut out,
+            "evento_db_pool_connections_idle",
+            "Current idle connections in the SQL storage pool",
+            self.db_pool_connections_idle.load(Ordering::Relaxed),
+        );
 
         out
     }

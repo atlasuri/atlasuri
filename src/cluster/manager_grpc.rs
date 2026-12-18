@@ -211,7 +211,9 @@ pub async fn enqueue_distributed_run_with_feed_store(
     let storage_plan = scrub_plan_for_storage(exec_plan, &resolved_vars.secret_values);
     let plan_json = serde_json::to_string(&storage_plan)?;
     store.store_run_async(run_id, &plan_json).await?;
-    store.store_run_yaml(run_id, raw_yaml)?;
+    let scrubbed_yaml =
+        crate::engine::context::scrub_secret_substrings(raw_yaml, &resolved_vars.secret_values);
+    store.store_run_yaml(run_id, &scrubbed_yaml)?;
 
     for lease in &pending_leases {
         store.upsert_data_feed_lease(lease).await?;
@@ -681,6 +683,8 @@ impl ManagerGrpcService {
                     vu_id: sr.vu_id,
                     retry_attempt: sr.retry_attempt,
                     reason,
+                    failure_class: sr.failure_class,
+                    error_kind: sr.error_kind,
                     poll_diagnostics: sr.poll_diagnostics,
                     context_before: sr.context_before,
                     context_after: sr.context_after,
@@ -1131,62 +1135,73 @@ impl ClusterService for ManagerGrpcService {
             .await
             .ok()
             .and_then(|ws| ws.into_iter().find(|w| w.worker_id == worker_id));
-        let max_vus = existing.as_ref().map_or_else(
-            || req.active_vus.saturating_add(req.available_vus).max(1),
-            |w| w.max_vus,
-        );
-        let safe_cpu = sanitize_pct(req.cpu_pct);
-        let safe_mem_pct = sanitize_pct(req.mem_pct);
-        let eff_vus = compute_effective_available_vus(
-            req.available_vus,
-            safe_cpu,
-            safe_mem_pct,
-            req.accepting_work,
-        );
-        let status = if !req.accepting_work
-            || req.available_vus == 0
-            || safe_cpu >= WORKER_OVERLOAD_THRESHOLD_PCT
-            || safe_mem_pct >= WORKER_OVERLOAD_THRESHOLD_PCT
-        {
-            "Saturated".to_string()
-        } else {
-            "Online".to_string()
-        };
+        let is_already_offline = existing
+            .as_ref()
+            .is_some_and(|w| w.status.eq_ignore_ascii_case("offline"));
+        let is_draining = existing
+            .as_ref()
+            .is_some_and(|w| w.status.eq_ignore_ascii_case("draining"));
 
-        let record = WorkerRecord {
-            worker_id: worker_id.clone(),
-            manager_id: self.coordinator.manager_id.clone(),
-            hostname: existing
-                .as_ref()
-                .map_or_else(|| "unknown".to_string(), |w| w.hostname.clone()),
-            kind: existing
-                .as_ref()
-                .map_or_else(|| "remote".to_string(), |w| w.kind.clone()),
-            version: existing.as_ref().map_or_else(
-                || env!("CARGO_PKG_VERSION").to_string(),
-                |w| w.version.clone(),
-            ),
-            status,
-            max_vus,
-            active_vus: req.active_vus,
-            available_vus: req.available_vus,
-            effective_available_vus: eff_vus,
-            active_shards: req.active_shards,
-            cpu_pct: safe_cpu,
-            mem_used_mb: req.mem_used_mb.max(0.0),
-            mem_total_mb: req.mem_total_mb.max(0.0),
-            mem_pct: safe_mem_pct,
-            accepting_work: req.accepting_work,
-            tags_json: existing
-                .as_ref()
-                .map_or_else(|| "{}".to_string(), |w| w.tags_json.clone()),
-            started_at: existing.as_ref().map_or(now, |w| w.started_at),
-            last_heartbeat_at: now,
-        };
-        self.store
-            .upsert_worker(&record)
-            .await
-            .map_err(|e| Status::internal(format!("failed to update worker heartbeat: {e}")))?;
+        if !is_already_offline {
+            let max_vus = existing.as_ref().map_or_else(
+                || req.active_vus.saturating_add(req.available_vus).max(1),
+                |w| w.max_vus,
+            );
+            let safe_cpu = sanitize_pct(req.cpu_pct);
+            let safe_mem_pct = sanitize_pct(req.mem_pct);
+            let eff_vus = compute_effective_available_vus(
+                req.available_vus,
+                safe_cpu,
+                safe_mem_pct,
+                req.accepting_work,
+            );
+            let status = if is_draining && !req.accepting_work {
+                "Draining".to_string()
+            } else if !req.accepting_work
+                || req.available_vus == 0
+                || safe_cpu >= WORKER_OVERLOAD_THRESHOLD_PCT
+                || safe_mem_pct >= WORKER_OVERLOAD_THRESHOLD_PCT
+            {
+                "Saturated".to_string()
+            } else {
+                "Online".to_string()
+            };
+
+            let record = WorkerRecord {
+                worker_id: worker_id.clone(),
+                manager_id: self.coordinator.manager_id.clone(),
+                hostname: existing
+                    .as_ref()
+                    .map_or_else(|| "unknown".to_string(), |w| w.hostname.clone()),
+                kind: existing
+                    .as_ref()
+                    .map_or_else(|| "remote".to_string(), |w| w.kind.clone()),
+                version: existing.as_ref().map_or_else(
+                    || env!("CARGO_PKG_VERSION").to_string(),
+                    |w| w.version.clone(),
+                ),
+                status,
+                max_vus,
+                active_vus: req.active_vus,
+                available_vus: req.available_vus,
+                effective_available_vus: eff_vus,
+                active_shards: req.active_shards,
+                cpu_pct: safe_cpu,
+                mem_used_mb: req.mem_used_mb.max(0.0),
+                mem_total_mb: req.mem_total_mb.max(0.0),
+                mem_pct: safe_mem_pct,
+                accepting_work: req.accepting_work,
+                tags_json: existing
+                    .as_ref()
+                    .map_or_else(|| "{}".to_string(), |w| w.tags_json.clone()),
+                started_at: existing.as_ref().map_or(now, |w| w.started_at),
+                last_heartbeat_at: now,
+            };
+            self.store
+                .upsert_worker(&record)
+                .await
+                .map_err(|e| Status::internal(format!("failed to update worker heartbeat: {e}")))?;
+        }
 
         self.apply_worker_feed_metrics(req.feed_metrics);
         self.persist_telemetry_batch(&req.metric_buckets, &req.step_traces)
@@ -1347,20 +1362,31 @@ impl ClusterService for ManagerGrpcService {
             return Err(Status::invalid_argument("worker_id must not be empty"));
         }
         let now = Utc::now();
-        if let Ok(workers) = self.store.list_workers().await
-            && let Some(mut w) = workers.into_iter().find(|w| w.worker_id == worker_id)
-        {
-            w.manager_id = self.coordinator.manager_id.clone();
-            w.status = if req.draining {
-                "Draining".to_string()
-            } else {
-                "Offline".to_string()
-            };
-            w.accepting_work = false;
-            w.effective_available_vus = 0;
-            w.last_heartbeat_at = now;
-            let _ = self.store.upsert_worker(&w).await;
+        let released_queued_shards = self
+            .store
+            .release_worker_queued_shards(worker_id, now)
+            .await
+            .unwrap_or(0);
+        if req.draining {
+            if let Ok(workers) = self.store.list_workers().await
+                && let Some(mut w) = workers.into_iter().find(|w| w.worker_id == worker_id)
+            {
+                w.manager_id = self.coordinator.manager_id.clone();
+                w.status = "Draining".to_string();
+                w.accepting_work = false;
+                w.effective_available_vus = 0;
+                w.last_heartbeat_at = now;
+                let _ = self.store.upsert_worker(&w).await;
+            }
+        } else {
+            let _ = self.store.mark_worker_offline(worker_id, now).await;
         }
+        info!(
+            worker_id,
+            draining = req.draining,
+            released_queued_shards,
+            "worker deregistered via gRPC"
+        );
         Ok(Response::new(DeregisterWorkerResponse {
             acknowledged: true,
         }))

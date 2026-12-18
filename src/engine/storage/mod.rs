@@ -1,8 +1,9 @@
 pub mod sql_store;
 
 pub use sql_store::{
-    MAX_ARTIFACT_UNCOMPRESSED_BYTES, PaginatedRuns, RetentionPruneReport, RunListFilter,
-    RunListItem, SqlStore, StorageBackendKind,
+    MAX_ARTIFACT_UNCOMPRESSED_BYTES, PaginatedRuns, PersistedStoragePoolSettings,
+    RetentionPruneReport, RunListFilter, RunListItem, SETTING_STORAGE_POOL, SqlStore,
+    StorageBackendKind,
 };
 
 use crate::metrics::SerializedMetricBucket;
@@ -40,6 +41,10 @@ pub struct RunShardRecord {
     pub updated_at: DateTime<Utc>,
 }
 
+fn default_manager_status() -> String {
+    "Online".to_string()
+}
+
 /// Live Manager node record persisted for cluster topology and liveness reporting.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ManagerRecord {
@@ -49,6 +54,8 @@ pub struct ManagerRecord {
     pub grpc_addr: String,
     pub mode: String,
     pub version: String,
+    #[serde(default = "default_manager_status")]
+    pub status: String,
     pub is_scheduler_leader: bool,
     pub cpu_pct: f64,
     pub rss_mb: f64,
@@ -260,6 +267,15 @@ pub trait ControlPlaneStore: Send + Sync {
     ) -> Result<Option<RunShardRecord>>;
     async fn reap_expired_shards(&self, now: DateTime<Utc>) -> Result<Vec<RunShardRecord>>;
     async fn mark_stale_workers_offline(&self, offline_before: DateTime<Utc>) -> Result<usize>;
+    async fn mark_manager_offline(&self, manager_id: &str, now: DateTime<Utc>) -> Result<bool>;
+    async fn mark_stale_managers_offline(&self, offline_before: DateTime<Utc>) -> Result<usize>;
+    async fn mark_worker_offline(&self, worker_id: &str, now: DateTime<Utc>) -> Result<bool>;
+    async fn release_leases_by_holder(&self, holder_id: &str) -> Result<usize>;
+    async fn release_worker_queued_shards(
+        &self,
+        worker_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<usize>;
 }
 
 /// Streaming telemetry and bounded trace persistence contract.

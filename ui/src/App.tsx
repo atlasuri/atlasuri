@@ -3,11 +3,13 @@ import {
   fetchAllRuns,
   fetchConcurrencySettings,
   fetchMetricsHistory,
+  fetchStorageSettings,
   fetchSystemStatus,
 } from '@/api/client';
 import type {
   ConcurrencySettings,
   RunDetail,
+  StoragePoolSettings,
   SystemMetricSnapshot,
   SystemStatus,
 } from '@/api/types';
@@ -83,6 +85,8 @@ export function App() {
   const [statusError, setStatusError] = React.useState<string | null>(null);
   const [concurrencySettings, setConcurrencySettings] =
     React.useState<ConcurrencySettings | null>(null);
+  const [storageSettings, setStorageSettings] =
+    React.useState<StoragePoolSettings | null>(null);
   const [metricsHistory, setMetricsHistory] = React.useState<
     SystemMetricSnapshot[]
   >([]);
@@ -154,6 +158,17 @@ export function App() {
     }
   }, []);
 
+  const loadStorageSettings = React.useCallback(async (signal?: AbortSignal) => {
+    try {
+      const next = await fetchStorageSettings(signal);
+      if (!signal?.aborted) {
+        setStorageSettings(next);
+      }
+    } catch {
+      // Preserve last loaded storage pool settings on transient failure
+    }
+  }, []);
+
   const loadMetrics = React.useCallback(async (signal?: AbortSignal) => {
     try {
       const next = await fetchMetricsHistory(signal);
@@ -191,10 +206,11 @@ export function App() {
     const controller = new AbortController();
     void loadStatus(controller.signal);
     void loadConcurrencySettings(controller.signal);
+    void loadStorageSettings(controller.signal);
     void loadMetrics(controller.signal);
     void loadRuns(controller.signal);
     return () => controller.abort();
-  }, [loadStatus, loadConcurrencySettings, loadMetrics, loadRuns]);
+  }, [loadStatus, loadConcurrencySettings, loadStorageSettings, loadMetrics, loadRuns]);
 
   // Periodic polling matching backend intervals (3s status, 10s metrics)
   React.useEffect(() => {
@@ -202,6 +218,7 @@ export function App() {
     const statusTimer = window.setInterval(() => {
       void loadStatus();
       void loadConcurrencySettings();
+      void loadStorageSettings();
     }, 3000);
     const metricsTimer = window.setInterval(() => {
       void loadMetrics();
@@ -210,7 +227,7 @@ export function App() {
       window.clearInterval(statusTimer);
       window.clearInterval(metricsTimer);
     };
-  }, [autoRefresh, loadStatus, loadConcurrencySettings, loadMetrics]);
+  }, [autoRefresh, loadStatus, loadConcurrencySettings, loadStorageSettings, loadMetrics]);
 
   const hasActiveRuns = React.useMemo(
     () => runs.some((r) => parseRunState(r.state).isActive),
@@ -255,9 +272,15 @@ export function App() {
   const handleManualRefresh = React.useCallback(async () => {
     setIsRefreshing(true);
     setRefreshSignal((prev) => prev + 1);
-    await Promise.all([loadStatus(), loadConcurrencySettings(), loadMetrics(), loadRuns()]);
+    await Promise.all([
+      loadStatus(),
+      loadConcurrencySettings(),
+      loadStorageSettings(),
+      loadMetrics(),
+      loadRuns(),
+    ]);
     setIsRefreshing(false);
-  }, [loadStatus, loadConcurrencySettings, loadMetrics, loadRuns]);
+  }, [loadStatus, loadConcurrencySettings, loadStorageSettings, loadMetrics, loadRuns]);
 
   return (
     <AppShell
@@ -280,6 +303,8 @@ export function App() {
           recentRuns={runs}
           concurrencySettings={concurrencySettings}
           onConcurrencySettingsUpdated={setConcurrencySettings}
+          storageSettings={storageSettings}
+          onStorageSettingsUpdated={setStorageSettings}
           onInspectRun={handleInspectRunFromDashboard}
           onViewAllRuns={() => handleSelectTab('runs')}
           onOpenCluster={() => handleSelectTab('cluster')}

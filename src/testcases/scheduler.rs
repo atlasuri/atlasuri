@@ -298,15 +298,37 @@ impl TestScheduler {
 
     /// Background 1-second tick loop guarded by distributed `scheduler` leader election.
     pub async fn run_loop_with_lease(&self, manager_id: String, leader_flag: Arc<AtomicBool>) {
+        self.run_loop_with_lease_cancel(
+            manager_id,
+            leader_flag,
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await;
+    }
+
+    /// Background 1-second tick loop guarded by distributed `scheduler` leader election and cancellation.
+    pub async fn run_loop_with_lease_cancel(
+        &self,
+        manager_id: String,
+        leader_flag: Arc<AtomicBool>,
+        cancel: tokio_util::sync::CancellationToken,
+    ) {
         let reconciled = AtomicBool::new(false);
+        if cancel.is_cancelled() {
+            return;
+        }
         self.tick_with_leader_lease(&manager_id, &leader_flag, &reconciled, Utc::now())
             .await;
         let mut interval = tokio::time::interval(Duration::from_secs(1));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            interval.tick().await;
-            self.tick_with_leader_lease(&manager_id, &leader_flag, &reconciled, Utc::now())
-                .await;
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                _ = interval.tick() => {
+                    self.tick_with_leader_lease(&manager_id, &leader_flag, &reconciled, Utc::now())
+                        .await;
+                }
+            }
         }
     }
 

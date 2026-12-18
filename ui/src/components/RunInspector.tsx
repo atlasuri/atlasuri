@@ -1705,6 +1705,7 @@ export function RunInspector({
                             <TableHead>Step</TableHead>
                             <TableHead>VU</TableHead>
                             <TableHead>Attempt</TableHead>
+                            <TableHead>Class / Kind</TableHead>
                             <TableHead>Reason</TableHead>
                           </TableRow>
                         </TableHeader>
@@ -1714,6 +1715,26 @@ export function RunInspector({
                               <TableCell className="font-medium">{f.step_name}</TableCell>
                               <TableCell className="tabular-nums">VU {f.vu_id}</TableCell>
                               <TableCell className="tabular-nums">#{f.retry_attempt}</TableCell>
+                              <TableCell>
+                                {f.failure_class || f.error_kind ? (
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    {f.failure_class && (
+                                      <Badge
+                                        variant={
+                                          f.failure_class === 'system' ? 'warning' : 'outline'
+                                        }
+                                      >
+                                        {f.failure_class}
+                                      </Badge>
+                                    )}
+                                    {f.error_kind && (
+                                      <Badge variant="secondary">{f.error_kind}</Badge>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <span className="text-muted-foreground">—</span>
+                                )}
+                              </TableCell>
                               <TableCell className="font-mono text-xs text-rose-500 break-words">
                                 {f.reason}
                               </TableCell>

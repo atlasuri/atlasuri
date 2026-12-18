@@ -25,6 +25,7 @@ import type {
   ScheduleRecord,
   ScheduleTarget,
   StepResult,
+  StoragePoolSettings,
   SuiteRecord,
   SuiteRunRecord,
   SystemMetricSnapshot,
@@ -36,6 +37,7 @@ import type {
   TlsValidationResult,
   UpdateAiProviderSettingsRequest,
   UpdateConcurrencySettingsRequest,
+  UpdateStoragePoolSettingsRequest,
 } from './types';
 
 export class ApiError extends Error {
@@ -701,19 +703,31 @@ export async function updateConcurrencySettings(
     body: JSON.stringify(payload),
   });
   if (!response.ok) {
-    const text = await response.text().catch(() => '');
-    let message = text || `Failed to update concurrency limits (${response.status})`;
-    let code: string | undefined;
-    try {
-      const parsed = JSON.parse(text) as { error?: string; code?: string };
-      if (parsed.error) message = parsed.error;
-      code = parsed.code;
-    } catch {
-      // Keep raw error text
-    }
-    throw new ApiError(response.status, message, code);
+    return parseErrorAndThrow(response, 'Failed to update concurrency limits');
   }
   return (await response.json()) as ConcurrencySettings;
+}
+
+export function fetchStorageSettings(
+  signal?: AbortSignal,
+): Promise<StoragePoolSettings> {
+  return fetchJson<StoragePoolSettings>('/api/v1/admin/settings/storage', {
+    signal,
+  });
+}
+
+export async function updateStorageSettings(
+  payload: UpdateStoragePoolSettingsRequest,
+): Promise<StoragePoolSettings> {
+  const response = await fetch('/api/v1/admin/settings/storage', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    return parseErrorAndThrow(response, 'Failed to update storage pool settings');
+  }
+  return (await response.json()) as StoragePoolSettings;
 }
 
 async function parseErrorAndThrow(

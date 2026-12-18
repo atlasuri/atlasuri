@@ -610,6 +610,9 @@ async fn prometheus_metrics(data: web::Data<AppState>) -> impl Responder {
     {
         data.prometheus.set_cluster_topology(&topo.summary);
     }
+    let (pool_total, pool_idle) = data.store.pool_stats();
+    data.prometheus
+        .set_db_pool_metrics(data.store.max_connections(), pool_total, pool_idle);
     refresh_active_runs_live_telemetry(
         &data.store,
         &data.live_registry,
@@ -728,9 +731,19 @@ pub async fn start_admin_server(
         prometheus.set_testcase_inventory(&summary);
     }
 
+    let (pool_total, pool_idle) = sql_store.pool_stats();
+    prometheus.set_db_pool_metrics(sql_store.max_connections(), pool_total, pool_idle);
+
     let backend_kind = sql_store.backend_kind();
     let backend_label = backend_kind.as_str().to_string();
-    info!(backend = %backend_label, manager_id = %cluster.manager_id, manager_only = cluster.manager_only, "Initialized unified SQL storage");
+    info!(
+        backend = %backend_label,
+        manager_id = %cluster.manager_id,
+        manager_only = cluster.manager_only,
+        db_max_connections = sql_store.max_connections(),
+        db_max_connections_source = %sql_store.db_max_connections_source(),
+        "Initialized unified SQL storage"
+    );
 
     let hostname = local_hostname();
     let http_addr = format!("http://{host}:{port}");
@@ -750,8 +763,10 @@ pub async fn start_admin_server(
     if let Err(e) = coordinator.heartbeat_manager_once(0.0, 0.0, now).await {
         warn!(manager_id = %cluster.manager_id, "initial manager registration heartbeat failed: {e}");
     }
-    let cluster_cancel = tokio_util::sync::CancellationToken::new();
-    coordinator.spawn_background_tasks(None, cluster_cancel.clone());
+    let coordinator_cancel = tokio_util::sync::CancellationToken::new();
+    let embedded_worker_cancel = tokio_util::sync::CancellationToken::new();
+    let grpc_cancel = tokio_util::sync::CancellationToken::new();
+    coordinator.spawn_background_tasks(None, coordinator_cancel.clone());
 
     let live_registry = Arc::new(LiveRunRegistry::new());
 
@@ -764,29 +779,34 @@ pub async fn start_admin_server(
     )
     .with_feed_store(Arc::clone(&feed_store))
     .with_live_registry(Arc::clone(&live_registry));
-    let grpc_cancel = cluster_cancel.clone();
-    tokio::spawn(async move {
-        if let Err(e) = serve_manager_grpc(grpc_listener, grpc_service, grpc_cancel).await {
+    let grpc_cancel_task = grpc_cancel.clone();
+    let grpc_handle = tokio::spawn(async move {
+        if let Err(e) = serve_manager_grpc(grpc_listener, grpc_service, grpc_cancel_task).await {
             error!("Cluster gRPC server exited with error: {e:#}");
         }
     });
 
-    if !cluster.manager_only {
-        let mut embedded_cfg = WorkerAgentConfig::remote_default(
-            format!("http://127.0.0.1:{local_grpc_port}"),
-            cluster.embedded_worker_max_vus,
-        );
-        embedded_cfg.worker_id = format!("{}-embedded", cluster.manager_id);
-        embedded_cfg.kind = "embedded".to_string();
-        embedded_cfg.worker_token = cluster.worker_token.clone();
-        let embedded_cancel = cluster_cancel.clone();
-        tokio::spawn(async move {
-            let agent = WorkerAgent::new(embedded_cfg);
-            if let Err(e) = agent.run(embedded_cancel).await {
-                error!("Embedded worker agent exited with error: {e:#}");
-            }
-        });
-    }
+    let embedded_worker_handle: Option<(String, tokio::task::JoinHandle<()>)> =
+        if !cluster.manager_only {
+            let mut embedded_cfg = WorkerAgentConfig::remote_default(
+                format!("http://127.0.0.1:{local_grpc_port}"),
+                cluster.embedded_worker_max_vus,
+            );
+            let embedded_worker_id = format!("{}-embedded", cluster.manager_id);
+            embedded_cfg.worker_id = embedded_worker_id.clone();
+            embedded_cfg.kind = "embedded".to_string();
+            embedded_cfg.worker_token = cluster.worker_token.clone();
+            let embedded_cancel_task = embedded_worker_cancel.clone();
+            let handle = tokio::spawn(async move {
+                let agent = WorkerAgent::new(embedded_cfg);
+                if let Err(e) = agent.run(embedded_cancel_task).await {
+                    error!("Embedded worker agent exited with error: {e:#}");
+                }
+            });
+            Some((embedded_worker_id, handle))
+        } else {
+            None
+        };
 
     let initial_pg_status = match backend_kind {
         StorageBackendKind::Postgres => "Green".to_string(),
@@ -875,6 +895,7 @@ pub async fn start_admin_server(
 
     let scheduler_coord = coordinator.clone();
     let scheduler_manager_id = cluster.manager_id.clone();
+    let scheduler_cancel = coordinator_cancel.clone();
     let scheduler = TestScheduler::new(TestExecutionContext {
         store: sql_store.clone(),
         profiles: profile_store.clone(),
@@ -885,9 +906,10 @@ pub async fn start_admin_server(
     });
     tokio::spawn(async move {
         scheduler
-            .run_loop_with_lease(
+            .run_loop_with_lease_cancel(
                 scheduler_manager_id,
                 Arc::clone(&scheduler_coord.is_scheduler_leader),
+                scheduler_cancel,
             )
             .await;
     });
@@ -1022,7 +1044,7 @@ pub async fn start_admin_server(
         let live_reg = Arc::clone(&live_registry);
         let live_prom = prometheus.clone();
         let live_interval = config.live_stats_interval;
-        let live_cancel = cluster_cancel.clone();
+        let live_cancel = coordinator_cancel.clone();
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(live_interval.as_duration());
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1049,7 +1071,7 @@ pub async fn start_admin_server(
     {
         let sync_store = sql_store.clone();
         let sync_limiter = Arc::clone(&limiter);
-        let sync_cancel = cluster_cancel.clone();
+        let sync_cancel = coordinator_cancel.clone();
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(Duration::from_secs(5));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1078,12 +1100,19 @@ pub async fn start_admin_server(
         let max_runs = config.retention_max_runs;
         let sweep_interval = config.retention_sweep_interval.max(Duration::from_secs(1));
         let initial_delay = sweep_interval.min(Duration::from_secs(30));
+        let ret_cancel = coordinator_cancel.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(initial_delay).await;
+            tokio::select! {
+                _ = ret_cancel.cancelled() => return,
+                _ = tokio::time::sleep(initial_delay) => {}
+            }
             let mut ticker = tokio::time::interval(sweep_interval);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
-                ticker.tick().await;
+                tokio::select! {
+                    _ = ret_cancel.cancelled() => break,
+                    _ = ticker.tick() => {}
+                }
                 let now = Utc::now();
                 let acquired = match ret_store
                     .try_acquire_lease(LEASE_RETENTION, &ret_manager_id, LEADER_LEASE_TTL_SECS, now)
@@ -1121,18 +1150,102 @@ pub async fn start_admin_server(
         });
     }
 
-    HttpServer::new(move || {
+    let server = HttpServer::new(move || {
         App::new()
             .app_data(app_state.clone())
             .wrap(from_fn(http_metrics_middleware))
             .wrap(from_fn(server_auth_middleware))
             .configure(configure_admin_routes)
     })
+    .disable_signals()
+    .shutdown_timeout(1)
     .bind((host.as_str(), port))?
-    .run()
-    .await?;
+    .run();
+    let http_handle = server.handle();
+    let mut http_task = tokio::spawn(server);
 
-    cluster_cancel.cancel();
+    let shutdown_signal = tokio_util::sync::CancellationToken::new();
+    let signal_trigger = shutdown_signal.clone();
+    tokio::spawn(async move {
+        #[cfg(unix)]
+        {
+            let mut sigterm =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = async {
+                    if let Some(ref mut s) = sigterm {
+                        let _ = s.recv().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {}
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+        signal_trigger.cancel();
+    });
+
+    let mut http_result: std::io::Result<()> = Ok(());
+    let mut http_done = false;
+    tokio::select! {
+        res = &mut http_task => {
+            http_done = true;
+            match res {
+                Ok(r) => http_result = r,
+                Err(e) => warn!("Admin HTTP server task panicked: {e}"),
+            }
+        }
+        _ = shutdown_signal.cancelled() => {
+            info!(manager_id = %cluster.manager_id, "shutdown signal received; starting graceful cluster deregistration");
+        }
+    }
+
+    // Ordered sub-second shutdown:
+    // 1. Stop manager heartbeats and lease renewals immediately.
+    coordinator_cancel.cancel();
+    // 2. Drain embedded worker while local gRPC is still serving.
+    embedded_worker_cancel.cancel();
+    // 3. Mark manager Offline and release all held leader leases.
+    match tokio::time::timeout(
+        Duration::from_secs(3),
+        coordinator.deregister_self(Utc::now()),
+    )
+    .await
+    {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => warn!(manager_id = %cluster.manager_id, "manager deregistration failed: {e}"),
+        Err(_) => warn!(manager_id = %cluster.manager_id, "manager deregistration timed out"),
+    }
+    // 4. Stop HTTP server gracefully.
+    if !http_done {
+        let _ = tokio::time::timeout(Duration::from_millis(1500), http_handle.stop(true)).await;
+        if let Ok(Ok(r)) = tokio::time::timeout(Duration::from_millis(500), http_task).await
+            && http_result.is_ok()
+        {
+            http_result = r;
+        }
+    }
+    // 5. Wait for embedded worker drain & belt-and-suspenders mark offline.
+    if let Some((worker_id, handle)) = embedded_worker_handle {
+        if tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .is_err()
+        {
+            warn!(worker_id = %worker_id, "embedded worker drain timed out");
+        }
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            sql_store.mark_worker_offline(&worker_id, Utc::now()),
+        )
+        .await;
+    }
+    // 6. Stop gRPC server after worker deregistration has landed.
+    grpc_cancel.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(2), grpc_handle).await;
 
     if let Err(e) = sql_store.flush() {
         warn!("Failed to flush SQL store on shutdown: {}", e);
@@ -1140,6 +1253,7 @@ pub async fn start_admin_server(
         info!("Flushed SQL store cleanly on shutdown");
     }
 
+    http_result?;
     Ok(())
 }
 

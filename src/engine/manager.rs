@@ -918,7 +918,10 @@ impl RunManager {
                     outcomes.push(vu_outcome);
                 }
                 Err(join_err) => {
-                    let msg = format!("VU task panicked: {}", join_err);
+                    let msg = crate::profiles::redact_text_secrets(
+                        &format!("VU task panicked: {}", join_err),
+                        &resolved_vars.secret_values,
+                    );
                     let completed_at = Utc::now();
                     collector.record_non_step_failure(
                         &msg,
@@ -1474,7 +1477,10 @@ async fn execute_shard_stateless_inner(spec: ShardExecutionSpec) -> Result<Shard
                 outcomes.push(vu_outcome);
             }
             Err(join_err) => {
-                let msg = format!("VU task panicked: {join_err}");
+                let msg = crate::profiles::redact_text_secrets(
+                    &format!("VU task panicked: {join_err}"),
+                    &spec.resolved_variables.secret_values,
+                );
                 let completed_at = Utc::now();
                 spec.collector.record_non_step_failure(
                     &msg,

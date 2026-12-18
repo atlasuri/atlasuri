@@ -69,8 +69,8 @@ Before authoring or modifying any eDSL plan, verify these high-impact rules:
 | `1.7` | Typed JSON Array Feed (`source: json`) | `data_sources` (`json`), native numeric fields, `sampling: sequential` | [`05c_http_json_feed_sequential.yaml`](./cookbook/recipes/01_http/05c_http_json_feed_sequential.yaml) | `Verified` |
 | `1.8` | Single-VU CSV-Seeded Array Loop via Rhai Script | `data_sources` (`csv`), `data_source_rows`/`data_source_len`, Rhai `fn`, `loop: { over, from }`, `do` | [`06_http_script_array_loop_single_vu.yaml`](./cookbook/recipes/01_http/06_http_script_array_loop_single_vu.yaml) | `Verified` |
 | `1.9` | Offline Step-Level Mocking & Stateful Polling | `mock_strategy: required`, `$faker.uuid()`, `$request.body.*`, `mock.responses`, `poll`/`until`, `mock.behavior.latency` | [`07_http_offline_mocking.yaml`](./cookbook/recipes/01_http/07_http_offline_mocking.yaml) | `Verified` |
-| `1.10` | Full CRUD Verbs & Response Header Extraction | `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `header.*` extraction | [`08_http_full_crud_and_response_headers.yaml`](./cookbook/recipes/01_http/08_http_full_crud_and_response_headers.yaml) | `Verified` |
-| `1.11` | Multi-Hop Redirects & Selective `retry_on` Recovery | `302` redirects, exponential `retry_on: [502,503,504]`, fast-fail `400` → `on_failure` | [`09_http_redirects_and_retry_on_503.yaml`](./cookbook/recipes/01_http/09_http_redirects_and_retry_on_503.yaml) | `Verified` |
+| `1.10` | Full CRUD Verbs & Response Header Extraction | `GET`, `POST`, `PUT`, `PATCH`, `DELETE` (`HEAD`/`OPTIONS` also supported; unknown methods fail fast with `error_kind: "config"`), `header.*` extraction | [`08_http_full_crud_and_response_headers.yaml`](./cookbook/recipes/01_http/08_http_full_crud_and_response_headers.yaml) | `Verified` |
+| `1.11` | Multi-Hop Redirects & Selective `retry_on` Recovery | `302` redirects, exponential `retry_on: [502,503,504]`, cancellable backoff, typed `ConnectorError` fast-fail `400` → `on_failure` | [`09_http_redirects_and_retry_on_503.yaml`](./cookbook/recipes/01_http/09_http_redirects_and_retry_on_503.yaml) | `Verified` |
 | `1.12` | XML, HTML, `204 No Content` & Binary Payloads | Non-JSON `response.body`, HTTP `204`, `octet-stream` headers | [`10_http_xml_html_204_binary.yaml`](./cookbook/recipes/01_http/10_http_xml_html_204_binary.yaml) | `Verified` |
 | `1.13` | Custom `Content-Type` Forms, XML & Text Bodies | `application/x-www-form-urlencoded`, `application/xml`, `text/plain` | [`11_http_custom_content_types_forms_xml.yaml`](./cookbook/recipes/01_http/11_http_custom_content_types_forms_xml.yaml) | `Verified` |
 | `1.14` | Strict Variable Diagnostics & Pre-Dispatch Recovery | `strict_variables: true`, empty-string resolution, pre-dispatch fast-fail | [`12_http_strict_mode_diagnostics_and_recovery.yaml`](./cookbook/recipes/01_http/12_http_strict_mode_diagnostics_and_recovery.yaml) | `Verified` |
@@ -177,7 +177,7 @@ Before authoring or modifying any eDSL plan, verify these high-impact rules:
 | `8.5` | Rhai Helper Library & Data-Driven Subflows | Rhai helper `fn`, `data_source_rows`, `loop` over anchored step template | [`05_rhai_helper_library_and_data_driven_subflows.yaml`](./cookbook/recipes/08_modularity_composition/05_rhai_helper_library_and_data_driven_subflows.yaml) | `Verified` |
 | `8.M` | Standalone `ModuleDefinition` Schema Contract | `module`, `inputs`, `outputs`, `scenario` (`use_module` runtime planned) | [`auth_flow.yaml`](./cookbook/modules/auth_flow.yaml) | `Schema-Verified` |
 
-### [Chapter 9 — Negative & Guardrail Recipes (What Fails & Why)](./docs/cookbook/09_negative_and_guardrails.md) *(5/5 Guardrails + 5/5 Negative Fixtures Verified)*
+### [Chapter 9 — Negative & Guardrail Recipes (What Fails & Why)](./docs/cookbook/09_negative_and_guardrails.md) *(6/6 Guardrails + 5/5 Negative Fixtures Verified)*
 
 | ID | Recipe / Fixture | Failure Mode & Guardrail Verified | YAML Fixture | Status |
 |----|------------------|-----------------------------------|--------------|--------|
@@ -186,13 +186,14 @@ Before authoring or modifying any eDSL plan, verify these high-impact rules:
 | `9.3` | Rhai Sandbox `100,000` Ops Cap Recovery | Runaway loop halted by sandbox, atomic rollback → `on_failure` | [`03_rhai_sandbox_ops_cap_recovery.yaml`](./cookbook/recipes/09_negative_guardrails/03_rhai_sandbox_ops_cap_recovery.yaml) | `Verified` |
 | `9.4` | Default Non-2xx Failure vs `expected_status` | `422` fails under default `fail_on_http_error` → passes with `[422]` | [`04_non_2xx_default_failure_vs_expected_status.yaml`](./cookbook/recipes/09_negative_guardrails/04_non_2xx_default_failure_vs_expected_status.yaml) | `Verified` |
 | `9.5` | Mock Sequence Exhaustion Guardrail | `on_exhausted: error` aborts 3rd loop call cleanly → outer `on_failure` | [`05_mock_exhausted_error_guardrail.yaml`](./cookbook/recipes/09_negative_guardrails/05_mock_exhausted_error_guardrail.yaml) | `Verified` |
+| `9.6` | Non-Retryable `ConnectorError` Fast-Fail (`config` & `business`) | Unknown HTTP verb (`error_kind: "config"`) & Rhai runtime error (`error_kind: "business"`) abort on attempt 1 without retry sleep → `on_failure` | [`06_non_retryable_config_and_script_fast_fail.yaml`](./cookbook/recipes/09_negative_guardrails/06_non_retryable_config_and_script_fast_fail.yaml) | `Verified` |
 | `9.A1` | Schema Unknown Key & Merged Anchor Typo | `protocl` / `endpont` Levenshtein suggestions | [`01_unknown_key_typo_suggestion.yaml`](./cookbook/negative_fixtures/01_unknown_key_typo_suggestion.yaml) | `Verified-Reject` |
 | `9.A2` | Timeout Ceiling Lower Than `ramp_up + duration` | Pre-run bounds error | [`02_timeout_less_than_ramp_plus_duration.yaml`](./cookbook/negative_fixtures/02_timeout_less_than_ramp_plus_duration.yaml) | `Verified-Reject` |
 | `9.A3` | Poll Interval Below `100ms` Floor | Pre-run `poll.interval` guard | [`03_poll_interval_below_100ms_floor.yaml`](./cookbook/negative_fixtures/03_poll_interval_below_100ms_floor.yaml) | `Verified-Reject` |
 | `9.A4` | Invalid Regex Syntax in `validate` | Compile-time regex check | [`04_invalid_validate_regex.yaml`](./cookbook/negative_fixtures/04_invalid_validate_regex.yaml) | `Verified-Reject` |
 | `9.A5` | Dangling `on_failure` Graph Target | Missing target step error | [`05_dangling_on_failure_target.yaml`](./cookbook/negative_fixtures/05_dangling_on_failure_target.yaml) | `Verified-Reject` |
 
-### [Chapter 10 — Environment-Namespaced Auth, TLS & Connection Profiles](./docs/cookbook/10_profiles_auth_and_tls.md) *(6/6 Verified + 1 Reference)*
+### [Chapter 10 — Environment-Namespaced Auth, TLS & Connection Profiles](./docs/cookbook/10_profiles_auth_and_tls.md) *(7/7 Verified + 1 Reference)*
 
 | ID | Recipe | Features Combined | YAML Fixture | Status |
 |----|--------|-------------------|--------------|--------|
@@ -202,6 +203,7 @@ Before authoring or modifying any eDSL plan, verify these high-impact rules:
 | `10.4` | Custom `token_endpoint` Issuer + Single-Flight `401` Refresh | `type: token_endpoint` (`token_json_path`), HTTP `401` auto-invalidation & retry | [`04_custom_token_endpoint_and_401_refresh.yaml`](./cookbook/recipes/10_profiles/04_custom_token_endpoint_and_401_refresh.yaml) | `Verified` |
 | `10.5` | HTTP Semaphore Pool Cap & Per-VU Cookie Isolation | `pool.max_connections: 2`, `cookie_mode: per_vu`, 6-VU session isolation | [`05_http_pool_cap_and_cookie_isolation.yaml`](./cookbook/recipes/10_profiles/05_http_pool_cap_and_cookie_isolation.yaml) | `Verified` |
 | `10.6` | PostgreSQL Connection Profile (`credentials` + Capped `PgPool`) | `protocol: postgres`, `connection: analytics_pg`, deterministic offline mock fallback | [`06_profile_driven_postgres_and_data_source.yaml`](./cookbook/recipes/10_profiles/06_profile_driven_postgres_and_data_source.yaml) | `Verified` |
+| `10.7` | Centralized Secret Redaction (URLs, Forms, XML & Validations) | Automatic `[REDACTED]` masking of query `api_key`, `Bearer` headers, form `client_secret`, and XML `<password>` tags | [`07_secret_redaction_urls_forms_and_validations.yaml`](./cookbook/recipes/10_profiles/07_secret_redaction_urls_forms_and_validations.yaml) | `Verified` |
 | `10.P` | Enterprise Multi-Environment `profiles.yaml` Reference | `environments.{default,dev,stage}`, all 6 auth types, `tls_profiles`, all 6 protocols | [`profiles.sample.yml`](./cookbook/data/profiles.sample.yml) | `Reference` |
 
 ### [Chapter 11 — Namespaced Scoped Global Variables (`ProfileKind::Variables`)](./docs/cookbook/11_global_variables.md) *(5/5 Recipes + 4/4 Negative Guardrails + 1 Reference)*

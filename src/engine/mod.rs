@@ -4,6 +4,7 @@ pub mod config;
 pub mod context;
 pub mod data_source;
 pub mod elias_fano;
+pub mod error;
 pub mod feed_store;
 pub mod feistel;
 pub mod grpc;

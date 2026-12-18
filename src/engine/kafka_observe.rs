@@ -2,6 +2,7 @@
 use super::{
     config::parse_duration,
     context::VuContext,
+    error::{ConnectorError, ConnectorResult},
     kafka_client::KafkaClient,
     protocol::ProtocolResponse,
     state::ArmAction,
@@ -277,6 +278,8 @@ pub struct ObserveAnchor {
 enum ObserveError {
     #[error("topic '{0}' not found")]
     Missing(String),
+    #[error("leader not available for topic '{0}'")]
+    LeaderNotAvailable(String),
     #[error("offset out of range on partition {0}")]
     Offset(i32),
     #[error("scan cap reached ({0} records) before the count was final")]
@@ -291,8 +294,12 @@ fn partitions(reader: &super::kafka_client::Reader, topic: &str) -> Result<Vec<i
         .find(|t| t.name() == topic)
         .ok_or_else(|| ObserveError::Missing(topic.into()))?;
     if let Some(err) = info.error() {
-        if err as i32 == 3 {
+        let code = err as i32;
+        if code == 3 {
             return Err(ObserveError::Missing(topic.into()).into());
+        }
+        if code == 5 {
+            return Err(ObserveError::LeaderNotAvailable(topic.into()).into());
         }
         bail!("Kafka topic metadata error {err:?}");
     }
@@ -316,7 +323,24 @@ pub async fn arm(ctx: &VuContext, action: &ArmAction) -> Result<ObserveAnchor> {
     let selected = action.partitions.clone();
     tokio::task::spawn_blocking(move || {
         let reader = client.reader(Duration::from_millis(250))?;
-        let all = partitions(&reader, &topic)?;
+        let retry_deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let all = loop {
+            match partitions(&reader, &topic) {
+                Ok(ids) => break ids,
+                Err(e)
+                    if std::time::Instant::now() < retry_deadline
+                        && (e.downcast_ref::<ObserveError>().is_some_and(|oe| {
+                            matches!(
+                                oe,
+                                ObserveError::Missing(_) | ObserveError::LeaderNotAvailable(_)
+                            )
+                        }) || e.to_string().contains("has no readable partitions")) =>
+                {
+                    std::thread::sleep(Duration::from_millis(150));
+                }
+                Err(e) => return Err(e),
+            }
+        };
         let mut offsets = HashMap::new();
         for p in selected.as_ref().unwrap_or(&all) {
             ensure!(
@@ -418,8 +442,17 @@ impl Window {
             body_bytes: None,
             meta: json!({}),
         });
-        let (status, reason) = if let Some((code, msg)) = error {
-            (code, Some(msg))
+        let (status, reason, error_kind) = if let Some((code, msg)) = error {
+            let kind = if code >= 500 || code == 0 {
+                if msg.to_ascii_lowercase().contains("timed out") {
+                    Some("timeout")
+                } else {
+                    Some("transport")
+                }
+            } else {
+                Some("business")
+            };
+            (code, Some(msg), kind)
         } else if self.matches > max {
             (
                 409,
@@ -428,6 +461,7 @@ impl Window {
                     self.matches,
                     self.extras.join(", ")
                 )),
+                Some("business"),
             )
         } else if self.matches < min {
             (
@@ -436,11 +470,12 @@ impl Window {
                     "observe window expired: {} matches, minimum {min}, {} decode_errors, {} match_errors",
                     self.matches, self.decode_errors, self.match_errors
                 )),
+                Some("business"),
             )
         } else if self.config.absent {
-            (204, None)
+            (204, None, None)
         } else {
-            (200, None)
+            (200, None, None)
         };
         response.status_code = status;
         response.meta["match_count"] = json!(self.matches);
@@ -450,6 +485,9 @@ impl Window {
         if let Some(reason) = reason {
             response.meta["failure"] = json!(reason);
         }
+        if let Some(kind) = error_kind {
+            response.meta["error_kind"] = json!(kind);
+        }
         response
     }
 }
@@ -458,15 +496,16 @@ pub fn mock(
     step: &Step,
     ctx: &VuContext,
     mut response: ProtocolResponse,
-) -> Result<ProtocolResponse> {
-    let mut window = Window::new(step, ctx)?;
+) -> ConnectorResult<ProtocolResponse> {
+    let mut window = Window::new(step, ctx).map_err(|e| ConnectorError::config(e.to_string()))?;
     if response.status_code >= 400 {
         return Ok(window.finish(Some((response.status_code, "observe mock failed".into()))));
     }
     if response.body_json.is_some() {
         let partition = window
             .config
-            .selected()?
+            .selected()
+            .map_err(|e| ConnectorError::config(e.to_string()))?
             .and_then(|p| p.first().copied())
             .unwrap_or(0);
         response.meta = json!({"topic":ctx.interpolate(step.topic.as_deref().unwrap_or_default()),"partition":partition,
@@ -475,7 +514,9 @@ pub fn mock(
             .body_text
             .as_ref()
             .is_none_or(|b| b.len() <= window.max_bytes);
-        window.record(ctx, valid.then_some(response))?;
+        window
+            .record(ctx, valid.then_some(response))
+            .map_err(|e| ConnectorError::business(e.to_string()))?;
     }
     Ok(window.finish(None))
 }
@@ -645,14 +686,15 @@ pub async fn execute(
     step: &Step,
     ctx: &VuContext,
     cancel: &CancellationToken,
-) -> Result<ProtocolResponse> {
-    let mut window = Window::new(step, ctx)?;
-    let (duration, since) = self::window(step)?;
+) -> ConnectorResult<ProtocolResponse> {
+    let mut window = Window::new(step, ctx).map_err(|e| ConnectorError::config(e.to_string()))?;
+    let (duration, since) =
+        self::window(step).map_err(|e| ConnectorError::config(e.to_string()))?;
     let anchor = if since.is_some() {
         ctx.observe_anchors
             .get(&step.name)
             .cloned()
-            .ok_or_else(|| anyhow!("observe trigger did not run"))?
+            .ok_or_else(|| ConnectorError::config("observe trigger did not run"))?
     } else {
         let action = ArmAction {
             observers: vec![step.name.clone()],
@@ -660,7 +702,10 @@ pub async fn execute(
             endpoint: step.endpoint.clone(),
             tls_profile: step.tls_profile.clone(),
             topic: step.topic.clone().unwrap_or_default(),
-            partitions: window.config.selected()?,
+            partitions: window
+                .config
+                .selected()
+                .map_err(|e| ConnectorError::config(e.to_string()))?,
         };
         match tokio::time::timeout(duration, arm(ctx, &action)).await {
             Ok(Ok(a)) => a,

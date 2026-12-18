@@ -110,6 +110,8 @@ pub struct ExecutionConfig {
     #[serde(default = "default_fail_on_http_error")]
     pub fail_on_http_error: bool,
     #[serde(default)]
+    pub isolated_client: bool,
+    #[serde(default)]
     pub strict_variables: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grpc: Option<crate::dsl::dsl_parser::GrpcDefaults>,
@@ -269,6 +271,8 @@ pub struct StepResult {
     pub status: StepStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_class: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poll_diagnostics: Option<PollTimeoutDiagnostic>,
     pub latency_ms: u64,

@@ -60,6 +60,11 @@ pub fn classify_failure(
             Some(1 | 51 | 52 | 80..=90) => FailureClass::System,
             _ => FailureClass::Business,
         },
+        // Kafka / EventHub broker outages and timeouts reported via synthetic 5xx status codes
+        "kafka" | "eventhub" => match status_code {
+            Some(code) if code >= 500 || code == 0 => FailureClass::System,
+            _ => FailureClass::Business,
+        },
         _ => FailureClass::Business,
     }
 }
@@ -275,6 +280,22 @@ mod tests {
         );
         assert_eq!(
             classify_failure(false, "grpc", Some(5), "NOT_FOUND"),
+            FailureClass::Business
+        );
+        assert_eq!(
+            classify_failure(false, "kafka", Some(503), "Kafka arm timed out"),
+            FailureClass::System
+        );
+        assert_eq!(
+            classify_failure(false, "eventhub", Some(503), "broker unavailable"),
+            FailureClass::System
+        );
+        assert_eq!(
+            classify_failure(false, "kafka", Some(408), "observe window expired"),
+            FailureClass::Business
+        );
+        assert_eq!(
+            classify_failure(false, "kafka", Some(409), "2 matches exceed max_count 1"),
             FailureClass::Business
         );
     }

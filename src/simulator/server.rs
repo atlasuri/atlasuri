@@ -16,6 +16,8 @@ pub async fn run_simulator(port: u16, store: Arc<SqlStore>) -> std::io::Result<(
             .app_data(app_state.clone())
             .default_service(web::route().to(handle_mock_request))
     })
+    .disable_signals()
+    .shutdown_timeout(1)
     .bind(("0.0.0.0", port))?
     .run();
 

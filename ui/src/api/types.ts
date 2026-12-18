@@ -172,6 +172,8 @@ export interface FailureDetail {
   vu_id: number;
   retry_attempt: number;
   reason: string;
+  failure_class?: string | null;
+  error_kind?: string | null;
   poll_diagnostics?: PollTimeoutDiagnostic | null;
   context_before: Record<string, string>;
   context_after: Record<string, string>;
@@ -304,6 +306,8 @@ export interface StepResult {
   step_name: string;
   retry_attempt: number;
   status: StepStatus;
+  failure_class?: string | null;
+  error_kind?: string | null;
   poll_diagnostics?: PollTimeoutDiagnostic | null;
   latency_ms: number;
   executed_at: string;
@@ -711,6 +715,7 @@ export interface ManagerTopologyItem {
   grpc_addr: string;
   mode: string;
   version: string;
+  status?: string;
   is_scheduler_leader: boolean;
   liveness: NodeLiveness;
   heartbeat_age_secs: number;
@@ -812,6 +817,24 @@ export interface ConcurrencySettings {
 export interface UpdateConcurrencySettingsRequest {
   max_concurrent_runs?: number;
   max_active_vus?: number;
+}
+
+export interface StoragePoolSettings {
+  backend: string;
+  active_max_connections: number;
+  configured_max_connections: number;
+  default_max_connections: number;
+  max_connections_cap: number;
+  restart_required: boolean;
+  source: string;
+  cli_or_env_override: boolean;
+  updated_at?: string | null;
+  pool_size: number;
+  pool_idle: number;
+}
+
+export interface UpdateStoragePoolSettingsRequest {
+  db_max_connections: number;
 }
 
 export type ComparisonKind = 'run' | 'test_case' | 'suite';

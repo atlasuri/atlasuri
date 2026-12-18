@@ -49,6 +49,10 @@ pub struct FailureDetail {
     pub retry_attempt: u32,
     pub reason: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_class: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poll_diagnostics: Option<PollTimeoutDiagnostic>,
     pub context_before: HashMap<String, String>,
     pub context_after: HashMap<String, String>,
@@ -233,6 +237,8 @@ pub fn summarize_results_with_meta(
                     vu_id: res.vu_id,
                     retry_attempt: res.retry_attempt,
                     reason: reason.clone(),
+                    failure_class: res.failure_class.clone(),
+                    error_kind: res.error_kind.clone(),
                     poll_diagnostics: res.poll_diagnostics.clone(),
                     context_before: res.context_before.clone(),
                     context_after: res.context_after.clone(),
@@ -688,6 +694,7 @@ mod tests {
             retry_attempt,
             status,
             failure_class: None,
+            error_kind: None,
             poll_diagnostics: None,
             latency_ms,
             executed_at: Utc::now(),

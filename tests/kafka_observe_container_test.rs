@@ -313,6 +313,12 @@ fn certificates(dir: &std::path::Path) {
         "key.pem",
         "-out",
         "broker.p12",
+        "-certpbe",
+        "AES-256-CBC",
+        "-keypbe",
+        "AES-256-CBC",
+        "-macalg",
+        "sha256",
         "-passout",
         "pass:testpass",
     ]);

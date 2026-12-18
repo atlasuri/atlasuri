@@ -1,6 +1,7 @@
 //! One security configuration and token cache per broker identity.
 //! Only the producer is shared. Partition assignments belong to individual readers.
 use super::context::VuContext;
+use super::error::{ConnectorError, ConnectorResult, classify_rdkafka_error};
 use crate::profiles::{
     ConnectionProtocol,
     kafka::{Sasl, TokenProvider},
@@ -43,7 +44,7 @@ impl TokenProvider {
                 aws_types::region::Region::new(required(&self.region)?),
             )
             .await
-            .map_err(|_| anyhow!("MSK signing failed")),
+            .map_err(|e| anyhow!("MSK signing failed: {e}")),
             "oidc_client_credentials" => {
                 let url = url::Url::parse(&required(&self.token_url)?)?;
                 ensure!(
@@ -225,7 +226,7 @@ impl KafkaClient {
             .set("queued.max.messages.kbytes", "4096");
         let reader: Reader = cfg
             .create_with_context(self.identity.clone())
-            .map_err(|_| anyhow!("Kafka reader configuration failed"))?;
+            .map_err(|e| anyhow!("Kafka reader configuration failed: {e}"))?;
         if self.identity.provider.is_some() {
             let _ = reader.poll(Duration::from_millis(50));
         }
@@ -239,12 +240,14 @@ impl KafkaClient {
         );
         Ok(())
     }
-    pub async fn produce(&self, topic: &str, body: &str) -> Result<()> {
+    pub async fn produce(&self, topic: &str, body: &str) -> ConnectorResult<()> {
         if self.producer.get().is_none() {
             let producer = self
                 .config
                 .create_with_context(self.identity.clone())
-                .map_err(|_| anyhow!("Kafka producer configuration failed"))?;
+                .map_err(|e| {
+                    ConnectorError::config(format!("Kafka producer configuration failed: {e}"))
+                })?;
             let _ = self.producer.set(producer);
         }
         let mut headers = OwnedHeaders::new();
@@ -260,10 +263,13 @@ impl KafkaClient {
             .payload(body);
         self.producer
             .get()
-            .ok_or_else(|| anyhow!("Kafka producer unavailable"))?
+            .ok_or_else(|| ConnectorError::transport("kafka", "Kafka producer unavailable", None))?
             .send(record, Duration::from_secs(5))
             .await
-            .map_err(|(e, _)| anyhow!("Kafka delivery failed ({:?})", e.rdkafka_error_code()))?;
+            .map_err(|(e, _)| {
+                let msg = format!("Kafka delivery failed ({:?})", e.rdkafka_error_code());
+                classify_rdkafka_error(e, msg)
+            })?;
         Ok(())
     }
 }

@@ -124,7 +124,11 @@ async fn main() -> Result<()> {
             let storage_plan = scrub_plan_for_storage(&exec_plan, &resolved_vars.secret_values);
 
             store.store_run(&run_id, &serde_json::to_string(&storage_plan)?)?;
-            store.store_run_yaml(&run_id, &raw_yaml)?;
+            let scrubbed_yaml = crate::engine::context::scrub_secret_substrings(
+                &raw_yaml,
+                &resolved_vars.secret_values,
+            );
+            store.store_run_yaml(&run_id, &scrubbed_yaml)?;
             store.set_run_state(&run_id, &serde_json::to_string(&RunState::Submitted)?)?;
 
             let manager = RunManager::new(exec_plan, store.clone())
@@ -378,6 +382,7 @@ async fn main() -> Result<()> {
             mcp_port,
             no_mcp,
             database_url,
+            db_max_connections,
             data_dir,
             max_concurrent_runs,
             max_active_vus,
@@ -396,6 +401,7 @@ async fn main() -> Result<()> {
         } => {
             let mut config = StorageConfig::default();
             StorageConfig::validate_startup_concurrency_env().map_err(|e| anyhow::anyhow!(e))?;
+            StorageConfig::validate_startup_db_env().map_err(|e| anyhow::anyhow!(e))?;
             config.live_stats_interval = match live_stats_interval {
                 Some(raw) => engine::config::LiveStatsInterval::parse(&raw)
                     .map_err(|e| anyhow::anyhow!(e))?,
@@ -410,6 +416,12 @@ async fn main() -> Result<()> {
                 } else {
                     Some(trimmed)
                 };
+            }
+            if let Some(max_conns) = db_max_connections {
+                engine::config::validate_db_max_connections(max_conns)
+                    .map_err(|e| anyhow::anyhow!(e))?;
+                config.db_max_connections = max_conns;
+                config.db_max_connections_override = true;
             }
             if let Some(dir) = data_dir {
                 config.data_dir = dir;

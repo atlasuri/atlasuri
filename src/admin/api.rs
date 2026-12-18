@@ -6,10 +6,13 @@ use crate::dsl::schema_check::{find_unknown_test_plan_keys_in_value, parse_merge
 use crate::engine::compiler::{
     Compiler, prepare_execution_plan, scrub_plan_for_storage, validate_profile_references_with_vars,
 };
-use crate::engine::config::{LiveStatsInterval, validate_concurrency_limits};
+use crate::engine::config::{
+    DEFAULT_DB_MAX_CONNECTIONS, DEFAULT_SQLITE_MAX_CONNECTIONS, LiveStatsInterval,
+    MAX_DB_MAX_CONNECTIONS_CAP, validate_concurrency_limits, validate_db_max_connections,
+};
 use crate::engine::manager::RunManager;
 use crate::engine::state::{RunOperationalStats, RunState, StepResult};
-use crate::engine::storage::ControlPlaneStore;
+use crate::engine::storage::{ControlPlaneStore, SqlStore, StorageBackendKind};
 use crate::metrics::{
     AiSettingsError, CompareError, CompareRequest, RunSummary, UpdateAiProviderSettingsRequest,
     build_live_summary_from_store, compare_targets, load_ai_provider_settings,
@@ -299,7 +302,11 @@ async fn submit_run(data: web::Data<AppState>, req: web::Json<RunRequest>) -> im
     if let Err(e) = data.store.store_run(&run_id, &plan_json) {
         return HttpResponse::InternalServerError().body(format!("Storage error: {}", e));
     }
-    if let Err(e) = data.store.store_run_yaml(&run_id, &req.yaml_content) {
+    let scrubbed_yaml = crate::engine::context::scrub_secret_substrings(
+        &req.yaml_content,
+        &resolved_vars.secret_values,
+    );
+    if let Err(e) = data.store.store_run_yaml(&run_id, &scrubbed_yaml) {
         return HttpResponse::InternalServerError().body(format!("Storage error: {}", e));
     }
 
@@ -584,6 +591,99 @@ async fn update_concurrency_settings(
     }
 
     HttpResponse::Ok().json(data.limiter.snapshot())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StoragePoolSettingsSnapshot {
+    pub backend: String,
+    pub active_max_connections: u32,
+    pub configured_max_connections: u32,
+    pub default_max_connections: u32,
+    pub max_connections_cap: u32,
+    pub restart_required: bool,
+    pub source: String,
+    pub cli_or_env_override: bool,
+    pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub pool_size: u32,
+    pub pool_idle: usize,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateStoragePoolSettingsRequest {
+    pub db_max_connections: u32,
+}
+
+async fn build_storage_pool_snapshot(store: &SqlStore) -> StoragePoolSettingsSnapshot {
+    let backend_kind = store.backend_kind();
+    let default_max_connections = match backend_kind {
+        StorageBackendKind::Postgres => DEFAULT_DB_MAX_CONNECTIONS,
+        StorageBackendKind::Sqlite => DEFAULT_SQLITE_MAX_CONNECTIONS,
+    };
+    let active_max_connections = store.max_connections();
+    let cli_or_env_override = store.db_max_connections_override();
+    let persisted = match store.get_storage_pool_settings_async().await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!("failed loading persisted storage_pool from SQL store: {e}");
+            None
+        }
+    };
+    let configured_max_connections = persisted
+        .as_ref()
+        .map_or(active_max_connections, |p| p.db_max_connections);
+    let source = if persisted.is_some() && configured_max_connections != active_max_connections {
+        "persisted_pending_restart".to_string()
+    } else {
+        store.db_max_connections_source().to_string()
+    };
+    let (pool_size, pool_idle) = store.pool_stats();
+    StoragePoolSettingsSnapshot {
+        backend: backend_kind.as_str().to_string(),
+        active_max_connections,
+        configured_max_connections,
+        default_max_connections,
+        max_connections_cap: MAX_DB_MAX_CONNECTIONS_CAP,
+        restart_required: configured_max_connections != active_max_connections,
+        source,
+        cli_or_env_override,
+        updated_at: persisted.map(|p| p.updated_at),
+        pool_size,
+        pool_idle,
+    }
+}
+
+#[get("/api/v1/admin/settings/storage")]
+async fn get_storage_settings(data: web::Data<AppState>) -> impl Responder {
+    HttpResponse::Ok().json(build_storage_pool_snapshot(&data.store).await)
+}
+
+#[put("/api/v1/admin/settings/storage")]
+async fn update_storage_settings(
+    data: web::Data<AppState>,
+    req: web::Json<UpdateStoragePoolSettingsRequest>,
+) -> impl Responder {
+    let payload = req.into_inner();
+    if let Err(msg) = validate_db_max_connections(payload.db_max_connections) {
+        return HttpResponse::BadRequest().json(serde_json::json!({
+            "error": msg,
+            "code": "invalid_storage_pool_settings"
+        }));
+    }
+
+    let now = chrono::Utc::now();
+    if let Err(e) = data
+        .store
+        .set_storage_pool_settings_async(payload.db_max_connections, now)
+        .await
+    {
+        error!("failed persisting storage_pool settings to SQL store: {e}");
+        return HttpResponse::ServiceUnavailable().json(serde_json::json!({
+            "error": format!("Failed to persist storage pool settings: {e}"),
+            "code": "settings_store_unavailable"
+        }));
+    }
+
+    HttpResponse::Ok().json(build_storage_pool_snapshot(&data.store).await)
 }
 
 #[get("/api/v1/admin/settings/ai-provider")]
@@ -1433,7 +1533,11 @@ async fn execute_replay_one(
             format!("Storage error: {}", e),
         ));
     }
-    if let Err(e) = data.store.store_run_yaml(&new_run_id, &yaml_content) {
+    let scrubbed_yaml = crate::engine::context::scrub_secret_substrings(
+        &yaml_content,
+        &resolved_vars.secret_values,
+    );
+    if let Err(e) = data.store.store_run_yaml(&new_run_id, &scrubbed_yaml) {
         return Err(ReplayError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             "storage_error",
@@ -2010,6 +2114,8 @@ pub fn configure_api_routes(cfg: &mut web::ServiceConfig) {
         .service(prune_retention)
         .service(get_concurrency_settings)
         .service(update_concurrency_settings)
+        .service(get_storage_settings)
+        .service(update_storage_settings)
         .service(get_ai_provider_settings)
         .service(put_ai_provider_settings)
         .service(test_ai_provider_settings)

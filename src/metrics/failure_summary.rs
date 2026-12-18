@@ -113,12 +113,13 @@ impl FailureGroupAggregator {
         vu_id: Option<u32>,
         seen_at: Option<DateTime<Utc>>,
     ) {
+        let scrubbed_message = crate::profiles::redact_text_secrets(raw_message, &[]);
         let normalized_step = step_name
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        let raw_line = first_non_empty_line(raw_message);
-        let mut sig = normalize_failure_message(raw_message);
+        let raw_line = first_non_empty_line(&scrubbed_message);
+        let mut sig = normalize_failure_message(&scrubbed_message);
         if sig.is_empty() {
             sig = "Unknown error".to_string();
         }
@@ -319,12 +320,9 @@ impl FailureGroupAggregator {
 
 fn merge_into_acc(existing: &mut FailureGroupAcc, group: &FailureGroup) {
     existing.count = existing.count.saturating_add(group.count);
-    let before = existing.vu_ids.len();
     for id in &group.sample_vu_ids {
         existing.vu_ids.insert(*id);
     }
-    let newly_added = existing.vu_ids.len().saturating_sub(before);
-    let _ = newly_added;
     existing.extra_vu_count = existing.extra_vu_count.saturating_add(
         group
             .affected_vu_count

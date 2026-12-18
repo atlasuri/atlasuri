@@ -1,6 +1,6 @@
 [package]
 name = "evento"
-version = "0.4.7"
+version = "0.4.8"
 edition = "2024"
 description = "AI-first, multi-protocol integration, chaos, and load testing platform with an embedded MCP server"
 license = "Apache-2.0"

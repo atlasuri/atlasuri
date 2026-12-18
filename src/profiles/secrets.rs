@@ -33,6 +33,17 @@ pub struct Aes256GcmCipher {
     key_bytes: [u8; KEY_LEN],
 }
 
+impl Drop for Aes256GcmCipher {
+    fn drop(&mut self) {
+        // SAFETY: `&mut self` guarantees exclusive access before deallocation.
+        for b in &mut self.key_bytes {
+            unsafe {
+                std::ptr::write_volatile(b, 0);
+            }
+        }
+    }
+}
+
 impl std::fmt::Debug for Aes256GcmCipher {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Aes256GcmCipher")
@@ -408,14 +419,7 @@ fn url_has_password(raw: &str) -> bool {
 }
 
 fn is_sensitive_key_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.contains("authorization")
-        || lower.contains("token")
-        || lower.contains("secret")
-        || lower.contains("password")
-        || lower.contains("api-key")
-        || lower.contains("api_key")
-        || lower.contains("cookie")
+    crate::profiles::secret_value::is_sensitive_key_name(name)
 }
 
 fn transform_json_secrets(

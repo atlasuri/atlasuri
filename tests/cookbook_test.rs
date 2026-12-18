@@ -1174,8 +1174,8 @@ fn cookbook_doc_index_consistency() {
     let ch9_recipes = collect_yaml_files(&root.join("cookbook/recipes/09_negative_guardrails"));
     assert_eq!(
         ch9_recipes.len(),
-        5,
-        "Expected 5 Chapter 9 runnable guardrail recipes"
+        6,
+        "Expected 6 Chapter 9 runnable guardrail recipes"
     );
 
     for recipe_path in &ch9_recipes {
@@ -1223,7 +1223,7 @@ fn cookbook_doc_index_consistency() {
 
     // Every recipe YAML under cookbook/recipes/10_profiles must be linked in both COOKBOOK.md and ch10_md
     let ch10_recipes = collect_yaml_files(&root.join("cookbook/recipes/10_profiles"));
-    assert_eq!(ch10_recipes.len(), 6, "Expected 6 Chapter 10 recipe files");
+    assert_eq!(ch10_recipes.len(), 7, "Expected 7 Chapter 10 recipe files");
     for recipe_path in &ch10_recipes {
         let fname = recipe_path.file_name().unwrap().to_str().unwrap();
         assert!(
@@ -4407,6 +4407,48 @@ async fn cookbook_chapter_09_guardrails_and_negative_fixtures() {
         Some("true")
     );
 
+    // 6. Non-retryable ConnectorError (config + business script) fails fast on attempt 1
+    let ff_start = std::time::Instant::now();
+    let (state, results, _) = run_recipe(
+        "cookbook/recipes/09_negative_guardrails/06_non_retryable_config_and_script_fast_fail.yaml",
+        None,
+    )
+    .await;
+    assert!(
+        ff_start.elapsed() < std::time::Duration::from_millis(450),
+        "non-retryable config and script errors must fail fast without sleeping"
+    );
+    assert_eq!(state, RunState::Completed);
+    let bad_method: Vec<_> = results
+        .iter()
+        .filter(|r| r.step_name == "invalid_http_method_fast_fail")
+        .collect();
+    assert_eq!(bad_method.len(), 1);
+    assert_eq!(bad_method[0].retry_attempt, 1);
+    assert_eq!(bad_method[0].failure_class.as_deref(), Some("business"));
+    assert_eq!(bad_method[0].error_kind.as_deref(), Some("config"));
+
+    let script_err: Vec<_> = results
+        .iter()
+        .filter(|r| r.step_name == "script_error_fast_fail")
+        .collect();
+    assert_eq!(script_err.len(), 1);
+    assert_eq!(script_err[0].retry_attempt, 1);
+    assert_eq!(script_err[0].failure_class.as_deref(), Some("business"));
+    assert_eq!(script_err[0].error_kind.as_deref(), Some("business"));
+
+    let ff_guard = results
+        .iter()
+        .find(|r| r.step_name == "record_fast_fail_guard")
+        .unwrap();
+    assert_eq!(
+        ff_guard
+            .context_after
+            .get("fast_fail_guard_ok")
+            .map(String::as_str),
+        Some("true")
+    );
+
     // Contrast: hard config.timeout (150ms) terminates the run with RunState::Failed
     let hard_timeout_yaml = format!(
         r#"
@@ -5046,7 +5088,7 @@ async fn cookbook_chapter_10_profiles_recipes_execute_and_assert() {
     let (state6, res6) = exec_yaml_with_env(
         "cookbook/recipes/10_profiles/06_profile_driven_postgres_and_data_source.yaml",
         None,
-        reg,
+        Arc::clone(&reg),
     )
     .await;
     assert_all_steps_succeeded(
@@ -5055,6 +5097,31 @@ async fn cookbook_chapter_10_profiles_recipes_execute_and_assert() {
         &res6,
     );
     assert_eq!(res6.len(), 2);
+
+    // Execute Recipe 10.7 (Centralized URL, header, form, and XML secret redaction)
+    let (state7, res7) = exec_yaml_with_env(
+        "cookbook/recipes/10_profiles/07_secret_redaction_urls_forms_and_validations.yaml",
+        None,
+        reg,
+    )
+    .await;
+    assert_all_steps_succeeded(
+        "10_profiles/07_secret_redaction_urls_forms_and_validations",
+        &state7,
+        &res7,
+    );
+    let raw7 = serde_json::to_string(&res7).unwrap();
+    for secret in [
+        "COOKBOOK_QUERY_SECRET",
+        "COOKBOOK_BEARER_SECRET",
+        "COOKBOOK_FORM_SECRET",
+        "COOKBOOK_XML_SECRET",
+    ] {
+        assert!(!raw7.contains(secret), "leaked '{secret}' in recipe 10.7");
+    }
+    assert!(raw7.contains("page=2"));
+    assert!(raw7.contains("grant_type=client_credentials"));
+    assert!(raw7.contains("<password>[REDACTED]</password>"));
 
     server_handle.stop(true).await;
 }

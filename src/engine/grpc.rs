@@ -1,5 +1,6 @@
 use crate::dsl::dsl_parser::Step;
 use crate::engine::context::VuContext;
+use crate::engine::error::{ConnectorError, ConnectorResult, classify_anyhow_error};
 use crate::engine::protocol::{ProtocolExecutor, ProtocolResponse};
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
@@ -48,10 +49,13 @@ pub struct GrpcExecutor;
 #[async_trait]
 impl ProtocolExecutor for GrpcExecutor {
     #[tracing::instrument(level = "debug", name = "evento.protocol.grpc", skip_all, fields(step_name = %step.name))]
-    async fn execute(&self, step: &Step, ctx: &mut VuContext) -> Result<ProtocolResponse> {
+    async fn execute(&self, step: &Step, ctx: &mut VuContext) -> ConnectorResult<ProtocolResponse> {
         let pm_opt = ctx.pool_manager.clone();
         let eff_opt = match &pm_opt {
-            Some(pm) => Some(pm.resolve_step_profiles(step, &ctx.profile_defaults)?),
+            Some(pm) => Some(
+                pm.resolve_step_profiles(step, &ctx.profile_defaults)
+                    .map_err(|e| classify_anyhow_error("grpc", e))?,
+            ),
             None => None,
         };
         let conn_prof = eff_opt.as_ref().and_then(|e| e.connection.as_ref());
@@ -63,15 +67,20 @@ impl ProtocolExecutor for GrpcExecutor {
             .or_else(|| conn_prof.and_then(|c| c.spec.endpoint.as_deref()))
             .or(step.connection.as_deref())
             .or_else(|| grpc_defaults.as_ref().and_then(|g| g.endpoint.as_deref()))
-            .ok_or_else(|| anyhow!("gRPC step '{}' requires an 'endpoint'", step.name))?;
+            .ok_or_else(|| {
+                ConnectorError::config(format!("gRPC step '{}' requires an 'endpoint'", step.name))
+            })?;
         let endpoint = ctx.interpolate(raw_endpoint);
 
-        let raw_service = step
-            .service
-            .as_deref()
-            .ok_or_else(|| anyhow!("gRPC step '{}' requires a 'service' field", step.name))?;
+        let raw_service = step.service.as_deref().ok_or_else(|| {
+            ConnectorError::config(format!(
+                "gRPC step '{}' requires a 'service' field",
+                step.name
+            ))
+        })?;
         let service_interpolated = ctx.interpolate(raw_service);
-        let (service_name, method_name) = parse_service_method(&service_interpolated)?;
+        let (service_name, method_name) = parse_service_method(&service_interpolated)
+            .map_err(|e| ConnectorError::config(e.to_string()))?;
 
         let interpolated_inline_tls = step
             .tls
@@ -97,10 +106,12 @@ impl ProtocolExecutor for GrpcExecutor {
                 interpolated_inline_tls.as_ref(),
                 pool_cfg,
             )
-            .await?
+            .await
+            .map_err(|e| classify_anyhow_error("grpc", e))?
         } else {
             ctx.get_grpc_channel(&endpoint, interpolated_inline_tls.as_ref())
-                .await?
+                .await
+                .map_err(|e| classify_anyhow_error("grpc", e))?
         };
         let pool = resolve_descriptor_pool(
             step,
@@ -110,47 +121,55 @@ impl ProtocolExecutor for GrpcExecutor {
             &channel,
             &service_name,
         )
-        .await?;
+        .await
+        .map_err(|e| classify_anyhow_error("grpc", e))?;
 
-        let service_desc = pool
-            .get_service_by_name(&service_name)
-            .ok_or_else(|| anyhow!("gRPC service '{}' not found in descriptors", service_name))?;
+        let service_desc = pool.get_service_by_name(&service_name).ok_or_else(|| {
+            ConnectorError::config(format!(
+                "gRPC service '{}' not found in descriptors",
+                service_name
+            ))
+        })?;
         let method_desc = service_desc
             .methods()
             .find(|m| m.name() == method_name)
             .ok_or_else(|| {
-                anyhow!(
+                ConnectorError::config(format!(
                     "gRPC method '{}' not found on service '{}'",
-                    method_name,
-                    service_name
-                )
+                    method_name, service_name
+                ))
             })?;
 
         if method_desc.is_client_streaming() {
-            anyhow::bail!("Client-streaming and bidirectional gRPC RPCs are not yet supported");
+            return Err(ConnectorError::config(
+                "Client-streaming and bidirectional gRPC RPCs are not yet supported",
+            ));
         }
         if step.protocol.as_deref() == Some("grpc.server_streaming")
             && !method_desc.is_server_streaming()
         {
-            anyhow::bail!(
+            return Err(ConnectorError::config(format!(
                 "Step '{}' specifies 'grpc.server_streaming' but '{}/{}' is not a server-streaming RPC",
-                step.name,
-                service_name,
-                method_name
-            );
+                step.name, service_name, method_name
+            )));
         }
 
         let json_payload = match &step.message {
             Some(msg_yaml) => {
-                let raw_json = serde_json::to_value(msg_yaml)
-                    .context("Failed to convert gRPC message YAML to JSON")?;
+                let raw_json = serde_json::to_value(msg_yaml).map_err(|e| {
+                    ConnectorError::config(format!(
+                        "Failed to convert gRPC message YAML to JSON: {e}"
+                    ))
+                })?;
                 ctx.interpolate_json_value(&raw_json, &HashMap::new())
             }
             None => serde_json::json!({}),
         };
 
-        let input_msg = DynamicMessage::deserialize(method_desc.input(), json_payload)
-            .map_err(|e| anyhow!("Failed to encode gRPC request message: {}", e))?;
+        let input_msg =
+            DynamicMessage::deserialize(method_desc.input(), json_payload).map_err(|e| {
+                ConnectorError::config(format!("Failed to encode gRPC request message: {}", e))
+            })?;
 
         let mut merged_meta: HashMap<String, String> = HashMap::new();
         for (k, v) in crate::telemetry::current_trace_headers() {
@@ -169,7 +188,10 @@ impl ProtocolExecutor for GrpcExecutor {
         if let (Some(pm), Some(eff)) = (&pm_opt, &eff_opt)
             && let Some(auth_src) = &eff.auth
         {
-            let (k, v) = pm.resolve_grpc_auth_header(auth_src, &eff.env).await?;
+            let (k, v) = pm
+                .resolve_grpc_auth_header(auth_src, &eff.env)
+                .await
+                .map_err(|e| classify_anyhow_error("grpc", e))?;
             merged_meta.insert(k, v);
         }
         if let Some(step_meta) = step.metadata.as_ref().or(step.headers.as_ref()) {
@@ -180,23 +202,28 @@ impl ProtocolExecutor for GrpcExecutor {
 
         let mut req = tonic::Request::new(input_msg);
         for (k, val_str) in merged_meta {
-            let key = AsciiMetadataKey::from_bytes(k.as_bytes())
-                .map_err(|e| anyhow!("Invalid gRPC metadata key '{}': {}", k, e))?;
-            let val: MetadataValue<tonic::metadata::Ascii> = val_str
-                .parse()
-                .map_err(|e| anyhow!("Invalid gRPC metadata value for '{}': {}", k, e))?;
+            let key = AsciiMetadataKey::from_bytes(k.as_bytes()).map_err(|e| {
+                ConnectorError::config(format!("Invalid gRPC metadata key '{}': {}", k, e))
+            })?;
+            let val: MetadataValue<tonic::metadata::Ascii> = val_str.parse().map_err(|e| {
+                ConnectorError::config(format!("Invalid gRPC metadata value for '{}': {}", k, e))
+            })?;
             req.metadata_mut().insert(key, val);
         }
 
         let path_str = format!("/{}/{}", service_name, method_name);
-        let path: tonic::codegen::http::uri::PathAndQuery = path_str
-            .parse()
-            .map_err(|e| anyhow!("Invalid gRPC method path '{}': {}", path_str, e))?;
+        let path: tonic::codegen::http::uri::PathAndQuery = path_str.parse().map_err(|e| {
+            ConnectorError::config(format!("Invalid gRPC method path '{}': {}", path_str, e))
+        })?;
 
         let mut grpc = tonic::client::Grpc::new(channel);
-        grpc.ready()
-            .await
-            .map_err(|e| anyhow!("gRPC channel not ready: {}", e))?;
+        grpc.ready().await.map_err(|e| {
+            ConnectorError::transport(
+                "grpc",
+                format!("gRPC channel not ready: {}", e),
+                Some(anyhow::Error::new(e)),
+            )
+        })?;
 
         let is_server_streaming = method_desc.is_server_streaming();
         let codec = DynamicCodec::new(method_desc);
@@ -211,9 +238,13 @@ impl ProtocolExecutor for GrpcExecutor {
                     loop {
                         match stream.message().await {
                             Ok(Some(msg)) => {
-                                let val = serde_json::to_value(&msg).context(
-                                    "Failed to serialize streamed gRPC response to JSON",
-                                )?;
+                                let val = serde_json::to_value(&msg).map_err(|e| {
+                                    ConnectorError::protocol(
+                                        "grpc",
+                                        None,
+                                        format!("Failed to serialize streamed gRPC response to JSON: {e}"),
+                                    )
+                                })?;
                                 messages.push(val);
                             }
                             Ok(None) => {
@@ -263,8 +294,13 @@ impl ProtocolExecutor for GrpcExecutor {
                 Ok(resp) => {
                     let headers = extract_metadata_headers(resp.metadata());
                     let out_msg = resp.into_inner();
-                    let body_json = serde_json::to_value(&out_msg)
-                        .context("Failed to serialize gRPC response to JSON")?;
+                    let body_json = serde_json::to_value(&out_msg).map_err(|e| {
+                        ConnectorError::protocol(
+                            "grpc",
+                            None,
+                            format!("Failed to serialize gRPC response to JSON: {e}"),
+                        )
+                    })?;
                     let body_text = serde_json::to_string(&body_json).ok();
                     Ok(ProtocolResponse {
                         status_code: 0,

@@ -270,6 +270,12 @@ impl Compiler {
             .and_then(|c| c.fail_on_http_error)
             .unwrap_or(true);
 
+        let isolated_client = plan
+            .config
+            .as_ref()
+            .and_then(|c| c.isolated_client)
+            .unwrap_or(false);
+
         let strict_variables = plan
             .config
             .as_ref()
@@ -323,6 +329,7 @@ impl Compiler {
             mock_strategy,
             trace_mode,
             fail_on_http_error,
+            isolated_client,
             strict_variables,
             grpc,
             ldap,
@@ -939,55 +946,207 @@ pub async fn prepare_execution_plan(
     Ok((test_plan, exec_plan, resolved_vars))
 }
 
-/// Returns a copy of `plan` safe for Sled storage by redacting secret keys and scrubbing secret values.
+/// Returns a copy of `plan` safe for Sled/SQL storage and UI/API inspection by redacting
+/// sensitive keys, URL credentials/query params, headers, form/XML/SQL bodies, and registered secret values.
 #[must_use]
 pub fn scrub_plan_for_storage(plan: &ExecutionPlan, secret_values: &[String]) -> ExecutionPlan {
+    use crate::profiles::{is_sensitive_key_name, redact_text_secrets};
+
     let mut sanitized = plan.clone();
     if !sanitized.initial_variables.is_empty() {
         sanitized.initial_variables = redact_map(&sanitized.initial_variables);
     }
-    for (k, v) in sanitized.initial_variables.iter_mut() {
-        *v = crate::engine::context::scrub_secret_substrings(v, secret_values);
-        let _ = k;
+    for v in sanitized.initial_variables.values_mut() {
+        *v = redact_text_secrets(v, secret_values);
     }
     if !sanitized.plan_variables.is_empty() {
         let mut scrubbed_plan_vars = HashMap::with_capacity(sanitized.plan_variables.len());
         for (k, mut v) in sanitized.plan_variables.drain() {
-            if is_sensitive_var_name(&k) {
+            if is_sensitive_key_name(&k) {
                 scrubbed_plan_vars.insert(k, serde_json::Value::String("[REDACTED]".to_string()));
             } else {
-                crate::engine::context::redact_json_value(&mut v);
-                crate::engine::context::scrub_secret_substrings_in_json(&mut v, secret_values);
+                crate::engine::context::redact_json_value_and_text(&mut v, secret_values);
                 scrubbed_plan_vars.insert(k, v);
             }
         }
         sanitized.plan_variables = scrubbed_plan_vars;
     }
-    if !secret_values.is_empty() {
-        for ds in &mut sanitized.data_sources {
-            if let Some(conn) = &mut ds.connection {
-                *conn = crate::engine::context::scrub_secret_substrings(conn, secret_values);
-            }
-            if let Some(query) = &mut ds.query {
-                *query = crate::engine::context::scrub_secret_substrings(query, secret_values);
-            }
-            if let Some(path) = &mut ds.path {
-                *path = crate::engine::context::scrub_secret_substrings(path, secret_values);
-            }
+    if let Some(grpc) = &mut sanitized.config.grpc {
+        if let Some(ep) = &mut grpc.endpoint {
+            *ep = redact_text_secrets(ep, secret_values);
         }
+        if let Some(meta) = &mut grpc.metadata {
+            scrub_string_map_for_storage(meta, secret_values);
+        }
+        if let Some(tls) = &mut grpc.tls
+            && let Some(key) = &mut tls.client_key
+            && !key.is_empty()
+            && !crate::profiles::is_secret_reference(key)
+        {
+            *key = "[REDACTED]".to_string();
+        }
+    }
+    if let Some(ldap) = &mut sanitized.config.ldap {
+        if let Some(ep) = &mut ldap.endpoint {
+            *ep = redact_text_secrets(ep, secret_values);
+        }
+        if let Some(pw) = &mut ldap.bind_password
+            && !pw.is_empty()
+            && !crate::profiles::is_secret_reference(pw)
+        {
+            *pw = "[REDACTED]".to_string();
+        }
+    }
+    for ds in &mut sanitized.data_sources {
+        if let Some(conn) = &mut ds.connection {
+            *conn = redact_text_secrets(conn, secret_values);
+        }
+        if let Some(query) = &mut ds.query {
+            *query = redact_text_secrets(query, secret_values);
+        }
+        if let Some(path) = &mut ds.path {
+            *path = redact_text_secrets(path, secret_values);
+        }
+    }
+    for task in &mut sanitized.tasks {
+        scrub_step_for_storage(&mut task.step_definition, secret_values);
     }
     sanitized
 }
 
-fn is_sensitive_var_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.contains("password")
-        || lower.contains("secret")
-        || lower.contains("token")
-        || lower.contains("authorization")
-        || lower.contains("api_key")
-        || lower.contains("api-key")
-        || lower.contains("cookie")
+fn scrub_string_map_for_storage(map: &mut HashMap<String, String>, secret_values: &[String]) {
+    for (k, v) in map.iter_mut() {
+        if crate::profiles::is_sensitive_key_name(k) {
+            if !v.is_empty() && !crate::profiles::is_secret_reference(v) {
+                *v = "[REDACTED]".to_string();
+            }
+        } else {
+            *v = crate::profiles::redact_text_secrets(v, secret_values);
+        }
+    }
+}
+
+fn scrub_yaml_value_for_storage(val: &mut serde_yaml::Value, secret_values: &[String]) {
+    match val {
+        serde_yaml::Value::Mapping(map) => {
+            for (k, child) in map.iter_mut() {
+                if let Some(key_str) = k.as_str()
+                    && crate::profiles::is_sensitive_key_name(key_str)
+                {
+                    if let serde_yaml::Value::String(s) = child {
+                        if !s.is_empty() && !crate::profiles::is_secret_reference(s) {
+                            *s = "[REDACTED]".to_string();
+                        }
+                    } else {
+                        *child = serde_yaml::Value::String("[REDACTED]".to_string());
+                    }
+                } else {
+                    scrub_yaml_value_for_storage(child, secret_values);
+                }
+            }
+        }
+        serde_yaml::Value::Sequence(items) => {
+            for item in items.iter_mut() {
+                scrub_yaml_value_for_storage(item, secret_values);
+            }
+        }
+        serde_yaml::Value::String(s) => {
+            *s = crate::profiles::redact_text_secrets(s, secret_values);
+        }
+        _ => {}
+    }
+}
+
+fn scrub_mock_response_for_storage(
+    resp: &mut crate::dsl::dsl_parser::MockResponse,
+    secret_values: &[String],
+) {
+    if let Some(headers) = &mut resp.headers {
+        scrub_string_map_for_storage(headers, secret_values);
+    }
+    if let Some(body) = &mut resp.body {
+        scrub_yaml_value_for_storage(body, secret_values);
+    }
+}
+
+fn scrub_step_for_storage(step: &mut crate::dsl::dsl_parser::Step, secret_values: &[String]) {
+    use crate::profiles::{
+        is_secret_reference, redact_bearer_and_basic, redact_text_secrets, redact_url_credentials,
+    };
+
+    if let Some(ep) = &mut step.endpoint {
+        *ep = redact_text_secrets(ep, secret_values);
+    }
+    if let Some(path) = &mut step.path {
+        *path = redact_text_secrets(path, secret_values);
+    }
+    if let Some(conn) = &mut step.connection {
+        *conn = redact_text_secrets(conn, secret_values);
+    }
+    if let Some(query) = &mut step.query {
+        *query = redact_text_secrets(query, secret_values);
+    }
+    if let Some(script) = &mut step.script {
+        *script = redact_text_secrets(script, secret_values);
+    }
+    if let Some(headers) = &mut step.headers {
+        scrub_string_map_for_storage(headers, secret_values);
+    }
+    if let Some(metadata) = &mut step.metadata {
+        scrub_string_map_for_storage(metadata, secret_values);
+    }
+    if let Some(params) = &mut step.params {
+        scrub_string_map_for_storage(params, secret_values);
+    }
+    if let Some(body) = &mut step.body {
+        scrub_yaml_value_for_storage(body, secret_values);
+    }
+    if let Some(msg) = &mut step.message {
+        scrub_yaml_value_for_storage(msg, secret_values);
+    }
+    if let Some(ldap) = &mut step.ldap
+        && let Some(pw) = &mut ldap.password
+        && !pw.is_empty()
+        && !is_secret_reference(pw)
+    {
+        *pw = "[REDACTED]".to_string();
+    }
+    if let Some(tls) = &mut step.tls
+        && let Some(key) = &mut tls.client_key
+        && !key.is_empty()
+        && !is_secret_reference(key)
+    {
+        *key = "[REDACTED]".to_string();
+    }
+    if let Some(mock) = &mut step.mock {
+        if let Some(resp) = &mut mock.response {
+            scrub_mock_response_for_storage(resp, secret_values);
+        }
+        if let Some(resps) = &mut mock.responses {
+            for r in resps {
+                scrub_mock_response_for_storage(r, secret_values);
+            }
+        }
+        if let Some(beh) = &mut mock.behavior
+            && let Some(err_resp) = &mut beh.error_response
+        {
+            scrub_mock_response_for_storage(err_resp, secret_values);
+        }
+    }
+    if let Some(rules) = &mut step.validate {
+        for r in rules {
+            let s = crate::engine::context::scrub_secret_substrings(r, secret_values);
+            let s = redact_url_credentials(&s);
+            *r = redact_bearer_and_basic(&s);
+        }
+    }
+    if let Some(poll) = &mut step.poll {
+        for r in &mut poll.until {
+            let s = crate::engine::context::scrub_secret_substrings(r, secret_values);
+            let s = redact_url_credentials(&s);
+            *r = redact_bearer_and_basic(&s);
+        }
+    }
 }
 
 fn ensure_auth_exists(
@@ -1267,6 +1426,7 @@ mod tests {
             body: None,
             expected_status: None,
             fail_on_http_error: None,
+            isolated_client: None,
             topic: None,
             message: None,
             mode: None,

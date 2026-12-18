@@ -203,6 +203,10 @@ pub struct Config {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fail_on_http_error: Option<bool>,
 
+    /// Opt-in per-VU isolated HTTP clients instead of the worker-shared `reqwest::Client` pool (default: false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolated_client: Option<bool>,
+
     /// Fail steps cleanly if any `${...}` interpolation expression remains unresolved (default: false).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub strict_variables: Option<bool>,
@@ -549,6 +553,10 @@ pub struct Step {
     /// Step-level override for failing on HTTP status >= 400 when `expected_status` is not set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fail_on_http_error: Option<bool>,
+
+    /// Opt-in per-VU isolated HTTP client and connection pool (default: false; uses worker-shared pool).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolated_client: Option<bool>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observe: Option<ObserveConfig>,
@@ -1008,6 +1016,8 @@ pub struct InlineStepBody {
     pub expected_status: Option<ExpectedStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fail_on_http_error: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolated_client: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -171,6 +171,55 @@ impl FailoverClusterClient {
         self.stream_data_source_kind(sha256, true).await
     }
 
+    /// Sends `DeregisterWorker` across configured Manager URLs with a bounded per-attempt timeout.
+    pub async fn deregister_worker(&self, worker_id: &str, draining: bool) -> Result<()> {
+        if self.urls.is_empty() {
+            bail!("no manager URLs configured");
+        }
+        let start = self.active_idx.load(Ordering::Relaxed) % self.urls.len();
+        let mut last_err: Option<anyhow::Error> = None;
+
+        for offset in 0..self.urls.len() {
+            let idx = (start + offset) % self.urls.len();
+            let url = &self.urls[idx];
+            let client =
+                match tokio::time::timeout(Duration::from_secs(2), self.client_for(url)).await {
+                    Ok(Ok(c)) => c,
+                    Ok(Err(e)) => {
+                        last_err = Some(e);
+                        continue;
+                    }
+                    Err(_) => {
+                        last_err = Some(anyhow!("connect timeout to manager '{url}'"));
+                        continue;
+                    }
+                };
+            let res = tokio::time::timeout(
+                Duration::from_secs(2),
+                client.deregister_worker(DeregisterWorkerRequest {
+                    worker_id: worker_id.to_string(),
+                    draining,
+                }),
+            )
+            .await;
+            match res {
+                Ok(Ok(_)) => {
+                    self.active_idx.store(idx, Ordering::Relaxed);
+                    return Ok(());
+                }
+                Ok(Err(status)) => {
+                    self.invalidate_client(url).await;
+                    last_err = Some(anyhow!("DeregisterWorker on '{url}' failed: {status}"));
+                }
+                Err(_) => {
+                    self.invalidate_client(url).await;
+                    last_err = Some(anyhow!("DeregisterWorker on '{url}' timed out"));
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| anyhow!("DeregisterWorker failed across all managers")))
+    }
+
     async fn stream_data_source_kind(
         &self,
         sha256: &str,
@@ -1149,12 +1198,29 @@ impl WorkerAgent {
 
         // Graceful SIGTERM / shutdown drain
         draining.store(true, Ordering::SeqCst);
-        let _ = client
-            .deregister_worker(DeregisterWorkerRequest {
-                worker_id: self.config.worker_id.clone(),
-                draining: true,
-            })
-            .await;
+        let draining_req = DeregisterWorkerRequest {
+            worker_id: self.config.worker_id.clone(),
+            draining: true,
+        };
+        let draining_ok = matches!(
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                client.deregister_worker(draining_req),
+            )
+            .await,
+            Ok(Ok(_))
+        );
+        if !draining_ok
+            && let Err(e) = failover_client
+                .deregister_worker(&self.config.worker_id, true)
+                .await
+        {
+            warn!(
+                worker_id = %self.config.worker_id,
+                error = %e,
+                "draining deregister_worker RPC failed"
+            );
+        }
 
         {
             let guard = active_shards.lock().unwrap_or_else(|e| e.into_inner());
@@ -1174,16 +1240,52 @@ impl WorkerAgent {
             sleep(Duration::from_millis(50)).await;
         }
 
-        hb_handle.abort();
+        // Wait cleanly for the heartbeat task to stop before sending final Offline deregistration
+        // so no in-flight heartbeat races past the Offline state transition.
+        let abort_handle = hb_handle.abort_handle();
+        if tokio::time::timeout(Duration::from_millis(500), hb_handle)
+            .await
+            .is_err()
+        {
+            abort_handle.abort();
+        }
         if let Some(debug_handle) = debug_server_handle {
             debug_handle.stop().await;
         }
-        let _ = client
-            .deregister_worker(DeregisterWorkerRequest {
-                worker_id: self.config.worker_id.clone(),
-                draining: false,
-            })
-            .await;
+        let offline_req = DeregisterWorkerRequest {
+            worker_id: self.config.worker_id.clone(),
+            draining: false,
+        };
+        let offline_ok = matches!(
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                client.deregister_worker(offline_req),
+            )
+            .await,
+            Ok(Ok(_))
+        );
+        if !offline_ok {
+            if let Err(e) = failover_client
+                .deregister_worker(&self.config.worker_id, false)
+                .await
+            {
+                warn!(
+                    worker_id = %self.config.worker_id,
+                    error = %e,
+                    "final offline deregister_worker RPC failed"
+                );
+            } else {
+                info!(
+                    worker_id = %self.config.worker_id,
+                    "worker gracefully deregistered via failover manager"
+                );
+            }
+        } else {
+            info!(
+                worker_id = %self.config.worker_id,
+                "worker gracefully deregistered"
+            );
+        }
 
         Ok(())
     }

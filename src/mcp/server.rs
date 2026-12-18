@@ -574,7 +574,11 @@ impl McpBackend {
                 let storage_plan = scrub_plan_for_storage(&exec_plan, &resolved_vars.secret_values);
                 let plan_json = serde_json::to_string(&storage_plan)?;
                 store.store_run(&run_id, &plan_json)?;
-                store.store_run_yaml(&run_id, yaml_content)?;
+                let scrubbed_yaml = crate::engine::context::scrub_secret_substrings(
+                    yaml_content,
+                    &resolved_vars.secret_values,
+                );
+                store.store_run_yaml(&run_id, &scrubbed_yaml)?;
                 store.set_run_state(&run_id, &serde_json::to_string(&RunState::Submitted)?)?;
 
                 let store_clone = store.clone();
@@ -602,7 +606,13 @@ impl McpBackend {
                             manager = manager.with_prometheus(prom);
                         }
                         if let Err(e) = manager.execute().await {
-                            error!(run_id = %run_id_bg, error = %format!("{e:#}"), "mcp background run failed");
+                            let secrets = manager
+                                .resolved_variables
+                                .as_deref()
+                                .map_or(&[][..], |v| v.secret_values.as_slice());
+                            let scrubbed =
+                                crate::profiles::redact_text_secrets(&format!("{e:#}"), secrets);
+                            error!(run_id = %run_id_bg, error = %scrubbed, "mcp background run failed");
                         }
                     });
                     Ok(json!({

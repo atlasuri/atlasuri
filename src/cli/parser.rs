@@ -128,6 +128,10 @@ pub enum Commands {
         #[arg(long, alias = "postgres-url", value_name = "URL")]
         database_url: Option<String>,
 
+        /// Maximum PostgreSQL storage connection pool size per Manager (1..=1000; default: 20; overrides EVENTO_DB_MAX_CONNECTIONS)
+        #[arg(long, value_name = "N")]
+        db_max_connections: Option<u32>,
+
         /// Persistent data directory (SQLite database and encryption master key)
         #[arg(long, value_name = "DIR")]
         data_dir: Option<PathBuf>,

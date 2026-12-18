@@ -247,8 +247,12 @@ pub async fn launch_test_case_run(
     ctx.store
         .store_run(&run_id, &plan_json)
         .map_err(|e| LaunchError::Storage(e.to_string()))?;
+    let scrubbed_yaml = crate::engine::context::scrub_secret_substrings(
+        &yaml_content,
+        &resolved_vars.secret_values,
+    );
     ctx.store
-        .store_run_yaml(&run_id, &yaml_content)
+        .store_run_yaml(&run_id, &scrubbed_yaml)
         .map_err(|e| LaunchError::Storage(e.to_string()))?;
     ctx.store
         .set_run_state(&run_id, &submitted_state)

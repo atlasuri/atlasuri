@@ -23,9 +23,6 @@
 - **53.** [Compile-Time Error & Hint When `body:` Is Used on `grpc` Steps](#53-compile-time-error--hint-when-body-is-used-on-grpc-steps)
 - **54.** [Standardize Protocol Naming (`postgres` & `https` Alias in `ConnectionProfile`)](#54-standardize-protocol-naming-postgres--https-alias-in-connectionprofile)
 - **55.** [Sort Online Managers and Workers First in Cluster Topology UI](#55-sort-online-managers-and-workers-first-in-cluster-topology-ui)
-- **56.** [Graceful `SIGTERM` Node Deregistration for Sub-Second Rolling Updates](#56-graceful-sigterm-node-deregistration-for-sub-second-rolling-updates)
-- **57.** [Default Worker-Shared `reqwest::Client` Pool for HTTP Steps](#57-default-worker-shared-reqwestclient-pool-for-http-steps)
-- **58.** [Configurable PostgreSQL Storage Pool Size (`--db-max-connections` / `EVENTO_DB_MAX_CONNECTIONS`)](#58-configurable-postgresql-storage-pool-size---db-max-connections--evento_db_max_connections)
 - **59.** [Heap Profiling in Release Images (`-profiling` / `jemalloc_pprof`)](#59-heap-profiling-in-release-images--profiling--jemalloc_pprof)
 - **39.** [Left-Hand Navigation Menu Reorganization] - Group Test Runs, Test Cases, and Compare under Test Section - Group Data Sources and Profiles under Profile Section - Group Cluster and Dashboard under Operations Section
 ### Deferred
@@ -67,6 +64,9 @@
 - **37.** [Bug: `can call blocking only when running on the multi-threaded runtime` Panic in `evento server` (LDAP / `RunManager`)](#37-bug-can-call-blocking-only-when-running-on-the-multi-threaded-runtime-panic-in-evento-server-ldap--runmanager--completed)
 - **38.** [Poll Timeout and Run Limit Diagnostics](#38-poll-timeout-and-run-limit-diagnostics--completed)
 - **39.** [Admin UI Page Titles, Tables, Cards & Theme Styling](#39-admin-ui-page-titles-tables-cards--theme-styling--completed)
+- **56.** [Graceful `SIGTERM` Node Deregistration for Sub-Second Rolling Updates](#56-graceful-sigterm-node-deregistration-for-sub-second-rolling-updates--completed)
+- **57.** [Default Worker-Shared `reqwest::Client` Pool for HTTP Steps](#57-default-worker-shared-reqwestclient-pool-for-http-steps--completed)
+- **58.** [Configurable PostgreSQL Storage Pool Size (`--db-max-connections` / `EVENTO_DB_MAX_CONNECTIONS`)](#58-configurable-postgresql-storage-pool-size---db-max-connections--evento_db_max_connections--completed)
 
 ---
 
@@ -426,24 +426,6 @@ Update the Evento Admin UI page titles, refresh controls, tabs, tables, health c
 ### 55. Sort Online Managers and Workers First in Cluster Topology UI
 - **Problem:** Offline or terminated Managers and Workers appear mixed with (or ahead of) active nodes in `ui/src/pages/ClusterPage.tsx`, making it harder to spot the live Leader and current Workers after rolling restarts or scaling.
 - **Goal:** Sort Cluster Topology lists so active `Online` nodes (with the `Leader` Manager first) appear at the top, and `Offline` / historical nodes appear at the bottom ordered by most recent `last_heartbeat_at`.
-
----
-
-### 56. Graceful `SIGTERM` Node Deregistration for Sub-Second Rolling Updates
-- **Problem:** Killed or rolled Manager and Worker pods remain `Online` for `~20s` (`NODE_OFFLINE_AFTER_SECS`), causing transient `managers_online` overcounts (`P10`) and `"Shard ... lost"` errors when runs start right after a pod replacement (`P11`).
-- **Goal:** Send an explicit `DeregisterNode` gRPC call (or flip DB node status to `Offline`) on `SIGTERM` before process exit so Kubernetes rolling updates drain cleanly in `<1s`.
-
----
-
-### 57. Default Worker-Shared `reqwest::Client` Pool for HTTP Steps
-- **Problem:** Omitting `connection:` and using a bare `endpoint:` creates per-VU `reqwest::Client` instances, causing severe CPU throttling and timeouts at `200` VUs on `500m` CPU (`P11`).
-- **Goal:** Default HTTP steps to a worker-shared `reqwest::Client` pool keyed by TLS/proxy profile even when `connection:` is omitted, reserving isolated per-VU clients for opt-in `isolated_client: true`.
-
----
-
-### 58. Configurable PostgreSQL Storage Pool Size (`--db-max-connections` / `EVENTO_DB_MAX_CONNECTIONS`)
-- **Problem:** `SqlStore` hardcodes `max_connections(20)` (`src/engine/storage/sql_store.rs`), capping `Standard_B1ms` (`max_connections=50`) at 2 Managers.
-- **Goal:** Add `--db-max-connections` / `EVENTO_DB_MAX_CONNECTIONS` (default `20`, configurable down to `5–10` for multi-Manager small PG tiers), and optionally persist/display the setting in the Admin UI (`server_settings` with a restart-required indicator, since `sqlx::Pool` sets `max_connections` at pool initialization).
 
 ---
 
@@ -490,6 +472,9 @@ Update the Evento Admin UI page titles, refresh controls, tabs, tables, health c
 - **37.** [Bug: `can call blocking only when running on the multi-threaded runtime` Panic in `evento server` (LDAP / `RunManager`)](#37-bug-can-call-blocking-only-when-running-on-the-multi-threaded-runtime-panic-in-evento-server-ldap--runmanager--completed)
 - **38.** [Poll Timeout and Run Limit Diagnostics](#38-poll-timeout-and-run-limit-diagnostics--completed)
 - **39.** [Admin UI Page Titles, Tables, Cards & Theme Styling](#39-admin-ui-page-titles-tables-cards--theme-styling--completed)
+- **56.** [Graceful `SIGTERM` Node Deregistration for Sub-Second Rolling Updates](#56-graceful-sigterm-node-deregistration-for-sub-second-rolling-updates--completed)
+- **57.** [Default Worker-Shared `reqwest::Client` Pool for HTTP Steps](#57-default-worker-shared-reqwestclient-pool-for-http-steps--completed)
+- **58.** [Configurable PostgreSQL Storage Pool Size (`--db-max-connections` / `EVENTO_DB_MAX_CONNECTIONS`)](#58-configurable-postgresql-storage-pool-size---db-max-connections--evento_db_max_connections--completed)
 
 ---
 
@@ -852,21 +837,18 @@ Update the Evento Admin UI page titles, refresh controls, tabs, tables, health c
 
 ---
 
-### 56. Graceful `SIGTERM` Node Deregistration for Sub-Second Rolling Updates
-- **Problem:** Killed or rolled Manager and Worker pods remain `Online` for `~20s` (`NODE_OFFLINE_AFTER_SECS`), causing transient `managers_online` overcounts (`P10`) and `"Shard ... lost"` errors when runs start right after a pod replacement (`P11`).
-- **Goal:** Send an explicit `DeregisterNode` gRPC call (or flip DB node status to `Offline`) on `SIGTERM` before process exit so Kubernetes rolling updates drain cleanly in `<1s`.
+### 56. Graceful `SIGTERM` Node Deregistration for Sub-Second Rolling Updates — COMPLETED
+- Added `status` to `managers` (`ManagerRecord`), `ControlPlaneStore` offline/lease/queued-shard handoff methods (`mark_manager_offline`, `mark_stale_managers_offline`, `mark_worker_offline`, `release_leases_by_holder`, `release_worker_queued_shards`), immediate `Offline` classification in `topology.rs`, non-resurrecting `heartbeat_and_report` + `deregister_worker` queued-shard release in `manager_grpc.rs`, bounded failover `deregister_worker` drain in `WorkerAgent`, and ordered Unix `SIGTERM`/`SIGINT` shutdown in `start_admin_server`.
 
 ---
 
-### 57. Default Worker-Shared `reqwest::Client` Pool for HTTP Steps
-- **Problem:** Omitting `connection:` and using a bare `endpoint:` creates per-VU `reqwest::Client` instances, causing severe CPU throttling and timeouts at `200` VUs on `500m` CPU (`P11`).
-- **Goal:** Default HTTP steps to a worker-shared `reqwest::Client` pool keyed by TLS/proxy profile even when `connection:` is omitted, reserving isolated per-VU clients for opt-in `isolated_client: true`.
+### 57. Default Worker-Shared `reqwest::Client` Pool for HTTP Steps — COMPLETED
+- Defaulted HTTP steps (including bare `endpoint:` without `connection:`) to a worker-shared `reqwest::Client` pool keyed by `(tls_profile, proxy_env, pool, timeout, cookie_mode)` using `TaskLocalCookieStore` (`with_vu_cookie_jar`) to preserve strict per-VU cookie isolation across shared TCP/TLS pools; added opt-in `isolated_client: true` at `config` and `step` levels (`DSL_SPECIFICATION.md` §3.5, §3.8, §7.1).
 
 ---
 
-### 58. Configurable PostgreSQL Storage Pool Size (`--db-max-connections` / `EVENTO_DB_MAX_CONNECTIONS`)
-- **Problem:** `SqlStore` hardcodes `max_connections(20)` (`src/engine/storage/sql_store.rs`), capping `Standard_B1ms` (`max_connections=50`) at 2 Managers.
-- **Goal:** Add `--db-max-connections` / `EVENTO_DB_MAX_CONNECTIONS` (default `20`, configurable down to `5–10` for multi-Manager small PG tiers), and optionally persist/display the setting in the Admin UI (`server_settings` with a restart-required indicator, since `sqlx::Pool` sets `max_connections` at pool initialization).
+### 58. Configurable PostgreSQL Storage Pool Size (`--db-max-connections` / `EVENTO_DB_MAX_CONNECTIONS`) — COMPLETED
+- Added `--db-max-connections` / `EVENTO_DB_MAX_CONNECTIONS` (`1..=1000`, PG default `20`, SQLite default `8`), fail-loud startup env validation, `PersistedStoragePoolSettings` (`server_settings`), `GET/PUT /api/v1/admin/settings/storage`, Prometheus gauges (`evento_db_pool_max_connections`, `evento_db_pool_connections_total`, `evento_db_pool_connections_idle`), and Admin UI Database connection pool card with restart-required badge.
 
 ---
 

@@ -1,6 +1,7 @@
 use crate::dsl::dsl_parser::{LdapStepConfig, Step};
 use crate::engine::config::parse_duration;
 use crate::engine::context::VuContext;
+use crate::engine::error::{ConnectorError, ConnectorResult, classify_anyhow_error};
 use crate::engine::protocol::{ProtocolExecutor, ProtocolResponse};
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
@@ -144,9 +145,11 @@ pub struct LdapExecutor;
 #[async_trait]
 impl ProtocolExecutor for LdapExecutor {
     #[tracing::instrument(level = "debug", name = "evento.protocol.ldap", skip_all, fields(step_name = %step.name))]
-    async fn execute(&self, step: &Step, ctx: &mut VuContext) -> Result<ProtocolResponse> {
+    async fn execute(&self, step: &Step, ctx: &mut VuContext) -> ConnectorResult<ProtocolResponse> {
         crate::telemetry::ensure_rustls_crypto_provider();
-        let settings = resolve_ldap_settings_with_profiles(step, ctx).await?;
+        let settings = resolve_ldap_settings_with_profiles(step, ctx)
+            .await
+            .map_err(|e| classify_anyhow_error("ldap", e))?;
         let ldap_cfg = step.ldap.as_ref();
 
         let raw_op = ldap_cfg
@@ -160,23 +163,27 @@ impl ProtocolExecutor for LdapExecutor {
             operation.as_str(),
             "add" | "create" | "modify" | "update" | "delete"
         ) {
-            anyhow::bail!(
+            return Err(ConnectorError::config(format!(
                 "LDAP write operation '{}' is not yet implemented",
                 operation
-            );
+            )));
         }
 
         if is_noop_endpoint(&settings.endpoint) || operation == "noop" {
-            return execute_noop(step, ctx, &settings, &operation);
+            return execute_noop(step, ctx, &settings, &operation)
+                .map_err(|e| classify_anyhow_error("ldap", e));
         }
 
-        let parsed_url = build_ldap_url(&settings.endpoint, settings.base_dn.as_deref())?;
+        let parsed_url = build_ldap_url(&settings.endpoint, settings.base_dn.as_deref())
+            .map_err(|e| ConnectorError::config(e.to_string()))?;
         let conn_settings = build_conn_settings(&settings);
 
         match operation.as_str() {
             "search" => {
-                let base_dn = resolve_base_dn(ldap_cfg, &settings, &parsed_url, ctx)?;
-                let scope = parse_scope(ldap_cfg.and_then(|l| l.scope.as_deref()), ctx)?;
+                let base_dn = resolve_base_dn(ldap_cfg, &settings, &parsed_url, ctx)
+                    .map_err(|e| ConnectorError::config(e.to_string()))?;
+                let scope = parse_scope(ldap_cfg.and_then(|l| l.scope.as_deref()), ctx)
+                    .map_err(|e| ConnectorError::config(e.to_string()))?;
                 let filter = resolve_filter(step, ldap_cfg, ctx, "(objectClass=*)");
                 let attrs: Vec<String> = ldap_cfg
                     .and_then(|l| l.attributes.as_ref())
@@ -184,7 +191,9 @@ impl ProtocolExecutor for LdapExecutor {
                     .unwrap_or_default();
                 let page_size = ldap_cfg.and_then(|l| l.page_size).and_then(NonZeroU16::new);
 
-                let pool = resolve_ldap_pool(ctx, &parsed_url, &settings, &conn_settings).await?;
+                let pool = resolve_ldap_pool(ctx, &parsed_url, &settings, &conn_settings)
+                    .await
+                    .map_err(|e| classify_anyhow_error("ldap", e))?;
                 let start = Instant::now();
                 let outcome = collect_search_entries_pooled(
                     &pool,
@@ -195,8 +204,9 @@ impl ProtocolExecutor for LdapExecutor {
                     page_size,
                     settings.timeout,
                 )
-                .await?;
-                run_search_outcome(outcome, start)
+                .await
+                .map_err(|e| classify_anyhow_error("ldap", e))?;
+                run_search_outcome(outcome, start).map_err(|e| classify_anyhow_error("ldap", e))
             }
             "authenticate" | "bind" => {
                 let password = ldap_cfg
@@ -204,11 +214,10 @@ impl ProtocolExecutor for LdapExecutor {
                     .map(|p| ctx.interpolate(p))
                     .filter(|p| !p.is_empty())
                     .ok_or_else(|| {
-                        anyhow!(
+                        ConnectorError::config(format!(
                             "LDAP step '{}' with operation '{}' requires 'ldap.password'",
-                            step.name,
-                            operation
-                        )
+                            step.name, operation
+                        ))
                     })?;
 
                 let direct_dn = ldap_cfg
@@ -220,17 +229,19 @@ impl ProtocolExecutor for LdapExecutor {
                 let target_dn = if let Some(dn) = direct_dn {
                     dn
                 } else {
-                    let base_dn = resolve_base_dn(ldap_cfg, &settings, &parsed_url, ctx)?;
-                    let scope = parse_scope(ldap_cfg.and_then(|l| l.scope.as_deref()), ctx)?;
+                    let base_dn = resolve_base_dn(ldap_cfg, &settings, &parsed_url, ctx)
+                        .map_err(|e| ConnectorError::config(e.to_string()))?;
+                    let scope = parse_scope(ldap_cfg.and_then(|l| l.scope.as_deref()), ctx)
+                        .map_err(|e| ConnectorError::config(e.to_string()))?;
                     let filter = ldap_cfg
                         .and_then(|l| l.filter.as_deref())
                         .map(|f| ctx.interpolate(f))
                         .filter(|f| !f.is_empty())
                         .ok_or_else(|| {
-                            anyhow!(
+                            ConnectorError::config(format!(
                                 "LDAP authenticate step '{}' requires 'ldap.user_dn' or 'ldap.filter'",
                                 step.name
-                            )
+                            ))
                         })?;
 
                     let dn_attr = ldap_cfg
@@ -238,7 +249,9 @@ impl ProtocolExecutor for LdapExecutor {
                         .map(|a| ctx.interpolate(a));
                     let lookup_attrs: Vec<String> = dn_attr.iter().cloned().collect();
 
-                    let pool = get_or_build_pool(&parsed_url, &settings, &conn_settings).await?;
+                    let pool = get_or_build_pool(&parsed_url, &settings, &conn_settings)
+                        .await
+                        .map_err(|e| classify_anyhow_error("ldap", e))?;
                     let matches = collect_search_entries_pooled(
                         &pool,
                         &base_dn,
@@ -248,7 +261,8 @@ impl ProtocolExecutor for LdapExecutor {
                         None,
                         settings.timeout,
                     )
-                    .await?;
+                    .await
+                    .map_err(|e| classify_anyhow_error("ldap", e))?;
 
                     match matches {
                         Ok(entries) if entries.is_empty() => {
@@ -275,10 +289,10 @@ impl ProtocolExecutor for LdapExecutor {
                                     .and_then(|v| v.as_str())
                                     .map(str::to_string)
                                     .ok_or_else(|| {
-                                        anyhow!(
+                                        ConnectorError::config(format!(
                                             "Configured dn_attribute '{}' missing on entry",
                                             attr
-                                        )
+                                        ))
                                     })?
                             } else {
                                 entry
@@ -286,7 +300,9 @@ impl ProtocolExecutor for LdapExecutor {
                                     .and_then(|v| v.as_str())
                                     .map(str::to_string)
                                     .ok_or_else(|| {
-                                        anyhow!("LDAP search entry did not contain 'dn'")
+                                        ConnectorError::config(
+                                            "LDAP search entry did not contain 'dn'",
+                                        )
                                     })?
                             }
                         }
@@ -302,7 +318,9 @@ impl ProtocolExecutor for LdapExecutor {
                                 &matched_dn,
                             ));
                         }
-                        Err(SearchOutcome::Transport(err)) => return Err(err),
+                        Err(SearchOutcome::Transport(err)) => {
+                            return Err(classify_anyhow_error("ldap", err));
+                        }
                     }
                 };
 
@@ -315,11 +333,16 @@ impl ProtocolExecutor for LdapExecutor {
                     start,
                 )
                 .await
+                .map_err(|e| classify_anyhow_error("ldap", e))
             }
             "ping" => {
-                let pool = resolve_ldap_pool(ctx, &parsed_url, &settings, &conn_settings).await?;
+                let pool = resolve_ldap_pool(ctx, &parsed_url, &settings, &conn_settings)
+                    .await
+                    .map_err(|e| classify_anyhow_error("ldap", e))?;
                 let start = Instant::now();
-                let _client = borrow_pooled_client(&pool, settings.timeout).await?;
+                let _client = borrow_pooled_client(&pool, settings.timeout)
+                    .await
+                    .map_err(|e| classify_anyhow_error("ldap", e))?;
                 let latency_ms = start.elapsed().as_millis() as u64;
                 let body_json = json!({
                     "ok": true,
@@ -337,7 +360,10 @@ impl ProtocolExecutor for LdapExecutor {
                     body_bytes: None,
                 })
             }
-            other => Err(anyhow!("Unsupported LDAP operation '{}'", other)),
+            other => Err(ConnectorError::config(format!(
+                "Unsupported LDAP operation '{}'",
+                other
+            ))),
         }
     }
 }

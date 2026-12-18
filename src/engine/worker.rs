@@ -5,10 +5,11 @@ use crate::dsl::dsl_parser::{
 use crate::engine::circuit_breaker::{FailureClass, SystemFailureCircuitBreaker, classify_failure};
 use crate::engine::config::parse_duration;
 use crate::engine::context::{
-    VuContext, compute_context_diff, is_sensitive_key, redact_json_value, redact_map,
-    traverse_json_path,
+    VuContext, compute_context_diff, is_sensitive_key, redact_json_value,
+    redact_json_value_and_text, redact_map, scrub_secret_substrings, traverse_json_path,
 };
 use crate::engine::data_source::{DataSourceRegistry, SeedOutcome};
+use crate::engine::error::{ConnectorError, ConnectorResult, classify_anyhow_error};
 use crate::engine::ldap::LdapExecutor;
 use crate::engine::pool::{PlanProfileDefaults, PoolManager};
 use crate::engine::protocol::{
@@ -26,7 +27,9 @@ use crate::engine::validate_expr::{
     rule_mentions_response_status,
 };
 use crate::metrics::StepTelemetryCollector;
-use crate::profiles::ResolvedVariables;
+use crate::profiles::{
+    ResolvedVariables, redact_bearer_and_basic, redact_text_secrets, redact_url_credentials,
+};
 use anyhow::{Result, anyhow};
 use chrono::Utc;
 use std::collections::{HashMap, VecDeque};
@@ -398,10 +401,18 @@ impl VuWorker {
     ) -> Result<StepStatus> {
         let mut req_none = None;
         let mut resp_none = None;
-        sanitize_trace_and_status(ctx, &mut status, &mut req_none, &mut resp_none, None);
+        sanitize_trace_and_status(
+            ctx,
+            &mut status,
+            &mut req_none,
+            &mut resp_none,
+            &mut [],
+            None,
+        );
         let vars = ctx.redacted_variables();
         let failure_class = matches!(status, StepStatus::Failed(_))
             .then(|| FailureClass::Business.as_str().to_string());
+        let error_kind = matches!(status, StepStatus::Failed(_)).then(|| "business".to_string());
         let result = StepResult {
             run_id: self.plan.run_id.clone(),
             vu_id: self.vu_id,
@@ -411,6 +422,7 @@ impl VuWorker {
             retry_attempt: 1,
             status: status.clone(),
             failure_class,
+            error_kind,
             poll_diagnostics: None,
             latency_ms: 0,
             executed_at: Utc::now(),
@@ -507,6 +519,7 @@ impl VuWorker {
             connection: self.plan.config.connection.clone(),
             auth_profile: self.plan.config.auth_profile.clone(),
             tls_profile: self.plan.config.tls_profile.clone(),
+            isolated_client: self.plan.config.isolated_client,
         };
         context.pool_manager = self.pool_manager.clone();
         context.data_sources = self.data_sources.clone();
@@ -1086,20 +1099,29 @@ impl VuWorker {
                 break;
             }
 
+            let trace_mode_off = self.plan.config.trace_mode == "off";
             let start = Utc::now();
-            let context_before = ctx.redacted_variables();
-            let outcome = self
+            let context_before = if trace_mode_off {
+                HashMap::new()
+            } else {
+                ctx.redacted_variables()
+            };
+            let mut outcome = self
                 .execute_single_attempt(step_def, step_timeout, ctx)
                 .await;
 
             let latency_ms = (Utc::now() - start).num_milliseconds().max(0) as u64;
-            let context_after = ctx.redacted_variables();
-            let context_diff = compute_context_diff(&context_before, &context_after);
-
             let include_payloads = match self.plan.config.trace_mode.as_str() {
                 "full" => true,
                 "failures_only" => matches!(outcome.status, StepStatus::Failed(_)),
                 _ => false,
+            };
+            let (context_before, context_after, context_diff) = if include_payloads {
+                let after = ctx.redacted_variables();
+                let diff = compute_context_diff(&context_before, &after);
+                (context_before, after, diff)
+            } else {
+                (HashMap::new(), HashMap::new(), HashMap::new())
             };
 
             let mut status = outcome.status;
@@ -1115,21 +1137,33 @@ impl VuWorker {
             } else {
                 None
             };
-            sanitize_trace_and_status(ctx, &mut status, &mut req_trace, &mut resp_trace, None);
+            sanitize_trace_and_status(
+                ctx,
+                &mut status,
+                &mut req_trace,
+                &mut resp_trace,
+                &mut outcome.validations,
+                None,
+            );
             let failure_class = if let StepStatus::Failed(reason) = &status {
                 let proto = request_protocol.as_deref().unwrap_or("unknown");
-                let class = classify_failure(
-                    outcome.is_transport_error,
-                    proto,
-                    outcome.http_status,
-                    reason,
-                );
+                let class = outcome.failure_class_override.unwrap_or_else(|| {
+                    classify_failure(
+                        outcome.is_transport_error,
+                        proto,
+                        outcome.http_status,
+                        reason,
+                    )
+                });
                 self.last_failure_class = Some(class);
                 Some(class.as_str().to_string())
             } else {
                 self.last_failure_class = None;
                 None
             };
+            let error_kind = matches!(status, StepStatus::Failed(_))
+                .then(|| outcome.error_kind.map(str::to_string))
+                .flatten();
             let result = StepResult {
                 run_id: self.plan.run_id.clone(),
                 vu_id: self.vu_id,
@@ -1139,6 +1173,7 @@ impl VuWorker {
                 retry_attempt: attempt,
                 status: status.clone(),
                 failure_class,
+                error_kind,
                 poll_diagnostics: None,
                 latency_ms,
                 executed_at: Utc::now(),
@@ -1164,7 +1199,7 @@ impl VuWorker {
             let retry_allowed = !outcome.non_retryable
                 && match step_def.retry.as_ref().and_then(|r| r.retry_on.as_ref()) {
                     Some(codes) => {
-                        outcome.is_transport_error
+                        outcome.is_retryable_error
                             || outcome.http_status.is_some_and(|s| codes.contains(&s))
                     }
                     None => true,
@@ -1173,16 +1208,21 @@ impl VuWorker {
                 break;
             }
 
-            let delay = if within_duration.is_some() {
-                Duration::from_millis(500)
-            } else if let Some(retry) = &step_def.retry {
+            let delay = if let Some(retry) = &step_def.retry
+                && (within_duration.is_none() || retry.delay.is_some() || retry.backoff.is_some())
+            {
                 compute_retry_delay(retry, attempt)
+            } else if within_duration.is_some() {
+                Duration::from_millis(500)
             } else {
                 Duration::from_millis(0)
             };
 
-            if delay.as_millis() > 0 {
-                sleep(delay).await;
+            if delay.as_millis() > 0 && self.sleep_cancellable(delay).await {
+                break;
+            }
+            if self.is_cancelled() || self.deadline_expired() {
+                break;
             }
 
             if within_duration.is_none() && attempt >= max_attempts {
@@ -1203,7 +1243,8 @@ impl VuWorker {
         step_def: &'a Step,
         step_timeout: Duration,
         ctx: &mut VuContext,
-    ) -> std::result::Result<(&'a str, bool, Result<ProtocolResponse>), Box<AttemptOutcome>> {
+    ) -> std::result::Result<(&'a str, bool, ConnectorResult<ProtocolResponse>), Box<AttemptOutcome>>
+    {
         let mock_strategy = self.plan.config.mock_strategy.as_str();
         let has_protocol = step_def.protocol.is_some();
         let has_script = step_def.script.is_some();
@@ -1216,7 +1257,11 @@ impl VuWorker {
                     .await
                 {
                     Ok(res) => res,
-                    Err(_) => Err(anyhow!("Step timeout of {:?} exceeded", step_timeout)),
+                    Err(_) => Err(ConnectorError::timeout(
+                        "script",
+                        Some(step_timeout),
+                        format!("Step timeout of {:?} exceeded", step_timeout),
+                    )),
                 };
             return Ok(("script", false, res));
         }
@@ -1244,7 +1289,10 @@ impl VuWorker {
                         tracked_metric: None,
                         http_status: None,
                         is_transport_error: false,
-                        non_retryable: false,
+                        is_retryable_error: false,
+                        non_retryable: true,
+                        error_kind: Some("config"),
+                        failure_class_override: Some(FailureClass::Business),
                     }));
                 }
                 true
@@ -1256,6 +1304,7 @@ impl VuWorker {
 
         let raw_protocol = step_def.protocol.as_deref().unwrap_or("unknown");
         let resolved_protocol = resolve_protocol_name(raw_protocol, step_def);
+        let static_protocol = static_protocol_label(resolved_protocol);
 
         if !use_mock && step_def.protocol.is_none() {
             return Err(Box::new(AttemptOutcome {
@@ -1266,7 +1315,10 @@ impl VuWorker {
                 tracked_metric: None,
                 http_status: None,
                 is_transport_error: false,
-                non_retryable: false,
+                is_retryable_error: false,
+                non_retryable: true,
+                error_kind: Some("config"),
+                failure_class_override: Some(FailureClass::Business),
             }));
         }
 
@@ -1287,23 +1339,34 @@ impl VuWorker {
                 tracked_metric: None,
                 http_status: None,
                 is_transport_error: false,
+                is_retryable_error: false,
                 non_retryable: true,
+                error_kind: Some("config"),
+                failure_class_override: Some(FailureClass::Business),
             }));
         }
 
         if kafka_observe::is_observe(step_def) {
             let res = if use_mock {
                 async {
-                    let (duration, _) = kafka_observe::window(step_def)?;
+                    let (duration, _) = kafka_observe::window(step_def)
+                        .map_err(|e| ConnectorError::config(e.to_string()))?;
                     let response = tokio::time::timeout(duration, self.execute_mock(step_def, ctx))
                         .await
-                        .map_err(|_| anyhow!("observe window expired"))??;
+                        .map_err(|_| {
+                            ConnectorError::timeout(
+                                static_protocol,
+                                Some(duration),
+                                "observe window expired",
+                            )
+                        })?
+                        .map_err(|e| classify_anyhow_error(static_protocol, e))?;
                     kafka_observe::mock(step_def, ctx, response)
                 }
                 .await
             } else {
                 tokio::select! {
-                    _=self.cancellation.cancelled()=>Err(anyhow!("observe cancelled")),
+                    _=self.cancellation.cancelled()=>Err(ConnectorError::cancelled("observe cancelled")),
                     result=kafka_observe::execute(step_def,ctx,&self.cancellation)=>result,
                 }
             };
@@ -1312,8 +1375,12 @@ impl VuWorker {
         if use_mock {
             let res =
                 match tokio::time::timeout(step_timeout, self.execute_mock(step_def, ctx)).await {
-                    Ok(res) => res,
-                    Err(_) => Err(anyhow!("Step timeout of {:?} exceeded", step_timeout)),
+                    Ok(res) => res.map_err(|e| classify_anyhow_error(static_protocol, e)),
+                    Err(_) => Err(ConnectorError::timeout(
+                        static_protocol,
+                        Some(step_timeout),
+                        format!("Step timeout of {:?} exceeded", step_timeout),
+                    )),
                 };
             Ok((resolved_protocol, true, res))
         } else {
@@ -1326,12 +1393,19 @@ impl VuWorker {
                     "cassandra" => CassandraExecutor.execute(step_def, ctx).await,
                     "kafka" | "eventhub" => KafkaExecutor.execute(step_def, ctx).await,
                     "script" => ScriptExecutor.execute(step_def, ctx).await,
-                    other => Err(anyhow!("Unsupported protocol: {}", other)),
+                    other => Err(ConnectorError::config(format!(
+                        "Unsupported protocol: {}",
+                        other
+                    ))),
                 }
             };
             let res = match tokio::time::timeout(step_timeout, fut).await {
                 Ok(res) => res,
-                Err(_) => Err(anyhow!("Step timeout of {:?} exceeded", step_timeout)),
+                Err(_) => Err(ConnectorError::timeout(
+                    static_protocol,
+                    Some(step_timeout),
+                    format!("Step timeout of {:?} exceeded", step_timeout),
+                )),
             };
             Ok((resolved_protocol, false, res))
         }
@@ -1372,6 +1446,7 @@ impl VuWorker {
             Some(request_trace),
             None,
             Vec::new(),
+            None,
             None,
             None,
             context_before,
@@ -1420,6 +1495,7 @@ impl VuWorker {
         let mut last_transport_error: Option<String> = None;
         let mut last_status_code: Option<u16> = None;
         let mut last_poll_failure_class: Option<FailureClass> = None;
+        let mut last_poll_error_kind: Option<&'static str> = None;
         let mut terminated_by = PollTerminationLimit::WithinTimeout;
         let mut attempts_run: u32 = 0;
 
@@ -1458,6 +1534,11 @@ impl VuWorker {
                 Err(early) => {
                     let latency_ms = poll_start.elapsed().as_millis() as u64;
                     let context_after = ctx.redacted_variables();
+                    self.last_failure_class = Some(
+                        early
+                            .failure_class_override
+                            .unwrap_or(FailureClass::Business),
+                    );
                     self.persist_step_result(
                         ctx,
                         task,
@@ -1468,6 +1549,7 @@ impl VuWorker {
                         early.response,
                         early.validations,
                         early.tracked_metric,
+                        early.error_kind,
                         None,
                         initial_context_before,
                         context_after,
@@ -1483,12 +1565,15 @@ impl VuWorker {
             }
 
             match exec_outcome {
-                Err(e) => {
-                    let msg = e.to_string();
-                    if msg.starts_with(STRICT_UNRESOLVED_PREFIX) {
+                Err(err) => {
+                    let msg = err.to_string();
+                    let class = err.failure_class();
+                    let kind = err.kind_label();
+                    if !err.is_retryable() {
                         let latency_ms = poll_start.elapsed().as_millis() as u64;
                         let status = StepStatus::Failed(msg);
                         let context_after = ctx.redacted_variables();
+                        self.last_failure_class = Some(class);
                         self.persist_step_result(
                             ctx,
                             task,
@@ -1499,6 +1584,7 @@ impl VuWorker {
                             None,
                             Vec::new(),
                             None,
+                            Some(kind),
                             None,
                             initial_context_before,
                             context_after,
@@ -1508,12 +1594,8 @@ impl VuWorker {
                     last_request = Some(request_trace);
                     last_response = None;
                     last_validations = Vec::new();
-                    last_poll_failure_class = Some(classify_failure(
-                        !msg.starts_with("Unresolved variable(s) in strict mode:"),
-                        resolved_protocol_label,
-                        None,
-                        &msg,
-                    ));
+                    last_poll_failure_class = Some(class);
+                    last_poll_error_kind = Some(kind);
                     last_observed_state = PollObservedState::NoResponse;
                     last_observed_value = None;
                     last_status_code = None;
@@ -1558,6 +1640,7 @@ impl VuWorker {
                         let latency_ms = poll_start.elapsed().as_millis() as u64;
                         let status = StepStatus::Failed(fatal);
                         let context_after = ctx.redacted_variables();
+                        self.last_failure_class = Some(FailureClass::Business);
                         self.persist_step_result(
                             ctx,
                             task,
@@ -1568,6 +1651,7 @@ impl VuWorker {
                             Some(response_trace),
                             until_eval.validations,
                             None,
+                            Some("config"),
                             None,
                             initial_context_before,
                             context_after,
@@ -1603,6 +1687,8 @@ impl VuWorker {
                             has_status_validation,
                         );
 
+                        let has_first_fatal = first_fatal.is_some();
+                        let has_first_failed_rule = first_failed_rule.is_some();
                         let mut status = if let Some(err) = first_fatal {
                             StepStatus::Failed(err)
                         } else if let Some(err) = status_error {
@@ -1647,6 +1733,18 @@ impl VuWorker {
                         } else {
                             None
                         };
+                        let poll_error_kind = if matches!(status, StepStatus::Failed(_)) {
+                            let is_sys = self.last_failure_class == Some(FailureClass::System);
+                            classify_response_error_kind(
+                                &response,
+                                resolved_protocol_label,
+                                has_first_fatal,
+                                has_first_failed_rule,
+                                is_sys,
+                            )
+                        } else {
+                            None
+                        };
                         self.persist_step_result(
                             ctx,
                             task,
@@ -1657,6 +1755,7 @@ impl VuWorker {
                             Some(response_trace),
                             validations,
                             tracked_metric,
+                            poll_error_kind,
                             None,
                             initial_context_before,
                             context_after,
@@ -1665,6 +1764,7 @@ impl VuWorker {
                     }
 
                     last_poll_failure_class = Some(FailureClass::Business);
+                    last_poll_error_kind = Some("business");
                     last_failed_assertion = until_eval.first_failed_rule;
                     last_target_path = until_eval.first_failed_target_path;
                     last_status_code = Some(response.status_code);
@@ -1768,6 +1868,7 @@ impl VuWorker {
             last_response,
             last_validations,
             None,
+            last_poll_error_kind.or(Some("timeout")),
             Some(diagnostic),
             initial_context_before,
             context_after,
@@ -1785,19 +1886,25 @@ impl VuWorker {
         latency_ms: u64,
         request: Option<StepRequestTrace>,
         response: Option<StepResponseTrace>,
-        validations: Vec<ValidationResult>,
+        mut validations: Vec<ValidationResult>,
         tracked_metric: Option<TrackedMetricSample>,
+        error_kind: Option<&'static str>,
         mut poll_diagnostics: Option<PollTimeoutDiagnostic>,
         context_before: HashMap<String, String>,
         context_after: HashMap<String, String>,
     ) -> Result<()> {
-        let context_diff = compute_context_diff(&context_before, &context_after);
         let request_protocol = request.as_ref().map(|r| r.protocol.clone());
         self.observe_step_metric(task, request_protocol.as_deref(), &status, latency_ms);
         let include_payloads = match self.plan.config.trace_mode.as_str() {
             "full" => true,
             "failures_only" => matches!(status, StepStatus::Failed(_)),
             _ => false,
+        };
+        let (context_before, context_after, context_diff) = if include_payloads {
+            let diff = compute_context_diff(&context_before, &context_after);
+            (context_before, context_after, diff)
+        } else {
+            (HashMap::new(), HashMap::new(), HashMap::new())
         };
         let mut req_trace = if include_payloads { request } else { None };
         let mut resp_trace = if include_payloads { response } else { None };
@@ -1806,6 +1913,7 @@ impl VuWorker {
             &mut status,
             &mut req_trace,
             &mut resp_trace,
+            &mut validations,
             poll_diagnostics.as_mut(),
         );
         let failure_class = if matches!(status, StepStatus::Failed(_)) {
@@ -1814,6 +1922,9 @@ impl VuWorker {
         } else {
             None
         };
+        let error_kind = matches!(status, StepStatus::Failed(_))
+            .then(|| error_kind.map(str::to_string))
+            .flatten();
         let result = StepResult {
             run_id: self.plan.run_id.clone(),
             vu_id: self.vu_id,
@@ -1823,6 +1934,7 @@ impl VuWorker {
             retry_attempt,
             status,
             failure_class,
+            error_kind,
             poll_diagnostics,
             latency_ms,
             executed_at: Utc::now(),
@@ -1916,7 +2028,9 @@ impl VuWorker {
                     rule_eval.has_status_validation,
                 );
 
-                let mut non_retryable = rule_eval.first_fatal_error.is_some();
+                let has_fatal_rule = rule_eval.first_fatal_error.is_some();
+                let has_failed_rule = rule_eval.first_failed_rule.is_some();
+                let mut non_retryable = has_fatal_rule;
                 let mut status =
                     if let Some(reason) = response.meta.get("failure").and_then(|v| v.as_str()) {
                         StepStatus::Failed(reason.to_owned())
@@ -1965,6 +2079,27 @@ impl VuWorker {
                     redact_json_value(resp_body);
                 }
 
+                let (error_kind, failure_class_override, is_retryable_error) =
+                    if let StepStatus::Failed(ref reason) = status {
+                        let class = classify_failure(
+                            false,
+                            resolved_protocol_label,
+                            Some(response.status_code),
+                            reason,
+                        );
+                        let is_system = class == FailureClass::System;
+                        let kind = classify_response_error_kind(
+                            &response,
+                            resolved_protocol_label,
+                            has_fatal_rule || reason.starts_with(STRICT_UNRESOLVED_PREFIX),
+                            has_failed_rule,
+                            is_system,
+                        );
+                        (kind, Some(class), is_system)
+                    } else {
+                        (None, None, false)
+                    };
+
                 AttemptOutcome {
                     status,
                     request: Some(request_trace),
@@ -1972,21 +2107,29 @@ impl VuWorker {
                     validations: rule_eval.validations,
                     tracked_metric,
                     http_status: Some(response.status_code),
-                    is_transport_error: false,
+                    is_transport_error: failure_class_override == Some(FailureClass::System),
+                    is_retryable_error,
                     non_retryable,
+                    error_kind,
+                    failure_class_override,
                 }
             }
-            Err(e) => {
+            Err(err) => {
                 if let Some(req_body) = request_trace.body.as_mut() {
                     redact_json_value(req_body);
                 }
-                let err_msg = e.to_string();
-                let is_strict = err_msg.starts_with(STRICT_UNRESOLVED_PREFIX);
+                let class = err.failure_class();
+                let kind = err.kind_label();
+                let retryable = err.is_retryable();
+                let err_msg = redact_text_secrets(&err.to_string(), &ctx.secret_values);
+                let scrubbed_chain = redact_text_secrets(&format!("{err:#}"), &ctx.secret_values);
                 tracing::warn!(
                     step_name = %step_def.name,
                     protocol = resolved_protocol_label,
-                    error = %format!("{e:#}"),
-                    "step attempt transport error"
+                    error_kind = kind,
+                    failure_class = class.as_str(),
+                    error = %scrubbed_chain,
+                    "step attempt failed"
                 );
                 AttemptOutcome {
                     status: StepStatus::Failed(err_msg),
@@ -1995,8 +2138,11 @@ impl VuWorker {
                     validations: Vec::new(),
                     tracked_metric: None,
                     http_status: None,
-                    is_transport_error: !is_strict,
-                    non_retryable: is_strict,
+                    is_transport_error: class == FailureClass::System,
+                    is_retryable_error: retryable,
+                    non_retryable: !retryable,
+                    error_kind: Some(kind),
+                    failure_class_override: Some(class),
                 }
             }
         }
@@ -2234,12 +2380,15 @@ impl VuWorker {
             &mut overall_status,
             &mut req_none,
             &mut resp_none,
+            &mut [],
             None,
         );
         let context_after = ctx.redacted_variables();
         let context_diff = compute_context_diff(&context_before, &context_after);
         let failure_class = matches!(overall_status, StepStatus::Failed(_))
             .then(|| FailureClass::Business.as_str().to_string());
+        let error_kind =
+            matches!(overall_status, StepStatus::Failed(_)).then(|| "business".to_string());
         let result = StepResult {
             run_id: self.plan.run_id.clone(),
             vu_id: self.vu_id,
@@ -2249,6 +2398,7 @@ impl VuWorker {
             retry_attempt: 1,
             status: overall_status.clone(),
             failure_class,
+            error_kind,
             poll_diagnostics: None,
             latency_ms,
             executed_at: Utc::now(),
@@ -2369,6 +2519,7 @@ impl VuWorker {
                     body: inline.body.clone(),
                     expected_status: inline.expected_status.clone(),
                     fail_on_http_error: inline.fail_on_http_error,
+                    isolated_client: inline.isolated_client,
                     topic: None,
                     message: inline.message.clone(),
                     mode: None,
@@ -2431,7 +2582,65 @@ struct AttemptOutcome {
     tracked_metric: Option<TrackedMetricSample>,
     http_status: Option<u16>,
     is_transport_error: bool,
+    is_retryable_error: bool,
     non_retryable: bool,
+    error_kind: Option<&'static str>,
+    failure_class_override: Option<FailureClass>,
+}
+
+fn static_protocol_label(protocol: &str) -> &'static str {
+    match protocol.trim().to_ascii_lowercase().as_str() {
+        "http" => "http",
+        "https" => "https",
+        "grpc" => "grpc",
+        "ldap" => "ldap",
+        "postgres" => "postgres",
+        "cassandra" => "cassandra",
+        "kafka" => "kafka",
+        "eventhub" => "eventhub",
+        "script" => "script",
+        _ => "unknown",
+    }
+}
+
+fn classify_response_error_kind(
+    response: &ProtocolResponse,
+    protocol: &str,
+    has_fatal_rule: bool,
+    has_failed_rule: bool,
+    is_system: bool,
+) -> Option<&'static str> {
+    if let Some(meta_kind) = response.meta.get("error_kind").and_then(|v| v.as_str()) {
+        return match meta_kind {
+            "transport" => Some("transport"),
+            "timeout" => Some("timeout"),
+            "rate_limited" => Some("rate_limited"),
+            "auth" => Some("auth"),
+            "tls" => Some("tls"),
+            "config" => Some("config"),
+            "protocol" => Some("protocol"),
+            "business" => Some("business"),
+            "cancelled" => Some("cancelled"),
+            _ => None,
+        };
+    }
+    if has_fatal_rule {
+        return Some("config");
+    }
+    if has_failed_rule {
+        return Some("business");
+    }
+    let proto = protocol.trim().to_ascii_lowercase();
+    if matches!(proto.as_str(), "http" | "https") && response.status_code == 429
+        || proto == "grpc" && response.status_code == 8
+    {
+        return Some("rate_limited");
+    }
+    if is_system {
+        Some("protocol")
+    } else {
+        Some("business")
+    }
 }
 
 fn push_str_findings(
@@ -3590,15 +3799,12 @@ fn is_sensitive_poll_path(path: Option<&str>) -> bool {
 }
 
 fn scrub_poll_diagnostic(ctx: &VuContext, diag: &mut PollTimeoutDiagnostic) {
-    if ctx.secret_values.is_empty() {
-        return;
-    }
-    diag.failed_assertion = ctx.scrub_secrets_in_str(&diag.failed_assertion);
+    diag.failed_assertion = redact_text_secrets(&diag.failed_assertion, &ctx.secret_values);
     if let Some(val) = &mut diag.last_observed_value {
-        *val = ctx.scrub_secrets_in_str(val);
+        *val = redact_text_secrets(val, &ctx.secret_values);
     }
     if let Some(err) = &mut diag.last_error {
-        *err = ctx.scrub_secrets_in_str(err);
+        *err = redact_text_secrets(err, &ctx.secret_values);
     }
 }
 
@@ -3670,34 +3876,46 @@ fn sanitize_trace_and_status(
     status: &mut StepStatus,
     request: &mut Option<StepRequestTrace>,
     response: &mut Option<StepResponseTrace>,
+    validations: &mut [ValidationResult],
     poll_diagnostics: Option<&mut PollTimeoutDiagnostic>,
 ) {
-    if ctx.secret_values.is_empty() {
-        return;
-    }
     if let StepStatus::Failed(reason) = status {
-        *reason = ctx.scrub_secrets_in_str(reason);
+        *reason = redact_text_secrets(reason, &ctx.secret_values);
+    }
+    for v in validations {
+        // Avoid generic key=value regex on DSL rule expressions (e.g. `json.token == "ok"`).
+        let scrubbed = scrub_secret_substrings(&v.rule, &ctx.secret_values);
+        let scrubbed = redact_url_credentials(&scrubbed);
+        v.rule = redact_bearer_and_basic(&scrubbed);
     }
     if let Some(diag) = poll_diagnostics {
         scrub_poll_diagnostic(ctx, diag);
     }
     if let Some(req) = request {
         if let Some(target) = &mut req.target {
-            *target = ctx.scrub_secrets_in_str(target);
+            *target = redact_text_secrets(target, &ctx.secret_values);
         }
-        for v in req.headers.values_mut() {
-            *v = ctx.scrub_secrets_in_str(v);
+        for (k, v) in req.headers.iter_mut() {
+            if is_sensitive_key(k) {
+                *v = "[REDACTED]".to_string();
+            } else {
+                *v = redact_text_secrets(v, &ctx.secret_values);
+            }
         }
         if let Some(body) = &mut req.body {
-            ctx.scrub_secrets_in_json(body);
+            redact_json_value_and_text(body, &ctx.secret_values);
         }
     }
     if let Some(resp) = response {
-        for v in resp.headers.values_mut() {
-            *v = ctx.scrub_secrets_in_str(v);
+        for (k, v) in resp.headers.iter_mut() {
+            if is_sensitive_key(k) {
+                *v = "[REDACTED]".to_string();
+            } else {
+                *v = redact_text_secrets(v, &ctx.secret_values);
+            }
         }
         if let Some(body) = &mut resp.body {
-            ctx.scrub_secrets_in_json(body);
+            redact_json_value_and_text(body, &ctx.secret_values);
         }
     }
 }

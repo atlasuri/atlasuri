@@ -550,14 +550,7 @@ fn is_preserve_sentinel(value: &str) -> bool {
 }
 
 fn is_sensitive_header_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.contains("authorization")
-        || lower.contains("token")
-        || lower.contains("secret")
-        || lower.contains("password")
-        || lower.contains("api-key")
-        || lower.contains("api_key")
-        || lower.contains("cookie")
+    crate::profiles::secret_value::is_sensitive_key_name(name)
 }
 
 fn mask_json_secrets(val: &mut serde_json::Value) -> bool {
@@ -612,7 +605,37 @@ fn restore_json_secrets(incoming: &mut serde_json::Value, existing: &serde_json:
     }
 }
 
+impl crate::profiles::secret_value::EnforceSecret for AuthProfile {
+    const SECRET_FIELDS: &'static [&'static str] =
+        &["token", "password", "client_secret", "key", "value"];
+}
+
 impl AuthProfile {
+    /// Rejects plaintext secrets in secret-bearing fields unless they use a reference (`env:`, `enc:`, `${...}`, `{{...}}`).
+    pub fn enforce_secret_references(&self) -> Result<(), ProfileError> {
+        use crate::profiles::secret_value::EnforceSecret;
+        let res = match self {
+            Self::Bearer { token } => Self::enforce_secret_refs([("token", token.as_str())]),
+            Self::Basic { password, .. } | Self::Credentials { password, .. } => {
+                Self::enforce_secret_refs([("password", password.as_str())])
+            }
+            Self::ApiKey { key, .. } => Self::enforce_secret_refs([("key", key.as_str())]),
+            Self::Oauth2ClientCredentials { client_secret, .. } => {
+                Self::enforce_secret_refs([("client_secret", client_secret.as_str())])
+            }
+            Self::TokenEndpoint { headers, .. } => {
+                let refs: Vec<(&str, &str)> = headers
+                    .iter()
+                    .flatten()
+                    .filter(|(k, _)| is_sensitive_header_name(k))
+                    .map(|(_, v)| ("value", v.as_str()))
+                    .collect();
+                Self::enforce_secret_refs(refs)
+            }
+        };
+        res.map_err(ProfileError::Validation)
+    }
+
     /// Validates structural correctness and required fields of this auth profile.
     pub fn validate(&self) -> Result<(), ProfileError> {
         match self {
@@ -898,7 +921,22 @@ impl fmt::Debug for TlsProfile {
     }
 }
 
+impl crate::profiles::secret_value::EnforceSecret for TlsProfile {
+    const SECRET_FIELDS: &'static [&'static str] = &["client_key_pem"];
+}
+
 impl TlsProfile {
+    /// Rejects plaintext inline `client_key_pem` unless it uses a secret reference (`env:`, `enc:`, `${...}`, `{{...}}`).
+    pub fn enforce_secret_references(&self) -> Result<(), ProfileError> {
+        use crate::profiles::secret_value::EnforceSecret;
+        let entries = self
+            .client_key_pem
+            .as_deref()
+            .into_iter()
+            .map(|v| ("client_key_pem", v));
+        Self::enforce_secret_refs(entries).map_err(ProfileError::Validation)
+    }
+
     /// Returns a secret-masked copy (redacting inline `client_key_pem`) and `has_secret`.
     #[must_use]
     pub fn masked(&self) -> (Self, bool) {
@@ -1022,7 +1060,7 @@ impl ConnectionProtocol {
 }
 
 /// Reusable connection profile combining endpoint settings, pool tuning, auth, and TLS.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectionProfile {
     pub protocol: ConnectionProtocol,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1084,6 +1122,68 @@ pub struct ConnectionProfile {
     pub nodes: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keyspace: Option<String>,
+}
+
+impl fmt::Debug for ConnectionProfile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redacted_headers: Option<HashMap<String, String>> = self.headers.as_ref().map(|m| {
+            m.iter()
+                .map(|(k, v)| {
+                    if is_sensitive_header_name(k) {
+                        (k.clone(), REDACTED_SENTINEL.to_string())
+                    } else {
+                        (
+                            k.clone(),
+                            crate::profiles::secret_value::redact_text_secrets(v, &[]),
+                        )
+                    }
+                })
+                .collect()
+        });
+        let redacted_metadata: Option<HashMap<String, String>> = self.metadata.as_ref().map(|m| {
+            m.iter()
+                .map(|(k, v)| {
+                    if is_sensitive_header_name(k) {
+                        (k.clone(), REDACTED_SENTINEL.to_string())
+                    } else {
+                        (
+                            k.clone(),
+                            crate::profiles::secret_value::redact_text_secrets(v, &[]),
+                        )
+                    }
+                })
+                .collect()
+        });
+        let redacted_url = self
+            .url
+            .as_deref()
+            .map(crate::profiles::secret_value::redact_url_credentials);
+
+        f.debug_struct("ConnectionProfile")
+            .field("protocol", &self.protocol)
+            .field("auth_profile", &self.auth_profile)
+            .field("auth", &self.auth)
+            .field("tls_profile", &self.tls_profile)
+            .field("tls", &self.tls)
+            .field("pool", &self.pool)
+            .field("base_url", &self.base_url)
+            .field("headers", &redacted_headers)
+            .field("timeout", &self.timeout)
+            .field("endpoint", &self.endpoint)
+            .field("metadata", &redacted_metadata)
+            .field("url", &redacted_url)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("database", &self.database)
+            .field("bind_dn", &self.bind_dn)
+            .field("base_dn", &self.base_dn)
+            .field("kafka", &self.kafka)
+            .field("brokers", &self.brokers)
+            .field("topic", &self.topic)
+            .field("nodes", &self.nodes)
+            .field("keyspace", &self.keyspace)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ConnectionProfile {

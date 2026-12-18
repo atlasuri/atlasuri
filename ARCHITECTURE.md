@@ -154,9 +154,10 @@
 - Receive work assignments from manager (`config.duration`, `config.iterations: N | until_eof`, and `data_sources[].repeat`)
 - Execute test steps (protocol requests, `loop.continue_on_failure`, and `do`-block sibling `on_failure`/`on_success` recovery)
 - Generate test data (faker, database sampling, headerless/headered zero-copy feeds)
-- Collect step-level metrics and enforce moving-window **System vs Business Failure Circuit Breaker** (`SystemFailureCircuitBreaker`, reporting `evento_circuit_breaker_trips_total` on outage trips)
+- Collect step-level metrics (`failure_class` and typed `error_kind`) and enforce moving-window **System vs Business Failure Circuit Breaker** (`SystemFailureCircuitBreaker`, classifying HTTP/Kafka/EventHub `5xx`, gRPC/LDAP server errors, and `transport`/`timeout`/`rate_limited` errors as `system`, reporting `evento_circuit_breaker_trips_total` on outage trips)
+- Enforce centralized secret redaction (`src/profiles/secret_value.rs`): `SecretString` (zeroized on drop, redacting `Debug`/`Display`/`Serialize`), `EnforceSecret` policy, canonical `SENSITIVE_KEY_FRAGMENTS`, and unconditional `sanitize_trace_and_status` scrubbing across URLs, headers, JSON/form/XML/SQL bodies, `validations`, `poll_diagnostics`, logs, panic messages, `failure_groups`, and stored replay YAML
 - Stream results back to manager
-- Handle step retries and error recovery
+- Handle cancellable step retries, `ConnectorError` fail-fast classification, and `on_failure` error recovery
 - Execute external scripts (Rhai, WASM / external adapters)
 
 **Deployment Models:**
@@ -200,12 +201,11 @@
 - **Custom protocols:** Plugin system
 
 **Interface Design:**
+All protocol executors (`HttpExecutor`, `GrpcExecutor`, `LdapExecutor`, `PostgresExecutor`, `CassandraExecutor`, `KafkaExecutor`, `ScriptExecutor`) implement `ProtocolExecutor` and return `ConnectorResult<ProtocolResponse>` (`src/engine/error.rs`), classifying failures into `transport`, `timeout`, `rate_limited`, `auth`, `tls`, `config`, `protocol`, `business`, or `cancelled`:
 ```rust
-trait ProtocolEngine {
-    async fn send_request(&self, request: ProtocolRequest) -> Result<ProtocolResponse>;
-    async fn observe(&self, observation: ObservationConfig) -> Result<ObservedEvent>;
-    fn collect_metrics(&self) -> Vec<Metric>;
-    fn protocol_name(&self) -> &str;
+#[async_trait]
+pub trait ProtocolExecutor {
+    async fn execute(&self, step: &Step, ctx: &mut VuContext) -> ConnectorResult<ProtocolResponse>;
 }
 ```
 

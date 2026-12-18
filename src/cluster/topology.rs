@@ -61,6 +61,7 @@ pub struct ManagerTopologyItem {
     pub grpc_addr: String,
     pub mode: String,
     pub version: String,
+    pub status: String,
     pub is_scheduler_leader: bool,
     pub liveness: NodeLiveness,
     pub heartbeat_age_secs: i64,
@@ -105,7 +106,10 @@ pub struct ClusterTopologyResponse {
 }
 
 fn worker_to_item(w: &WorkerRecord, now: DateTime<Utc>) -> WorkerTopologyItem {
-    let liveness = classify_node_liveness(w.last_heartbeat_at, now);
+    let mut liveness = classify_node_liveness(w.last_heartbeat_at, now);
+    if w.status.eq_ignore_ascii_case("offline") {
+        liveness = NodeLiveness::Offline;
+    }
     let availability_state = classify_worker_availability(w, now);
     let age = (now - w.last_heartbeat_at).num_seconds().max(0);
     let eff = if liveness == NodeLiveness::Offline
@@ -147,7 +151,10 @@ fn manager_to_item(
     workers: Vec<WorkerTopologyItem>,
     now: DateTime<Utc>,
 ) -> ManagerTopologyItem {
-    let liveness = classify_node_liveness(m.last_heartbeat_at, now);
+    let mut liveness = classify_node_liveness(m.last_heartbeat_at, now);
+    if m.status.eq_ignore_ascii_case("offline") {
+        liveness = NodeLiveness::Offline;
+    }
     let age = (now - m.last_heartbeat_at).num_seconds().max(0);
     ManagerTopologyItem {
         manager_id: m.manager_id.clone(),
@@ -156,6 +163,7 @@ fn manager_to_item(
         grpc_addr: m.grpc_addr.clone(),
         mode: m.mode.clone(),
         version: m.version.clone(),
+        status: m.status.clone(),
         is_scheduler_leader: m.is_scheduler_leader,
         liveness,
         heartbeat_age_secs: age,
@@ -225,7 +233,7 @@ pub async fn build_cluster_topology(
         let mut child_workers = grouped_workers.remove(&m.manager_id).unwrap_or_default();
         child_workers.sort_by(|a, b| a.worker_id.cmp(&b.worker_id));
         let item = manager_to_item(m, child_workers, now);
-        if item.liveness == NodeLiveness::Online {
+        if item.liveness == NodeLiveness::Online && !m.status.eq_ignore_ascii_case("offline") {
             managers_online += 1;
         }
         managers.push(item);
@@ -299,6 +307,7 @@ mod tests {
             grpc_addr: "127.0.0.1:50051".to_string(),
             mode: "standalone".to_string(),
             version: "0.4.7".to_string(),
+            status: if age_secs < 60 { "Online" } else { "Offline" }.to_string(),
             is_scheduler_leader: age_secs < 60,
             cpu_pct: 1.0,
             rss_mb: 50.0,
@@ -328,13 +337,31 @@ mod tests {
         };
 
         store.upsert_manager(&mk_mgr("mgr-live", 5)).await.unwrap();
-        store.upsert_manager(&mk_mgr("mgr-recent-offline", 3600)).await.unwrap();
-        store.upsert_manager(&mk_mgr("mgr-old-dead", 86_401)).await.unwrap();
+        store
+            .upsert_manager(&mk_mgr("mgr-recent-offline", 3600))
+            .await
+            .unwrap();
+        store
+            .upsert_manager(&mk_mgr("mgr-old-dead", 86_401))
+            .await
+            .unwrap();
 
-        store.upsert_worker(&mk_wkr("w-live", "mgr-live", 5)).await.unwrap();
-        store.upsert_worker(&mk_wkr("w-recent-offline", "mgr-recent-offline", 3600)).await.unwrap();
-        store.upsert_worker(&mk_wkr("w-old-dead", "mgr-old-dead", 86_401)).await.unwrap();
-        store.upsert_worker(&mk_wkr("w-old-orphan", "missing", 90_000)).await.unwrap();
+        store
+            .upsert_worker(&mk_wkr("w-live", "mgr-live", 5))
+            .await
+            .unwrap();
+        store
+            .upsert_worker(&mk_wkr("w-recent-offline", "mgr-recent-offline", 3600))
+            .await
+            .unwrap();
+        store
+            .upsert_worker(&mk_wkr("w-old-dead", "mgr-old-dead", 86_401))
+            .await
+            .unwrap();
+        store
+            .upsert_worker(&mk_wkr("w-old-orphan", "missing", 90_000))
+            .await
+            .unwrap();
 
         let topo = build_cluster_topology(&store, now).await.expect("topology");
         assert_eq!(topo.summary.managers_online, 1);
@@ -343,7 +370,11 @@ mod tests {
         assert_eq!(topo.summary.workers_total, 2);
         assert_eq!(topo.managers.len(), 2);
         assert!(topo.managers.iter().any(|m| m.manager_id == "mgr-live"));
-        assert!(topo.managers.iter().any(|m| m.manager_id == "mgr-recent-offline"));
+        assert!(
+            topo.managers
+                .iter()
+                .any(|m| m.manager_id == "mgr-recent-offline")
+        );
         assert!(!topo.managers.iter().any(|m| m.manager_id == "mgr-old-dead"));
         assert!(topo.unassigned_workers.is_empty());
     }

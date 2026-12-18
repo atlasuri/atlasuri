@@ -203,6 +203,14 @@ function StepCard({
             <Badge variant={skipped ? 'secondary' : isFailed ? 'destructive' : 'success'}>
               {skipped ? 'Skipped' : isFailed ? 'Failed' : 'Success'}
             </Badge>
+            {isFailed && result.failure_class && (
+              <Badge variant={result.failure_class === 'system' ? 'warning' : 'outline'}>
+                {result.failure_class}
+              </Badge>
+            )}
+            {isFailed && result.error_kind && (
+              <Badge variant="secondary">{result.error_kind}</Badge>
+            )}
             {result.retry_attempt > 1 && (
               <Badge variant="outline">Attempt #{result.retry_attempt}</Badge>
             )}

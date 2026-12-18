@@ -36,6 +36,44 @@ impl reqwest::cookie::CookieStore for ResettableCookieJar {
     }
 }
 
+tokio::task_local! {
+    static CURRENT_VU_COOKIE_JAR: Arc<ResettableCookieJar>;
+}
+
+/// Cookie store delegating to the active VU's task-local [`ResettableCookieJar`].
+///
+/// Allows a worker-shared `reqwest::Client` (and its underlying hyper connection pool)
+/// to isolate cookies per Virtual User across concurrent tasks and HTTP redirects.
+#[derive(Debug, Default)]
+pub struct TaskLocalCookieStore;
+
+impl reqwest::cookie::CookieStore for TaskLocalCookieStore {
+    fn set_cookies(
+        &self,
+        cookie_headers: &mut dyn Iterator<Item = &reqwest::header::HeaderValue>,
+        url: &url::Url,
+    ) {
+        let _ = CURRENT_VU_COOKIE_JAR.try_with(|jar| {
+            jar.set_cookies(cookie_headers, url);
+        });
+    }
+
+    fn cookies(&self, url: &url::Url) -> Option<reqwest::header::HeaderValue> {
+        CURRENT_VU_COOKIE_JAR
+            .try_with(|jar| jar.cookies(url))
+            .ok()
+            .flatten()
+    }
+}
+
+/// Executes `fut` with `jar` bound as the active VU's task-local cookie jar.
+pub async fn with_vu_cookie_jar<F, T>(jar: Arc<ResettableCookieJar>, fut: F) -> T
+where
+    F: std::future::Future<Output = T>,
+{
+    CURRENT_VU_COOKIE_JAR.scope(jar, fut).await
+}
+
 #[derive(Clone, Default, Debug)]
 pub struct ProtocolClients {
     pub http: Option<reqwest::Client>,
@@ -50,7 +88,7 @@ pub struct ProtocolClients {
 }
 
 /// Context holds the variables extracted and manipulated by a Virtual User (VU) during a test run.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone)]
 pub struct VuContext {
     pub vu_id: u32,
     pub run_id: String,
@@ -75,6 +113,18 @@ pub struct VuContext {
     pub clients: ProtocolClients,
     #[serde(skip)]
     pub observe_anchors: HashMap<String, super::kafka_observe::ObserveAnchor>,
+}
+
+impl std::fmt::Debug for VuContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VuContext")
+            .field("vu_id", &self.vu_id)
+            .field("run_id", &self.run_id)
+            .field("variables", &self.redacted_variables())
+            .field("secret_variable_names", &self.secret_variable_names)
+            .field("secret_values_count", &self.secret_values.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Replaces all non-empty secret substrings in `input` with `"[REDACTED]"`.
@@ -113,31 +163,37 @@ pub fn scrub_secret_substrings_in_json(val: &mut serde_json::Value, secret_value
 }
 
 pub(crate) fn is_sensitive_key(key: &str) -> bool {
-    let lower = key.to_ascii_lowercase();
-    SENSITIVE_KEY_FRAGMENTS
-        .iter()
-        .any(|frag| lower.contains(frag))
+    crate::profiles::secret_value::is_sensitive_key_name(key)
 }
 
-/// Recursively masks sensitive JSON object fields (passwords, tokens, secrets, auth headers, cookies).
-pub fn redact_json_value(val: &mut serde_json::Value) {
+/// Recursively masks sensitive JSON object fields and scrubs secret patterns inside string leaves.
+pub fn redact_json_value_and_text(val: &mut serde_json::Value, secret_values: &[String]) {
     match val {
         serde_json::Value::Object(map) => {
             for (k, child) in map.iter_mut() {
                 if is_sensitive_key(k) {
                     *child = serde_json::Value::String("[REDACTED]".to_string());
                 } else {
-                    redact_json_value(child);
+                    redact_json_value_and_text(child, secret_values);
                 }
             }
         }
         serde_json::Value::Array(items) => {
             for item in items.iter_mut() {
-                redact_json_value(item);
+                redact_json_value_and_text(item, secret_values);
             }
         }
-        _ => {}
+        serde_json::Value::String(s) => {
+            *s = crate::profiles::secret_value::redact_text_secrets(s, secret_values);
+        }
+        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {}
     }
+}
+
+/// Recursively masks sensitive JSON object fields (passwords, tokens, secrets, auth headers, cookies)
+/// and scrubs secret patterns in string leaves (URLs, Bearer/Basic, form bodies, XML, SQL).
+pub fn redact_json_value(val: &mut serde_json::Value) {
+    redact_json_value_and_text(val, &[]);
 }
 
 /// Masks sensitive keys (passwords, tokens, secrets, auth headers, cookies) as `"[REDACTED]"`,
@@ -204,22 +260,24 @@ pub fn compute_context_diff(
     diff
 }
 
-const SENSITIVE_KEY_FRAGMENTS: &[&str] = &[
-    "password",
-    "secret",
-    "token",
-    "authorization",
-    "api_key",
-    "api-key",
-    "cookie",
-];
-
 fn read_non_empty_env(upper: &str, lower: &str) -> Option<String> {
     std::env::var(upper)
         .ok()
         .or_else(|| std::env::var(lower).ok())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
+}
+
+/// Returns a deterministic fingerprint of active HTTP/HTTPS/ALL/NO proxy environment variables.
+#[must_use]
+pub(crate) fn proxy_env_fingerprint() -> String {
+    format!(
+        "http={}|https={}|all={}|no={}",
+        read_non_empty_env("HTTP_PROXY", "http_proxy").unwrap_or_default(),
+        read_non_empty_env("HTTPS_PROXY", "https_proxy").unwrap_or_default(),
+        read_non_empty_env("ALL_PROXY", "all_proxy").unwrap_or_default(),
+        read_non_empty_env("NO_PROXY", "no_proxy").unwrap_or_default(),
+    )
 }
 
 /// Builds a `reqwest::Client` that honors env proxies without querying OS dynamic proxy stores.
@@ -305,14 +363,18 @@ impl VuContext {
         }
     }
 
+    /// Returns this VU's clearable cookie jar, initializing it on first use.
+    pub fn get_or_init_cookie_jar(&mut self) -> Arc<ResettableCookieJar> {
+        self.clients
+            .http_cookies
+            .get_or_insert_with(|| Arc::new(ResettableCookieJar::default()))
+            .clone()
+    }
+
     /// Lazily initialize and get the HTTP client
     pub fn get_http_client(&mut self) -> &reqwest::Client {
         if self.clients.http.is_none() {
-            let jar = self
-                .clients
-                .http_cookies
-                .get_or_insert_with(|| Arc::new(ResettableCookieJar::default()))
-                .clone();
+            let jar = self.get_or_init_cookie_jar();
             self.clients.http = Some(build_http_client_with_cookie_provider(Some(jar)));
         }
         self.clients.http.as_ref().unwrap()

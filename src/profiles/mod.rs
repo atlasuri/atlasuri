@@ -1,6 +1,7 @@
 pub mod kafka;
 pub mod models;
 pub mod oauth;
+pub mod secret_value;
 pub mod secrets;
 pub mod store;
 pub mod tls_validate;
@@ -14,6 +15,10 @@ pub use models::{
     validate_profile_identifier, validate_variable_scope,
 };
 pub use oauth::{OAuthTokenCache, TokenCacheKey};
+pub use secret_value::{
+    EnforceSecret, SENSITIVE_KEY_FRAGMENTS, SecretString, is_secret_reference,
+    is_sensitive_key_name, redact_bearer_and_basic, redact_text_secrets, redact_url_credentials,
+};
 pub use secrets::{
     Aes256GcmCipher, CompositeSecretResolver, EnvSecretResolver, SecretCipher, SecretResolver,
 };
@@ -23,7 +28,8 @@ pub use store::{
     VariableYamlScalar, VariableYamlValueField,
 };
 pub use tls_validate::{
-    ResolvedTlsMaterial, build_reqwest_client_with_tls, split_pem_certificates,
+    ResolvedTlsMaterial, build_reqwest_client_with_cookie_store, build_reqwest_client_with_tls,
+    split_pem_certificates,
 };
 pub use variables::{
     MAX_VARIABLE_DEPTH, ResolvedVariable, ResolvedVariables, candidate_scopes, find_mustache_refs,

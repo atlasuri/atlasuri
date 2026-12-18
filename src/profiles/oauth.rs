@@ -1,4 +1,5 @@
 use crate::profiles::models::{AuthProfile, OAuth2AuthMethod, ProfileError};
+use crate::profiles::secret_value::{SecretString, redact_text_secrets};
 use crate::profiles::secrets::CompositeSecretResolver;
 use crate::profiles::store::ProfileRegistry;
 use crate::profiles::tls_validate::build_reqwest_client_with_tls;
@@ -20,7 +21,7 @@ pub struct TokenCacheKey {
 
 #[derive(Debug, Clone)]
 struct CachedToken {
-    access_token: String,
+    access_token: SecretString,
     token_prefix: String,
     expires_at: Instant,
 }
@@ -71,11 +72,17 @@ impl OAuthTokenCache {
         if let Some(cached) = guard.as_ref()
             && Instant::now() + margin < cached.expires_at
         {
-            return Ok((cached.token_prefix.clone(), cached.access_token.clone()));
+            return Ok((
+                cached.token_prefix.clone(),
+                cached.access_token.expose_secret().to_string(),
+            ));
         }
 
         let fetched = fetch_token(auth, env, registry, resolver).await?;
-        let out = (fetched.token_prefix.clone(), fetched.access_token.clone());
+        let out = (
+            fetched.token_prefix.clone(),
+            fetched.access_token.expose_secret().to_string(),
+        );
         *guard = Some(fetched);
         Ok(out)
     }
@@ -95,14 +102,20 @@ impl OAuthTokenCache {
         let margin = Duration::from_secs(refresh_margin_secs(auth));
 
         if let Some(cached) = guard.as_ref()
-            && cached.access_token != failed_token
+            && cached.access_token.expose_secret() != failed_token
             && Instant::now() + margin < cached.expires_at
         {
-            return Ok((cached.token_prefix.clone(), cached.access_token.clone()));
+            return Ok((
+                cached.token_prefix.clone(),
+                cached.access_token.expose_secret().to_string(),
+            ));
         }
 
         let fetched = fetch_token(auth, env, registry, resolver).await?;
-        let out = (fetched.token_prefix.clone(), fetched.access_token.clone());
+        let out = (
+            fetched.token_prefix.clone(),
+            fetched.access_token.expose_secret().to_string(),
+        );
         *guard = Some(fetched);
         Ok(out)
     }
@@ -225,7 +238,7 @@ async fn fetch_token(
                 .unwrap_or_else(|| "Bearer".to_string());
 
             Ok(CachedToken {
-                access_token,
+                access_token: SecretString::new(access_token),
                 token_prefix: token_type,
                 expires_at: Instant::now() + Duration::from_secs(ttl_secs),
             })
@@ -312,7 +325,7 @@ async fn fetch_token(
                 .to_string();
 
             Ok(CachedToken {
-                access_token,
+                access_token: SecretString::new(access_token),
                 token_prefix: prefix,
                 expires_at: Instant::now() + Duration::from_secs(ttl_secs),
             })
@@ -363,9 +376,57 @@ fn extract_json_path<'a>(root: &'a serde_json::Value, path: &str) -> Option<&'a 
 
 fn truncate_body(text: &str) -> String {
     const MAX: usize = 200;
-    if text.len() <= MAX {
-        text.to_string()
+    let scrubbed = redact_text_secrets(text, &[]);
+    if scrubbed.chars().count() <= MAX {
+        scrubbed
     } else {
-        format!("{}...", &text[..MAX])
+        let end = scrubbed
+            .char_indices()
+            .nth(MAX)
+            .map_or(scrubbed.len(), |(idx, _)| idx);
+        format!("{}...", &scrubbed[..end])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_oauth_token_cache_debug_redacts_access_token() {
+        let cache = OAuthTokenCache::new();
+        let key = TokenCacheKey {
+            env: "dev".to_string(),
+            profile_key: "idp".to_string(),
+            version: 1,
+        };
+        let slot = cache.slot_for(&key);
+        let mut guard = slot.blocking_lock();
+        *guard = Some(CachedToken {
+            access_token: SecretString::new("SUPER_SECRET_OAUTH_TOKEN_XYZ"),
+            token_prefix: "Bearer".to_string(),
+            expires_at: Instant::now() + Duration::from_secs(60),
+        });
+        drop(guard);
+
+        let dbg = format!("{cache:?}");
+        assert!(dbg.contains("[REDACTED]"), "expected redacted token: {dbg}");
+        assert!(!dbg.contains("SUPER_SECRET_OAUTH_TOKEN_XYZ"));
+    }
+
+    #[test]
+    fn test_truncate_body_handles_multibyte_utf8_and_redacts() {
+        let text = format!(
+            "{} client_secret=LEAKED_IDP_SECRET",
+            "café-日本語🚀".repeat(25)
+        );
+        let truncated = truncate_body(&text);
+        assert!(truncated.ends_with("..."));
+        assert!(!truncated.contains("LEAKED_IDP_SECRET"));
+
+        let short_secret = "error: Bearer SHOULD_NOT_LEAK_TOKEN";
+        let scrubbed = truncate_body(short_secret);
+        assert!(!scrubbed.contains("SHOULD_NOT_LEAK_TOKEN"));
+        assert!(scrubbed.contains("[REDACTED]"));
     }
 }
