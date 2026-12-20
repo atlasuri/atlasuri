@@ -12,3 +12,11 @@
 | **MCP Server (:8090 / stdio)** | <img src="https://raw.githubusercontent.com/gratluri/evento/master/evento-asset-library/assets/icons/adaptive/mcp-tooling.svg" width="20" height="20" alt="MCP" /> | `src/mcp/server.rs` |
 
 See [`ARCHITECTURE.md`](https://github.com/gratluri/evento/blob/master/ARCHITECTURE.md) in the main repository for full C1 diagrams and data flows.
+
+
+## Connection checks
+
+The CLI, REST API, and MCP use one validation pipeline.
+Optional probes use temporary pools and the same connection profiles as a run.
+gRPC and LDAP share TLS configuration. PostgreSQL isolates credentials and pool limits.
+See [the connector architecture](https://github.com/gratluri/evento/blob/master/ARCHITECTURE.md#live-connection-probes).

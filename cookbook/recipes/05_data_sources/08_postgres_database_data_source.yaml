@@ -9,7 +9,7 @@ config:
 
 data_sources:
   - name: pg_customers
-    source: database
+    source: postgres
     connection: postgres://appuser:appsecret123@localhost:5442/appdb
     query: "SELECT id, customer_code, email, tier, credit_limit, is_active, metadata, api_secret FROM cookbook_customers ORDER BY id"
     sampling: shuffle

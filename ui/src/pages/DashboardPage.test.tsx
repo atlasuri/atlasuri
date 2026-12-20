@@ -355,3 +355,20 @@ describe('DashboardPage Server Concurrency Limits (#31)', () => {
     );
   });
 });
+
+describe('Unified Storage backend', () => {
+  it.each([
+    ['PostgreSQL', 'PostgreSQL', 'Shared multi-manager SQL store'],
+    ['postgres', 'PostgreSQL', 'Shared multi-manager SQL store'],
+    ['SQLite', 'SQLite', 'Embedded SQLite (WAL mode)'],
+  ])('shows %s correctly', (backend, label, description) => {
+    const { container } = render(
+      <TooltipProvider>
+        <DashboardPage status={{ ...baseStatus, storage_backend: backend }} metricsHistory={[]}
+          recentRuns={[]} onInspectRun={vi.fn()} onViewAllRuns={vi.fn()} />
+      </TooltipProvider>,
+    );
+    expect(container.querySelector('#card-storage')).toHaveTextContent(label);
+    expect(container.querySelector('#card-storage')).toHaveTextContent(description);
+  });
+});

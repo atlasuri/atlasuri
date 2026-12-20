@@ -1,20 +1,16 @@
 use anyhow::{Context as _, Result};
 use clap::Parser;
 use cli::parser::{Cli, Commands, McpTransportArg, OutputFormat, ProfileCommands};
-use dsl::dsl_parser::TestPlan;
-use dsl::globals::inspect_yaml_header;
-use engine::compiler::{
-    Compiler, prepare_execution_plan, scrub_plan_for_storage, validate_profile_references_with_vars,
-};
+use engine::compiler::{prepare_execution_plan, scrub_plan_for_storage};
 use engine::config::StorageConfig;
 use engine::manager::RunManager;
 use engine::state::{RunOperationalStats, RunState, StepResult};
 use engine::storage::SqlStore;
-use mcp::server::{McpBackend, McpServer, McpTransport, validate_dsl_payload};
+use mcp::server::{McpBackend, McpServer, McpTransport};
 use metrics::summarize_results_with_meta;
 use profiles::{
-    AuthProfile, CompositeSecretResolver, ConnectionProfile, FileProfileLoader, ProfileKind,
-    ProfileRegistry, SledProfileStore, TlsProfile, VariableProfile, VariableValue, normalize_env,
+    AuthProfile, ConnectionProfile, FileProfileLoader, ProfileKind, ProfileRegistry,
+    SledProfileStore, TlsProfile, VariableProfile, VariableValue,
 };
 use std::fs;
 use std::process;
@@ -75,7 +71,7 @@ async fn main() -> Result<()> {
     let telemetry_guard = telemetry::init_telemetry(telemetry::TelemetryConfig {
         service_name: defaults.service_name,
         log_format,
-        writer: if is_stdio_mcp {
+        writer: if is_stdio_mcp || matches!(cli.command, Commands::Validate { .. }) {
             telemetry::LogWriter::Stderr
         } else {
             telemetry::LogWriter::Stdout
@@ -97,7 +93,7 @@ async fn main() -> Result<()> {
             let file_overlay = load_cli_profiles_overlay(profiles_path.as_deref())?;
 
             let _ephemeral_guard;
-            let mut config = StorageConfig::default();
+            let mut config = StorageConfig::from_env_checked().map_err(anyhow::Error::msg)?;
             if let Some(dir) = data_dir {
                 config.data_dir = dir;
             } else {
@@ -118,6 +114,10 @@ async fn main() -> Result<()> {
                 &profile_registry,
             )
             .await?;
+
+            for warning in &exec_plan.warnings {
+                eprintln!("Warning [{}]: {}", warning.code, warning.message);
+            }
 
             let run_id = exec_plan.run_id.clone();
             let namespace = exec_plan.namespace.clone();
@@ -262,6 +262,8 @@ async fn main() -> Result<()> {
             }
         }
         Commands::Validate {
+            probe,
+            probe_timeout,
             plan,
             profiles: profiles_path,
             env: env_override,
@@ -269,58 +271,17 @@ async fn main() -> Result<()> {
             let content = fs::read_to_string(&plan)?;
             let file_overlay = load_cli_profiles_overlay(profiles_path.as_deref())?;
 
-            let mut validation = if let Some(overlay) = file_overlay {
-                let registry = ProfileRegistry::new(None, Some(overlay));
-                validate_with_registry(&content, env_override.as_deref(), &registry)?
-            } else if env_override.is_some() {
-                let registry = ProfileRegistry::empty();
-                validate_with_registry(&content, env_override.as_deref(), &registry)?
-            } else {
-                let registry = ProfileRegistry::empty();
-                match inspect_yaml_header(&content) {
-                    Ok(header) => {
-                        let resolved = profiles::ResolvedVariables::default();
-                        match TestPlan::from_yaml_str_with_globals(&content, &resolved, None) {
-                            Ok(test_plan) => match Compiler::compile(&test_plan) {
-                                Ok(exec_plan) => {
-                                    let _ = validate_profile_references_with_vars(
-                                        &exec_plan,
-                                        &registry,
-                                        Some(&resolved),
-                                    );
-                                    validate_dsl_payload(&content)
-                                }
-                                Err(_) => validate_dsl_payload(&content),
-                            },
-                            Err(e) => serde_json::json!({
-                                "valid": false,
-                                "errors": [format!("YAML parse error: {e}")],
-                                "unknown_keys": [],
-                                "namespace": header.test_namespace,
-                            }),
-                        }
-                    }
-                    Err(e) => serde_json::json!({
-                        "valid": false,
-                        "errors": [format!("YAML parse error: {e}")],
-                        "unknown_keys": []
-                    }),
-                }
-            };
-
-            let valid = validation
-                .get("valid")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            if !valid
-                && validation.get("errors").is_none()
-                && let Some(obj) = validation.as_object_mut()
-            {
-                obj.insert(
-                    "errors".to_string(),
-                    serde_json::json!(["Validation failed"]),
-                );
-            }
+            let registry = ProfileRegistry::new(None, file_overlay);
+            let validation = engine::probe::validate_plan(
+                &content,
+                env_override.as_deref(),
+                &registry,
+                None,
+                probe,
+                probe_timeout.as_deref(),
+            )
+            .await;
+            let valid = validation["valid"].as_bool().unwrap_or(false);
 
             println!("{}", serde_json::to_string_pretty(&validation)?);
             if !valid {
@@ -338,7 +299,9 @@ async fn main() -> Result<()> {
         } => {
             let effective_token = auth_token.or_else(|| std::env::var("EVENTO_AUTH_TOKEN").ok());
             let transport_cfg = match transport {
-                McpTransportArg::Sse => McpTransport::Sse { host, port },
+                McpTransportArg::Sse | McpTransportArg::StreamableHttp => {
+                    McpTransport::Sse { host, port }
+                }
                 McpTransportArg::Stdio => McpTransport::Stdio,
             };
 
@@ -348,7 +311,7 @@ async fn main() -> Result<()> {
                     client: admin::auth::build_http_client_with_bearer(effective_token.as_deref())?,
                 }
             } else {
-                let mut config = StorageConfig::default();
+                let mut config = StorageConfig::from_env_checked().map_err(anyhow::Error::msg)?;
                 if let Some(dir) = data_dir {
                     config.data_dir = dir;
                 }
@@ -399,7 +362,7 @@ async fn main() -> Result<()> {
             manager_id,
             live_stats_interval,
         } => {
-            let mut config = StorageConfig::default();
+            let mut config = StorageConfig::from_env_checked().map_err(anyhow::Error::msg)?;
             StorageConfig::validate_startup_concurrency_env().map_err(|e| anyhow::anyhow!(e))?;
             StorageConfig::validate_startup_db_env().map_err(|e| anyhow::anyhow!(e))?;
             config.live_stats_interval = match live_stats_interval {
@@ -977,7 +940,7 @@ async fn handle_profiles_cli(
         return Ok(());
     }
 
-    let mut config = StorageConfig::default();
+    let mut config = StorageConfig::from_env_checked().map_err(anyhow::Error::msg)?;
     if let Some(dir) = data_dir {
         config.data_dir = dir;
     }
@@ -1198,116 +1161,6 @@ fn build_variable_profile_from_flags(
         secret,
         description,
     })
-}
-
-fn validate_with_registry(
-    yaml: &str,
-    env_override: Option<&str>,
-    registry: &ProfileRegistry,
-) -> Result<serde_json::Value> {
-    let raw = match dsl::schema_check::parse_merged_yaml_value(yaml) {
-        Ok(val) => val,
-        Err(e) => {
-            return Ok(serde_json::json!({
-                "valid": false,
-                "errors": [format!("YAML parse error: {e}")],
-                "unknown_keys": []
-            }));
-        }
-    };
-    let unknown_keys = dsl::schema_check::find_unknown_test_plan_keys_in_value(&raw);
-    if !unknown_keys.is_empty() {
-        let errors: Vec<String> = unknown_keys.iter().map(ToString::to_string).collect();
-        return Ok(serde_json::json!({
-            "valid": false,
-            "errors": errors,
-            "unknown_keys": unknown_keys
-        }));
-    }
-
-    let header = match inspect_yaml_header(yaml) {
-        Ok(h) => h,
-        Err(e) => {
-            return Ok(serde_json::json!({
-                "valid": false,
-                "errors": [format!("YAML error: {e}")],
-                "unknown_keys": []
-            }));
-        }
-    };
-    let effective_env = normalize_env(
-        env_override
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or(header.env.as_deref()),
-    );
-    let resolver = CompositeSecretResolver::with_defaults();
-    let resolved = match registry.resolve_variables_sync(
-        &effective_env,
-        header.test_namespace.as_deref(),
-        &resolver,
-    ) {
-        Ok(r) => r,
-        Err(e) => {
-            return Ok(serde_json::json!({
-                "valid": false,
-                "errors": [format!("Global variable error: {e}")],
-                "unknown_keys": []
-            }));
-        }
-    };
-
-    let plan = match TestPlan::from_yaml_str_with_globals(yaml, &resolved, None) {
-        Ok(p) => p,
-        Err(e) => {
-            return Ok(serde_json::json!({
-                "valid": false,
-                "errors": [format!("YAML parse error: {e}")],
-                "unknown_keys": []
-            }));
-        }
-    };
-    let mut exec = match Compiler::compile(&plan) {
-        Ok(e) => e,
-        Err(e) => {
-            return Ok(serde_json::json!({
-                "valid": false,
-                "test": plan.test,
-                "errors": [format!("Compilation error: {e}")],
-                "unknown_keys": []
-            }));
-        }
-    };
-    exec.config.env = effective_env;
-    if let Err(e) = validate_profile_references_with_vars(&exec, registry, Some(&resolved)) {
-        return Ok(serde_json::json!({
-            "valid": false,
-            "test": plan.test,
-            "errors": [format!("Profile validation error: {e}")],
-            "unknown_keys": []
-        }));
-    }
-
-    let mocked_steps = exec
-        .tasks
-        .iter()
-        .filter(|t| t.step_definition.mock.is_some())
-        .count();
-    Ok(serde_json::json!({
-        "valid": true,
-        "test": plan.test,
-        "namespace": exec.namespace,
-        "env": exec.config.env,
-        "virtual_users": exec.config.virtual_users,
-        "mock_strategy": exec.config.mock_strategy,
-        "step_count": exec.tasks.len(),
-        "mocked_steps": mocked_steps,
-        "real_steps": exec.tasks.len().saturating_sub(mocked_steps),
-        "resolved_global_variables": resolved.non_secret_snapshot,
-        "secret_variable_names": resolved.secret_names,
-        "errors": [],
-        "unknown_keys": []
-    }))
 }
 
 async fn print_http_json_or_fail(resp: reqwest::Response) -> Result<()> {

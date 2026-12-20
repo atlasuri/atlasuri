@@ -1,6 +1,7 @@
 pub mod circuit_breaker;
 pub mod compiler;
 pub mod config;
+pub mod connector_common;
 pub mod context;
 pub mod data_source;
 pub mod elias_fano;
@@ -14,6 +15,7 @@ pub mod ldap;
 pub mod manager;
 pub mod mapped_data_source;
 pub mod pool;
+pub mod probe;
 pub mod protocol;
 pub mod runner;
 pub mod state;

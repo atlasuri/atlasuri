@@ -36,6 +36,12 @@ environments:
         tls_profile: idp_ca
 
     connections:
+      # Set AKS workload identity variables and assign an Event Hubs role.
+      workload_eventhub:
+        protocol: eventhub
+        namespace: example-namespace
+        azure_entra:
+          credential: workload_identity
       shared_audit:
         protocol: http
         base_url: https://audit.internal.example
@@ -48,7 +54,9 @@ environments:
         protocol: grpc
         endpoint: https://orders-grpc.internal.example:9090
         tls_profile: internal_mtls
+        timeout: 8s
         pool:
+          acquire_timeout: 3s
           channels: 2
       analytics_pg:
         protocol: postgres
@@ -62,7 +70,7 @@ environments:
         bind_dn: cn=admin,dc=example,dc=org
         base_dn: dc=example,dc=org
         auth_profile: db_directory_creds
-        tls_profile: idp_ca
+        tls_profile: internal_mtls
         pool:
           max_connections: 4
       events_kafka:
@@ -91,7 +99,7 @@ environments:
         tls_profile: idp_ca
     connections:
       orders_api:
-        protocol: http
+        protocol: https
         base_url: https://api.dev.local
         auth_profile: orders_oauth
         tls_profile: internal_mtls

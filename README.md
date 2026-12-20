@@ -22,7 +22,7 @@ Purpose-built for modern distributed systems, `evento` replaces fragmented test 
 
 - **[Pre-implementation & chaos testing](./COOKBOOK.md):** Simulate unbuilt or flaky dependencies using step-level `mock` responses, `$faker.*` data, latency distributions, and `error_rate` chaos injection.
 - **[Multi-protocol orchestration](./DSL_SPECIFICATION.md):** Combine HTTP/HTTPS, gRPC, LDAP, PostgreSQL, Cassandra, Kafka, and embedded Rhai scripts in one scenario with branching, loops, retries, and polling.
-- **[AI-agent native (MCP)](./wiki/Home.md):** Built-in Model Context Protocol (`stdio` and `sse`) lets AI coding agents read the `eDSL` spec, validate YAML, run tests, and diagnose failures natively.
+- **[AI-agent native (MCP)](./wiki/Home.md):** Built-in Model Context Protocol (`stdio` and Streamable HTTP) lets AI coding agents read the `eDSL` spec, validate YAML, run tests, and diagnose failures natively.
 - **[Zero-dependency local to clustered scale](./ARCHITECTURE.md):** Runs locally with embedded SQLite out of the box, or scales horizontally with PostgreSQL, stateless workers, Prometheus `/metrics`, and an embedded Admin UI.
 
 ## Quickstart
@@ -57,6 +57,18 @@ Run an offline scenario with zero external dependencies:
 evento run --plan cookbook/recipes/01_http/07_http_offline_mocking.yaml
 ```
 
+### Check live connections
+
+Static validation remains the default. The optional probe checks connectivity and authentication before a run.
+It supports HTTP, gRPC, PostgreSQL, Cassandra, Kafka, and LDAP.
+
+```bash
+evento validate --plan plan.yaml --profiles profiles.yaml --probe --probe-timeout 5s
+```
+
+MCP `validate_dsl` accepts `probe: true` and `probe_timeout: "5s"`.
+See [the live probe recipe](./COOKBOOK.md#check-live-connections-before-a-run).
+
 ### Start the Admin UI & MCP Server
 
 ```bash
@@ -65,17 +77,47 @@ evento server --port 8080 --mcp-port 8090
 
 Open the Admin UI at `http://localhost:8080` to inspect runs, manage test cases, upload CSV/JSON datasets, and compare results.
 
-Connect an AI agent (Claude Code, Cursor, Antigravity) over `stdio` or `sse`:
+Connect an MCP client to Streamable HTTP:
+
+```json
+{
+  "mcpServers": {
+    "evento": { "url": "http://127.0.0.1:8090/mcp" }
+  }
+}
+```
+
+For stdio, configure the client to start Evento as a child process:
 
 ```json
 {
   "mcpServers": {
     "evento": {
-      "url": "http://localhost:8090/sse"
+      "command": "/absolute/path/to/evento",
+      "args": ["mcp", "--transport", "stdio", "--server", "http://127.0.0.1:8080"]
     }
   }
 }
 ```
+
+Start the Admin server first when you use `--server`. Omit `--server` to use embedded storage. Client configuration file names and schemas differ. Codex uses `[mcp_servers.evento]` with `url`, or `command` and `args`, in its configuration file.
+
+For Codex, use one of these entries in the Codex configuration file:
+
+```toml
+# Streamable HTTP
+[mcp_servers.evento]
+url = "http://127.0.0.1:8090/mcp"
+```
+
+```toml
+# stdio (use this entry instead of the HTTP entry)
+[mcp_servers.evento]
+command = "/absolute/path/to/evento"
+args = ["mcp", "--transport", "stdio", "--server", "http://127.0.0.1:8080"]
+```
+
+`evento mcp --transport streamable-http --host 127.0.0.1 --port 8090` also serves `/mcp`. The older `/sse` endpoint remains available. The `sse` transport option is a compatibility alias. Both HTTP modes serve both endpoints. The HTTP transport uses JSON responses, does not assign session IDs, and does not provide a standalone SSE stream at `/mcp`. Evento negotiates MCP version `2025-03-26`. For `/mcp`, browser origins are restricted to the matching loopback host and port. Requests without an Origin header are supported. Configure authentication before exposing the server beyond localhost.
 
 ## Supported Protocols
 
@@ -92,7 +134,7 @@ Connect an AI agent (Claude Code, Cursor, Antigravity) over `stdio` or `sse`:
 
 ## Learn More
 
-- **[COOKBOOK.md](./COOKBOOK.md)** — 80 runnable recipes across 9 chapters
+- **[COOKBOOK.md](./COOKBOOK.md)** — 101 runnable recipes across 12 chapters
 - **[DSL_SPECIFICATION.md](./DSL_SPECIFICATION.md)** — Complete YAML `eDSL` reference
 - **[ARCHITECTURE.md](./ARCHITECTURE.md)** — Storage, distributed workers, and observability
 - **[wiki/Home.md](./wiki/Home.md)** — CLI, MCP tools, and Kubernetes deployment guides
@@ -100,3 +142,13 @@ Connect an AI agent (Claude Code, Cursor, Antigravity) over `stdio` or `sse`:
 ## License
 
 Licensed under the [Apache License, Version 2.0](LICENSE).
+
+
+gRPC, LDAPS, and LDAP STARTTLS support private CAs and mutual TLS.
+PostgreSQL separates pools by credential and pool settings.
+Event Hubs workload identity uses AKS projected token environment variables.
+See [the multi-protocol cookbook](./docs/cookbook/06_multi_protocol_orchestration.md).
+
+
+The Admin UI groups test pages under Test, configuration pages under Profile, and cluster pages under Operations.
+The Cluster page shows manager and worker resource values with clear labels.

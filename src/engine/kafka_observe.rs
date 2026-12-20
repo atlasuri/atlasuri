@@ -5,7 +5,7 @@ use super::{
     error::{ConnectorError, ConnectorResult},
     kafka_client::KafkaClient,
     protocol::ProtocolResponse,
-    state::ArmAction,
+    state::{ArmAction, PlanWarning},
     validate_expr::{self, RuleExpr},
 };
 use crate::dsl::dsl_parser::{
@@ -163,6 +163,7 @@ struct Links {
     actions: HashMap<String, Vec<ArmAction>>,
     names: HashMap<String, usize>,
     linked: HashSet<String>,
+    warnings: Vec<PlanWarning>,
 }
 impl Links {
     fn visit(
@@ -178,6 +179,11 @@ impl Links {
             if is_observe(step) {
                 let (_, since) = window(step)?;
                 if load {
+                    self.warnings.push(PlanWarning {
+                        code: "observe_skipped_in_load_test".into(),
+                        step: step.name.clone(),
+                        message: format!("Observe step '{}' is skipped in load tests; its assertions will not run.", step.name),
+                    });
                     tracing::warn!(
                         "observe step '{}' skipped: observe runs in functional tests only",
                         step.name
@@ -248,11 +254,13 @@ impl Links {
         Ok(())
     }
 }
+pub type ArmActions = HashMap<String, Vec<ArmAction>>;
+
 pub fn compile(
     steps: &[Step],
     load: bool,
     strategy: &str,
-) -> Result<HashMap<String, Vec<ArmAction>>> {
+) -> Result<(ArmActions, Vec<PlanWarning>)> {
     let mut links = Links::default();
     links.visit(steps, &mut HashSet::new(), load, strategy)?;
     for name in links.linked {
@@ -261,7 +269,7 @@ pub fn compile(
             "ambiguous observe step or trigger '{name}'"
         );
     }
-    Ok(links.actions)
+    Ok((links.actions, links.warnings))
 }
 
 #[derive(Debug, Clone)]
@@ -287,7 +295,15 @@ enum ObserveError {
 }
 
 fn partitions(reader: &super::kafka_client::Reader, topic: &str) -> Result<Vec<i32>> {
-    let metadata = reader.fetch_metadata(Some(topic), Duration::from_secs(3))?;
+    topic_partitions(reader, topic, Duration::from_secs(3))
+}
+
+pub(crate) fn topic_partitions(
+    reader: &super::kafka_client::Reader,
+    topic: &str,
+    timeout: Duration,
+) -> Result<Vec<i32>> {
+    let metadata = reader.fetch_metadata(Some(topic), timeout)?;
     let info = metadata
         .topics()
         .iter()
@@ -399,7 +415,7 @@ impl Window {
             let hit = self.filters.as_ref().map_err(|_| ()).and_then(|rules| {
                 for rule in rules {
                     if !validate_expr::evaluate_expr(rule, &|lhs| {
-                        ctx.resolve_rule_lhs_typed(lhs, &response)
+                        ctx.resolve_rule_lhs_typed(lhs, &response, response.is_success("kafka"))
                     })
                     .map_err(|_| ())?
                     {

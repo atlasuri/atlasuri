@@ -74,11 +74,20 @@ pub struct ExecutionPlan {
     pub arm_actions: HashMap<String, Vec<ArmAction>>,
     #[serde(default)]
     pub skip_observe: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<PlanWarning>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub validation: Option<crate::dsl::dsl_parser::ValidationBlock>,
     #[serde(default)]
     pub rng_seed: u64,
     pub metadata: PlanMetadata,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct PlanWarning {
+    pub code: String,
+    pub step: String,
+    pub message: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -104,6 +113,8 @@ pub struct ExecutionConfig {
     pub ramp_up: Option<CompiledRampUp>,
     #[serde(default = "default_step_timeout_ms")]
     pub step_timeout_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub think_time: Option<String>,
     pub mock_strategy: String,
     #[serde(default = "default_trace_mode")]
     pub trace_mode: String,

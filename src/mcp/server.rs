@@ -4,7 +4,7 @@ use crate::admin::server::{LimitExceeded, RunLimiter, estimated_plan_duration};
 use crate::dsl::dsl_parser::TestPlan;
 use crate::dsl::globals::inspect_yaml_header;
 use crate::engine::compiler::{
-    Compiler, prepare_execution_plan, scrub_plan_for_storage, validate_profile_references_with_vars,
+    Compiler, scrub_plan_for_storage, validate_profile_references_with_vars,
 };
 use crate::engine::config::LiveStatsInterval;
 use crate::engine::manager::RunManager;
@@ -19,7 +19,7 @@ use crate::testcases::store::SledTestCaseStore;
 use anyhow::Result;
 use mcp_core::{
     server::Server,
-    transport::{ServerSseTransport, ServerStdioTransport},
+    transport::{JsonRpcNotification, JsonRpcRequest, ServerSseTransport},
     types::{CallToolRequest, CallToolResponse, ServerCapabilities, Tool},
 };
 use serde_json::{Value, json};
@@ -194,7 +194,14 @@ impl McpBackend {
                 Some(yaml_str) => {
                     let env_override = args.get("env").and_then(|v| v.as_str());
                     let strict_override = args.get("strict_variables").and_then(|v| v.as_bool());
-                    self.validate_dsl(yaml_str, env_override, strict_override)
+                    if args.get("probe").is_some_and(|v| !v.is_boolean())
+                        || args.get("probe_timeout").is_some_and(|v| !v.is_string())
+                    {
+                        return json!({"valid": false, "errors":["probe must be boolean and probe_timeout must be a duration string"], "unknown_keys":[]}).to_string();
+                    }
+                    let probe = args.get("probe").and_then(Value::as_bool).unwrap_or(false);
+                    let timeout = args.get("probe_timeout").and_then(Value::as_str);
+                    self.validate_dsl(yaml_str, env_override, strict_override, probe, timeout)
                         .await
                         .to_string()
                 }
@@ -430,67 +437,30 @@ impl McpBackend {
         yaml_str: &str,
         env_override: Option<&str>,
         strict_override: Option<bool>,
+        probe: bool,
+        probe_timeout: Option<&str>,
     ) -> Value {
         match self {
             McpBackend::Embedded { profiles, .. } => {
-                let raw = match crate::dsl::schema_check::parse_merged_yaml_value(yaml_str) {
-                    Ok(val) => val,
-                    Err(e) => {
-                        return json!({
-                            "valid": false,
-                            "errors": [format!("YAML parse error: {}", e)],
-                            "unknown_keys": []
-                        });
-                    }
-                };
-                let unknown_keys =
-                    crate::dsl::schema_check::find_unknown_test_plan_keys_in_value(&raw);
-                if !unknown_keys.is_empty() {
-                    let errors: Vec<String> =
-                        unknown_keys.iter().map(ToString::to_string).collect();
-                    return json!({
-                        "valid": false,
-                        "errors": errors,
-                        "unknown_keys": unknown_keys
-                    });
-                }
-
                 let registry = ProfileRegistry::new(Some(Arc::clone(profiles)), None);
-                match prepare_execution_plan(yaml_str, env_override, strict_override, &registry)
-                    .await
-                {
-                    Ok((plan, exec, resolved)) => {
-                        let mocked_steps = exec
-                            .tasks
-                            .iter()
-                            .filter(|t| t.step_definition.mock.is_some())
-                            .count();
-                        let real_steps = exec.tasks.len().saturating_sub(mocked_steps);
-                        json!({
-                            "valid": true,
-                            "test": plan.test,
-                            "namespace": exec.namespace,
-                            "env": exec.config.env,
-                            "virtual_users": exec.config.virtual_users,
-                            "mock_strategy": exec.config.mock_strategy,
-                            "step_count": exec.tasks.len(),
-                            "mocked_steps": mocked_steps,
-                            "real_steps": real_steps,
-                            "resolved_global_variables": resolved.non_secret_snapshot,
-                            "secret_variable_names": resolved.secret_names,
-                            "errors": [],
-                            "unknown_keys": []
-                        })
-                    }
-                    Err(err) => json!({
-                        "valid": false,
-                        "errors": [err.to_string()],
-                        "unknown_keys": []
-                    }),
-                }
+                crate::engine::probe::validate_plan(
+                    yaml_str,
+                    env_override,
+                    &registry,
+                    strict_override,
+                    probe,
+                    probe_timeout,
+                )
+                .await
             }
             McpBackend::Remote { server_url, client } => {
                 let mut payload = json!({ "yaml_content": yaml_str });
+                if probe {
+                    payload["probe"] = json!(true);
+                }
+                if let Some(timeout) = probe_timeout {
+                    payload["probe_timeout"] = json!(timeout);
+                }
                 if let Some(obj) = payload.as_object_mut() {
                     if let Some(e) = env_override.map(str::trim).filter(|s| !s.is_empty()) {
                         obj.insert("env".to_string(), json!(e));
@@ -509,6 +479,9 @@ impl McpBackend {
                     .await
                 {
                     Ok(resp) => match resp.json::<Value>().await {
+                        Ok(val) if probe && val["valid"] == true && !val["probes"].is_array() => {
+                            json!({"valid":false,"errors":["Remote server did not return live probe results"]})
+                        }
                         Ok(val) => val,
                         Err(e) => json!({ "valid": false, "errors": [e.to_string()] }),
                     },
@@ -571,6 +544,7 @@ impl McpBackend {
 
                 let run_id = exec_plan.run_id.clone();
                 let namespace = exec_plan.namespace.clone();
+                let warnings = exec_plan.warnings.clone();
                 let storage_plan = scrub_plan_for_storage(&exec_plan, &resolved_vars.secret_values);
                 let plan_json = serde_json::to_string(&storage_plan)?;
                 store.store_run(&run_id, &plan_json)?;
@@ -594,7 +568,9 @@ impl McpBackend {
                         manager = manager.with_prometheus(prom);
                     }
                     manager.execute().await?;
-                    self.get_run_results(&run_id).await
+                    let mut result = self.get_run_results(&run_id).await?;
+                    result["warnings"] = json!(warnings);
+                    Ok(result)
                 } else {
                     let run_id_bg = run_id.clone();
                     crate::engine::manager::multi_thread_runtime_handle().spawn(async move {
@@ -618,6 +594,7 @@ impl McpBackend {
                     Ok(json!({
                         "run_id": run_id,
                         "namespace": namespace,
+                        "warnings": warnings,
                         "state": "Submitted"
                     }))
                 }
@@ -684,7 +661,12 @@ impl McpBackend {
                     sleep(Duration::from_millis(250)).await;
                 }
 
-                self.get_run_results(&run_id).await
+                let mut result = self.get_run_results(&run_id).await?;
+                result["warnings"] = submitted
+                    .get("warnings")
+                    .cloned()
+                    .unwrap_or_else(|| json!([]));
+                Ok(result)
             }
         }
     }
@@ -1765,67 +1747,8 @@ fn parse_mcp_variable_profile(val: Value) -> Result<VariableProfile> {
 }
 
 pub fn validate_dsl_payload(yaml_str: &str) -> Value {
-    let raw = match crate::dsl::schema_check::parse_merged_yaml_value(yaml_str) {
-        Ok(val) => val,
-        Err(e) => {
-            return json!({
-                "valid": false,
-                "errors": [format!("YAML parse error: {}", e)],
-                "unknown_keys": []
-            });
-        }
-    };
-
-    let unknown_keys = crate::dsl::schema_check::find_unknown_test_plan_keys_in_value(&raw);
-    let mut errors: Vec<String> = unknown_keys.iter().map(ToString::to_string).collect();
-
-    match serde_yaml::from_value::<TestPlan>(raw) {
-        Ok(plan) => match Compiler::compile(&plan) {
-            Ok(exec) if errors.is_empty() => {
-                let mocked_steps = exec
-                    .tasks
-                    .iter()
-                    .filter(|t| t.step_definition.mock.is_some())
-                    .count();
-                let real_steps = exec.tasks.len().saturating_sub(mocked_steps);
-                json!({
-                    "valid": true,
-                    "test": plan.test,
-                    "namespace": exec.namespace,
-                    "virtual_users": exec.config.virtual_users,
-                    "mock_strategy": exec.config.mock_strategy,
-                    "step_count": exec.tasks.len(),
-                    "mocked_steps": mocked_steps,
-                    "real_steps": real_steps,
-                    "errors": [],
-                    "unknown_keys": []
-                })
-            }
-            Ok(_) => json!({
-                "valid": false,
-                "test": plan.test,
-                "errors": errors,
-                "unknown_keys": unknown_keys
-            }),
-            Err(e) => {
-                errors.push(format!("Compilation error: {}", e));
-                json!({
-                    "valid": false,
-                    "test": plan.test,
-                    "errors": errors,
-                    "unknown_keys": unknown_keys
-                })
-            }
-        },
-        Err(e) => {
-            errors.push(format!("YAML parse error: {}", e));
-            json!({
-                "valid": false,
-                "errors": errors,
-                "unknown_keys": unknown_keys
-            })
-        }
-    }
+    crate::engine::compiler::validate_plan_full(yaml_str, None, &ProfileRegistry::empty(), None)
+        .unwrap_or_else(|e| json!({"valid": false, "errors": [e.to_string()], "unknown_keys": []}))
 }
 
 pub fn build_templates_payload(category: &str) -> String {
@@ -2147,7 +2070,7 @@ pub fn profile_and_variable_tool_registrations() -> Vec<(Tool, CoreToolHandler)>
                                 "scope": { "type": "string", "description": "Variable scope when kind='variables' (defaults to '*')." },
                                 "secret": { "type": "boolean", "description": "When kind='variables', encrypts value at rest and redacts traces/reads." },
                                 "description": { "type": "string", "description": "Optional description for variable profiles." },
-                                "protocol": { "type": "string", "description": "Connection protocol when kind='connections' ('http'|'grpc'|'postgres'|'ldap'|'kafka'|'cassandra')." },
+                                "protocol": { "type": "string", "description": "Connection protocol when kind='connections' ('http'|'https'|'grpc'|'postgres'|'ldap'|'kafka'|'cassandra'). 'https' is an alias for 'http'; base_url selects the scheme." },
                                 "base_url": { "type": "string", "description": "Base HTTP URL when kind='connections'." },
                                 "type": { "type": "string", "description": "Auth scheme when kind='auth'." }
                             }
@@ -2367,7 +2290,7 @@ impl McpServer {
 
         let validate_dsl_tool = Tool {
             name: "validate_dsl".to_string(),
-            description: Some("Parse and compile an Evento YAML test plan to verify syntax, durations, branch targets, profile references, and mock strategy without executing requests.".to_string()),
+            description: Some("Validate an Evento YAML plan. Static by default. Set probe=true to check live connectivity and credentials without running scenario operations.".to_string()),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -2378,6 +2301,13 @@ impl McpServer {
                     "env": {
                         "type": "string",
                         "description": "Optional environment namespace override for validating profile references and global variables."
+                    },
+                    "probe": {
+                        "type": "boolean", "default": false,
+                        "description": "Check real targets after static validation. Sends HEAD, health, reflection, SELECT 1, session, metadata or bind requests."
+                    },
+                    "probe_timeout": {
+                        "type": "string", "description": "Per-target timeout such as 5s or 500ms. Requires probe=true."
                     },
                     "strict_variables": {
                         "type": "boolean",
@@ -2589,27 +2519,17 @@ impl McpServer {
 
         match &self.transport {
             McpTransport::Sse { host, port } => {
-                if self.auth.is_enabled() {
-                    start_authenticated_sse_proxy(
-                        host.clone(),
-                        *port,
-                        protocol,
-                        Arc::clone(&self.auth),
-                    )
-                    .await?;
-                } else {
-                    info!(
-                        "Starting Evento MCP SSE server on http://{}:{}/sse",
-                        host, port
-                    );
-                    let transport = ServerSseTransport::new(host.clone(), *port, protocol);
-                    Server::start(transport).await?;
-                }
+                start_authenticated_sse_proxy(
+                    host.clone(),
+                    *port,
+                    protocol,
+                    Arc::clone(&self.auth),
+                )
+                .await?;
             }
             McpTransport::Stdio => {
                 info!("Starting Evento MCP Stdio server");
-                let transport = ServerStdioTransport::new(protocol);
-                Server::start(transport).await?;
+                start_stdio(protocol).await?;
             }
         }
 
@@ -2617,10 +2537,155 @@ impl McpServer {
     }
 }
 
+// mcp-core only accepts unsigned IDs. Preserve the original JSON-RPC ID at the boundary.
+async fn dispatch_rpc(
+    protocol: &mcp_core::protocol::Protocol,
+    mut message: Value,
+) -> Result<Option<Value>> {
+    let obj = message
+        .as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("Expected a JSON-RPC object"))?;
+    if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        anyhow::bail!("Expected JSON-RPC 2.0");
+    }
+    if obj.get("method").and_then(Value::as_str).is_none() {
+        anyhow::bail!("Expected a method");
+    }
+    if let Some(id) = obj.get("id").cloned() {
+        if !(id.is_string() || id.as_i64().is_some() || id.as_u64().is_some()) {
+            anyhow::bail!("Invalid request ID");
+        }
+        if obj.get("method").and_then(Value::as_str) == Some("ping") {
+            return Ok(Some(json!({"jsonrpc":"2.0", "id":id, "result":{}})));
+        }
+        obj.insert("id".into(), json!(0));
+        let request: JsonRpcRequest = serde_json::from_value(message)?;
+        let mut response = serde_json::to_value(protocol.handle_request(request).await)?;
+        response["id"] = id;
+        Ok(Some(response))
+    } else {
+        let notification: JsonRpcNotification = serde_json::from_value(message)?;
+        protocol.handle_notification(notification).await;
+        Ok(None)
+    }
+}
+
+async fn start_stdio(protocol: mcp_core::protocol::Protocol) -> Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    let mut stdout = tokio::io::stdout();
+    while let Some(line) = lines.next_line().await? {
+        let result = match serde_json::from_str::<Value>(&line) {
+            Ok(message) => dispatch_rpc(&protocol, message).await,
+            Err(err) => Err(err.into()),
+        };
+        let response = match result {
+            Ok(response) => response,
+            Err(err) => Some(
+                json!({"jsonrpc":"2.0", "id":null, "error":{"code":-32600,"message":err.to_string()}}),
+            ),
+        };
+        if let Some(response) = response {
+            stdout
+                .write_all(serde_json::to_string(&response)?.as_bytes())
+                .await?;
+            stdout.write_all(b"\n").await?;
+            stdout.flush().await?;
+        }
+    }
+    Ok(())
+}
+
+async fn streamable_http(
+    req: actix_web::HttpRequest,
+    body: actix_web::web::Bytes,
+    state: actix_web::web::Data<McpProxyState>,
+) -> actix_web::HttpResponse {
+    use actix_web::{
+        HttpResponse,
+        http::{Method, header},
+    };
+    if let Err(reason) = state
+        .auth
+        .verify_bearer(
+            req.headers()
+                .get(header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok()),
+        )
+        .await
+    {
+        return HttpResponse::Unauthorized()
+            .insert_header((header::WWW_AUTHENTICATE, "Bearer"))
+            .json(json!({"error":reason,"code":"unauthorized"}));
+    }
+    // Reject browser origins unless they match the server's authority.
+    if let Some(origin) = req.headers().get(header::ORIGIN) {
+        let allowed = origin
+            .to_str()
+            .ok()
+            .and_then(|v| url::Url::parse(v).ok())
+            .is_some_and(|origin| {
+                matches!(origin.scheme(), "http" | "https")
+                    && origin.username().is_empty()
+                    && origin.password().is_none()
+                    && origin.host_str().is_some_and(|host| {
+                        let loopback = host == "localhost"
+                            || host
+                                .parse::<std::net::IpAddr>()
+                                .is_ok_and(|ip| ip.is_loopback());
+                        if !loopback {
+                            return false;
+                        }
+                        let authority = req.connection_info().host().to_string();
+                        let expected = format!("{}://{}", origin.scheme(), authority);
+                        url::Url::parse(&expected).ok().is_some_and(|target| {
+                            target.host_str() == Some(host)
+                                && target.port_or_known_default() == origin.port_or_known_default()
+                        })
+                    })
+            });
+        if !allowed {
+            return HttpResponse::Forbidden().finish();
+        }
+    }
+    if let Some(version) = req.headers().get("mcp-protocol-version")
+        && version.to_str().ok() != Some("2025-03-26")
+    {
+        return HttpResponse::BadRequest().body("Unsupported MCP protocol version");
+    }
+    if req.method() != Method::POST {
+        return HttpResponse::MethodNotAllowed()
+            .insert_header((header::ALLOW, "POST"))
+            .finish();
+    }
+    if !req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|h| h.to_str().ok())
+        .is_some_and(|v| {
+            v.split(';')
+                .next()
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"))
+        })
+    {
+        return HttpResponse::UnsupportedMediaType().finish();
+    }
+    let message = match serde_json::from_slice::<Value>(&body) {
+        Ok(v) => v,
+        Err(_) => return HttpResponse::BadRequest().body("Invalid JSON"),
+    };
+    match dispatch_rpc(&state.protocol, message).await {
+        Ok(Some(response)) => HttpResponse::Ok().json(response),
+        Ok(None) => HttpResponse::Accepted().finish(),
+        Err(err) => HttpResponse::BadRequest().body(err.to_string()),
+    }
+}
+
 struct McpProxyState {
     upstream_port: u16,
     auth: Arc<ServerAuthConfig>,
     client: reqwest::Client,
+    protocol: mcp_core::protocol::Protocol,
 }
 
 async fn proxy_mcp_sse_request(
@@ -2711,8 +2776,10 @@ async fn start_authenticated_sse_proxy(
     let internal_port = listener.local_addr()?.port();
     drop(listener);
 
+    let legacy_protocol = protocol.clone();
     let inner_handle = tokio::spawn(async move {
-        let transport = ServerSseTransport::new("127.0.0.1".to_string(), internal_port, protocol);
+        let transport =
+            ServerSseTransport::new("127.0.0.1".to_string(), internal_port, legacy_protocol);
         if let Err(e) = Server::start(transport).await {
             error!("Internal MCP SSE transport failed: {}", e);
         }
@@ -2738,16 +2805,18 @@ async fn start_authenticated_sse_proxy(
         upstream_port: internal_port,
         auth,
         client,
+        protocol,
     });
 
     info!(
-        "Starting authenticated Evento MCP SSE proxy on http://{}:{}/sse",
+        "Starting Evento MCP HTTP server on http://{}:{}/mcp (legacy /sse available)",
         host, port
     );
 
     let srv = actix_web::HttpServer::new(move || {
         actix_web::App::new()
             .app_data(state.clone())
+            .route("/mcp", actix_web::web::to(streamable_http))
             .default_service(actix_web::web::to(proxy_mcp_sse_request))
     })
     .bind((host.as_str(), port))?

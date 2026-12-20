@@ -26,6 +26,16 @@ impl Compiler {
             bail!("Scenario must contain at least one step");
         }
 
+        for step in &plan.scenario {
+            validate_grpc_request_fields(step)?;
+        }
+        // Preserve the existing behavior of null request bodies on other protocols.
+        let mut normalized_plan = plan.clone();
+        for step in &mut normalized_plan.scenario {
+            normalize_null_request_bodies(step);
+        }
+        let plan = &normalized_plan;
+
         let run_id = Uuid::new_v4().to_string();
 
         // Auto-derive namespace: Replace '.' with '/'
@@ -97,11 +107,13 @@ impl Compiler {
                     ds.source
                         .as_deref()
                         .map(|s| s.trim().to_ascii_lowercase())
-                        .is_some_and(|k| matches!(k.as_str(), "csv" | "json" | "database"))
+                        .is_some_and(|k| {
+                            matches!(k.as_str(), "csv" | "json" | "database" | "postgres")
+                        })
                 });
             if !has_finite_source {
                 bail!(
-                    "config.iterations 'until_eof' requires at least one finite data_sources entry ('csv', 'json', or 'database')"
+                    "config.iterations 'until_eof' requires at least one finite data_sources entry ('csv', 'json', 'database', or 'postgres')"
                 );
             }
         }
@@ -313,6 +325,8 @@ impl Compiler {
             .map(str::to_string);
         let grpc = plan.config.as_ref().and_then(|c| c.grpc.clone());
         let ldap = plan.config.as_ref().and_then(|c| c.ldap.clone());
+        let think_time = plan.config.as_ref().and_then(|c| c.think_time.clone());
+        validate_think_time(think_time.as_deref(), "config.think_time")?;
 
         let config = ExecutionConfig {
             env,
@@ -326,6 +340,7 @@ impl Compiler {
             circuit_breaker,
             ramp_up,
             step_timeout_ms,
+            think_time,
             mock_strategy,
             trace_mode,
             fail_on_http_error,
@@ -428,10 +443,12 @@ impl Compiler {
             .unwrap_or_default();
 
         let skip_observe = virtual_users > 1 || run_duration_ms.is_some();
-        let arm_actions =
+        let (arm_actions, mut warnings) =
             super::kafka_observe::compile(&plan.scenario, skip_observe, &config.mock_strategy)?;
+        warnings.extend(planned_field_warnings(plan));
         Ok(ExecutionPlan {
             skip_observe,
+            warnings,
             arm_actions,
             run_id,
             namespace,
@@ -453,6 +470,129 @@ impl Compiler {
             },
         })
     }
+}
+
+fn planned_field_warnings(plan: &TestPlan) -> Vec<crate::engine::state::PlanWarning> {
+    use crate::engine::state::PlanWarning;
+    fn add(out: &mut Vec<PlanWarning>, field: &str, step: &str) {
+        out.push(PlanWarning {
+            code: "unimplemented_field".into(),
+            step: step.into(),
+            message: format!("'{field}' is not implemented and has no effect."),
+        });
+    }
+    fn visit(steps: &[Step], out: &mut Vec<PlanWarning>) {
+        for step in steps {
+            if step.runtime.is_some() {
+                add(out, "step.runtime", &step.name);
+            }
+            if step.transform.is_some() {
+                add(out, "step.transform", &step.name);
+            }
+            if let Some(branches) = &step.parallel {
+                for branch in branches {
+                    visit(branch, out);
+                }
+            }
+            if let Some(body) = &step.do_steps {
+                match body {
+                    DoBlock::Single(s) => visit(std::slice::from_ref(s.as_ref()), out),
+                    DoBlock::Multiple(s) => visit(s, out),
+                    DoBlock::Inline(_) => {}
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if plan.functions.is_some() {
+        add(&mut out, "functions", "");
+    }
+    if plan.base.is_some() {
+        add(&mut out, "base", "");
+    }
+    if plan.extends.is_some() {
+        add(&mut out, "extends", "");
+    }
+    if let Some(config) = &plan.config {
+        if config.mode.is_some() {
+            add(&mut out, "config.mode", "");
+        }
+        if config.source.is_some() {
+            add(&mut out, "config.source", "");
+        }
+        if config.speed.is_some() {
+            add(&mut out, "config.speed", "");
+        }
+        if config.cron.is_some() {
+            add(&mut out, "config.cron", "");
+        }
+    }
+    visit(&plan.scenario, &mut out);
+    out
+}
+
+fn validate_grpc_request_fields(step: &Step) -> Result<()> {
+    reject_grpc_body(&step.name, step.protocol.as_deref(), step.body.is_some())?;
+    if let Some(branches) = &step.parallel {
+        for branch in branches {
+            for inner in branch {
+                validate_grpc_request_fields(inner)?;
+            }
+        }
+    }
+    if let Some(do_block) = &step.do_steps {
+        match do_block {
+            DoBlock::Single(inner) => validate_grpc_request_fields(inner)?,
+            DoBlock::Multiple(steps) => {
+                for inner in steps {
+                    validate_grpc_request_fields(inner)?;
+                }
+            }
+            DoBlock::Inline(inner) => {
+                reject_grpc_body(&step.name, inner.protocol.as_deref(), inner.body.is_some())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn normalize_null_request_bodies(step: &mut Step) {
+    if matches!(step.body, Some(serde_yaml::Value::Null)) {
+        step.body = None;
+    }
+    if let Some(branches) = &mut step.parallel {
+        for branch in branches {
+            for inner in branch {
+                normalize_null_request_bodies(inner);
+            }
+        }
+    }
+    if let Some(do_block) = &mut step.do_steps {
+        match do_block {
+            DoBlock::Single(inner) => normalize_null_request_bodies(inner),
+            DoBlock::Multiple(steps) => {
+                for inner in steps {
+                    normalize_null_request_bodies(inner);
+                }
+            }
+            DoBlock::Inline(inner) => {
+                if matches!(inner.body, Some(serde_yaml::Value::Null)) {
+                    inner.body = None;
+                }
+            }
+        }
+    }
+}
+
+fn reject_grpc_body(step_name: &str, protocol: Option<&str>, has_body: bool) -> Result<()> {
+    if matches!(protocol, Some("grpc" | "grpc.server_streaming")) && has_body {
+        bail!(
+            "Step '{}' uses 'body' with protocol '{}'. Did you mean 'message'?",
+            step_name,
+            protocol.unwrap_or_default()
+        );
+    }
+    Ok(())
 }
 
 fn yaml_to_json_value(val: &serde_yaml::Value) -> serde_json::Value {
@@ -530,6 +670,10 @@ fn validate_nested_do_blocks(step: &Step) -> Result<()> {
 }
 
 fn validate_step_delay_and_poll(step: &Step) -> Result<()> {
+    validate_think_time(
+        step.think_time.as_deref(),
+        &format!("step '{}' think_time", step.name),
+    )?;
     if step.delay.is_some() && step.poll.is_some() {
         bail!("Step '{}' cannot combine 'delay' and 'poll'", step.name);
     }
@@ -578,8 +722,19 @@ fn validate_step_delay_and_poll(step: &Step) -> Result<()> {
                     validate_step_delay_and_poll(inner)?;
                 }
             }
-            DoBlock::Inline(_) => {}
+            DoBlock::Inline(inner) => {
+                validate_think_time(inner.think_time.as_deref(), "inline step think_time")?
+            }
         }
+    }
+    Ok(())
+}
+
+fn validate_think_time(value: Option<&str>, field: &str) -> Result<()> {
+    if let Some(raw) = value
+        && parse_duration(raw).is_none()
+    {
+        bail!("invalid {field} '{raw}': expected a duration such as 50ms or 1s");
     }
     Ok(())
 }
@@ -591,12 +746,8 @@ fn validate_delay_config(step_name: &str, delay: &DelayConfig) -> Result<()> {
             if trimmed.is_empty() {
                 bail!("Step '{}' delay duration must not be empty", step_name);
             }
-            if !trimmed.contains("${") {
-                match parse_duration(trimmed) {
-                    Some(d) if !d.is_zero() => {}
-                    Some(_) => bail!("Step '{}' delay '{}' must be > 0", step_name, trimmed),
-                    None => bail!("Step '{}' invalid delay duration '{}'", step_name, trimmed),
-                }
+            if !trimmed.contains("${") && parse_duration(trimmed).is_none() {
+                bail!("Step '{}' invalid delay duration '{}'", step_name, trimmed);
             }
         }
         DelayConfig::Structured(cfg) => {
@@ -615,20 +766,8 @@ fn validate_delay_config(step_name: &str, delay: &DelayConfig) -> Result<()> {
                     if trimmed.is_empty() {
                         bail!("Step '{}' delay.duration must not be empty", step_name);
                     }
-                    if !trimmed.contains("${") {
-                        match parse_duration(trimmed) {
-                            Some(d) if !d.is_zero() => {}
-                            Some(_) => {
-                                bail!(
-                                    "Step '{}' delay.duration '{}' must be > 0",
-                                    step_name,
-                                    trimmed
-                                )
-                            }
-                            None => {
-                                bail!("Step '{}' invalid delay.duration '{}'", step_name, trimmed)
-                            }
-                        }
+                    if !trimmed.contains("${") && parse_duration(trimmed).is_none() {
+                        bail!("Step '{}' invalid delay.duration '{}'", step_name, trimmed);
                     }
                 }
                 (None, Some(min_raw), Some(max_raw)) => {
@@ -882,11 +1021,12 @@ pub fn validate_profile_references_with_vars(
     }
 
     for ds in &plan.data_sources {
-        if ds
-            .source
-            .as_deref()
-            .is_some_and(|s| s.trim().eq_ignore_ascii_case("database"))
-            && let Some(conn_raw) = ds.connection.as_deref()
+        if ds.source.as_deref().is_some_and(|s| {
+            matches!(
+                s.trim().to_ascii_lowercase().as_str(),
+                "database" | "postgres"
+            )
+        }) && let Some(conn_raw) = ds.connection.as_deref()
             && crate::engine::pool::looks_like_profile_name(conn_raw)
         {
             let conn = ensure_connection_exists(
@@ -953,6 +1093,10 @@ pub fn scrub_plan_for_storage(plan: &ExecutionPlan, secret_values: &[String]) ->
     use crate::profiles::{is_sensitive_key_name, redact_text_secrets};
 
     let mut sanitized = plan.clone();
+    for warning in &mut sanitized.warnings {
+        warning.step = redact_text_secrets(&warning.step, secret_values);
+        warning.message = redact_text_secrets(&warning.message, secret_values);
+    }
     if !sanitized.initial_variables.is_empty() {
         sanitized.initial_variables = redact_map(&sanitized.initial_variables);
     }
@@ -1406,6 +1550,144 @@ fn validate_business_rules_block(validation: &ValidationBlock) -> Result<()> {
     Ok(())
 }
 
+/// Validates schema keys, resolved globals, compilation, and profile references.
+/// Returns the same structured diagnostics for CLI, REST, and MCP callers.
+pub fn validate_plan_full(
+    yaml: &str,
+    env_override: Option<&str>,
+    registry: &ProfileRegistry,
+    strict_override: Option<bool>,
+) -> Result<serde_json::Value> {
+    Ok(
+        match compile_for_validation(yaml, env_override, registry, strict_override) {
+            Ok((diagnostics, _, _)) | Err(diagnostics) => diagnostics,
+        },
+    )
+}
+
+/// Keep the same compiled inputs for optional live checks. Never compile a second
+/// time or resolve a second set of variables after static validation succeeds.
+pub(crate) fn compile_for_validation(
+    yaml: &str,
+    env_override: Option<&str>,
+    registry: &ProfileRegistry,
+    strict_override: Option<bool>,
+) -> std::result::Result<(serde_json::Value, ExecutionPlan, ResolvedVariables), serde_json::Value> {
+    let raw = match crate::dsl::schema_check::parse_merged_yaml_value(yaml) {
+        Ok(val) => val,
+        Err(e) => {
+            return Err(serde_json::json!({
+                "valid": false,
+                "errors": [format!("YAML parse error: {e}")],
+                "unknown_keys": []
+            }));
+        }
+    };
+    let unknown_keys = crate::dsl::schema_check::find_unknown_test_plan_keys_in_value(&raw);
+    if !unknown_keys.is_empty() {
+        let mut errors: Vec<String> = unknown_keys.iter().map(ToString::to_string).collect();
+        if let Ok(plan) = serde_yaml::from_value::<TestPlan>(raw)
+            && let Err(e) = Compiler::compile(&plan)
+        {
+            errors.push(format!("Compilation error: {e}"));
+        }
+        return Err(serde_json::json!({
+            "valid": false,
+            "errors": errors,
+            "unknown_keys": unknown_keys
+        }));
+    }
+
+    let header = match inspect_yaml_header(yaml) {
+        Ok(h) => h,
+        Err(e) => {
+            return Err(serde_json::json!({
+                "valid": false,
+                "errors": [format!("YAML error: {e}")],
+                "unknown_keys": []
+            }));
+        }
+    };
+    let effective_env = normalize_env(
+        env_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or(header.env.as_deref()),
+    );
+    let resolver = CompositeSecretResolver::with_defaults();
+    let resolved = match registry.resolve_variables_sync(
+        &effective_env,
+        header.test_namespace.as_deref(),
+        &resolver,
+    ) {
+        Ok(r) => r,
+        Err(e) => {
+            return Err(serde_json::json!({
+                "valid": false,
+                "errors": [format!("Global variable error: {e}")],
+                "unknown_keys": []
+            }));
+        }
+    };
+
+    let plan = match TestPlan::from_yaml_str_with_globals(yaml, &resolved, strict_override) {
+        Ok(p) => p,
+        Err(e) => {
+            return Err(serde_json::json!({
+                "valid": false,
+                "errors": [format!("YAML parse error: {e}")],
+                "unknown_keys": []
+            }));
+        }
+    };
+    let mut exec = match Compiler::compile(&plan) {
+        Ok(e) => e,
+        Err(e) => {
+            return Err(serde_json::json!({
+                "valid": false,
+                "test": plan.test,
+                "errors": [format!("Compilation error: {e}")],
+                "unknown_keys": []
+            }));
+        }
+    };
+    exec.config.env = effective_env;
+    if let Some(strict) = strict_override {
+        exec.config.strict_variables = strict;
+    }
+    if let Err(e) = validate_profile_references_with_vars(&exec, registry, Some(&resolved)) {
+        return Err(serde_json::json!({
+            "valid": false,
+            "test": plan.test,
+            "errors": [format!("Profile validation error: {e}")],
+            "unknown_keys": []
+        }));
+    }
+
+    let mocked_steps = exec
+        .tasks
+        .iter()
+        .filter(|t| t.step_definition.mock.is_some())
+        .count();
+    let diagnostics = serde_json::json!({
+        "valid": true,
+        "test": plan.test,
+        "namespace": exec.namespace,
+        "env": exec.config.env,
+        "virtual_users": exec.config.virtual_users,
+        "mock_strategy": exec.config.mock_strategy,
+        "step_count": exec.tasks.len(),
+        "warnings": exec.warnings,
+        "mocked_steps": mocked_steps,
+        "real_steps": exec.tasks.len().saturating_sub(mocked_steps),
+        "resolved_global_variables": resolved.non_secret_snapshot,
+        "secret_variable_names": resolved.secret_names,
+        "errors": [],
+        "unknown_keys": []
+    });
+    Ok((diagnostics, exec, resolved))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1425,6 +1707,7 @@ mod tests {
             params: None,
             body: None,
             expected_status: None,
+            expect_response: None,
             fail_on_http_error: None,
             isolated_client: None,
             topic: None,
@@ -1451,6 +1734,7 @@ mod tests {
             do_steps: None,
             wait_for: None,
             timeout: None,
+            think_time: None,
             on_timeout: None,
             retry: None,
             extract: None,
@@ -2187,12 +2471,12 @@ scenario:
 "#,
             ),
             (
-                "delay_zero",
+                "delay_negative",
                 r#"
 test: bad.delay
 scenario:
   - name: d1
-    delay: 0ms
+    delay: -1ms
 "#,
             ),
             (

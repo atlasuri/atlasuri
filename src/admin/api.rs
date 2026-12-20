@@ -2,9 +2,8 @@ use crate::admin::server::{AppState, estimated_plan_duration, sync_concurrency_l
 use crate::cluster::manager_grpc::enqueue_distributed_run_with_feed_store;
 use crate::dsl::dsl_parser::TestPlan;
 use crate::dsl::globals::inspect_yaml_header;
-use crate::dsl::schema_check::{find_unknown_test_plan_keys_in_value, parse_merged_yaml_value};
 use crate::engine::compiler::{
-    Compiler, prepare_execution_plan, scrub_plan_for_storage, validate_profile_references_with_vars,
+    Compiler, scrub_plan_for_storage, validate_profile_references_with_vars,
 };
 use crate::engine::config::{
     DEFAULT_DB_MAX_CONNECTIONS, DEFAULT_SQLITE_MAX_CONNECTIONS, LiveStatsInterval,
@@ -47,6 +46,7 @@ pub struct RunResponse {
     pub run_id: String,
     pub namespace: String,
     pub status: String,
+    pub warnings: Vec<crate::engine::state::PlanWarning>,
 }
 
 /// Optional execution configuration overrides accepted by replay endpoints.
@@ -265,6 +265,7 @@ async fn submit_run(data: web::Data<AppState>, req: web::Json<RunRequest>) -> im
 
     let run_id = exec_plan.run_id.clone();
     let namespace = exec_plan.namespace.clone();
+    let warnings = exec_plan.warnings.clone();
 
     let storage_plan = scrub_plan_for_storage(&exec_plan, &resolved_vars.secret_values);
     let plan_json = match serde_json::to_string(&storage_plan) {
@@ -295,6 +296,7 @@ async fn submit_run(data: web::Data<AppState>, req: web::Json<RunRequest>) -> im
             run_id,
             namespace,
             status: "Queued".to_string(),
+            warnings,
         });
     }
 
@@ -346,12 +348,17 @@ async fn submit_run(data: web::Data<AppState>, req: web::Json<RunRequest>) -> im
         run_id,
         namespace,
         status: "Submitted".to_string(),
+        warnings,
     })
 }
 
 #[derive(Deserialize)]
 struct ValidateRequest {
     yaml_content: String,
+    #[serde(default)]
+    probe: bool,
+    #[serde(default)]
+    probe_timeout: Option<String>,
     #[serde(default)]
     env: Option<String>,
     #[serde(default)]
@@ -363,58 +370,18 @@ async fn validate_test_plan(
     data: web::Data<AppState>,
     req: web::Json<ValidateRequest>,
 ) -> impl Responder {
-    let raw = match parse_merged_yaml_value(&req.yaml_content) {
-        Ok(val) => val,
-        Err(e) => {
-            return HttpResponse::Ok().json(serde_json::json!({
-                "valid": false,
-                "errors": [format!("YAML parse error: {e}")],
-                "unknown_keys": []
-            }));
-        }
-    };
-
-    let unknown_keys = find_unknown_test_plan_keys_in_value(&raw);
-    let mut errors: Vec<String> = unknown_keys.iter().map(ToString::to_string).collect();
-    if !errors.is_empty() {
-        return HttpResponse::Ok().json(serde_json::json!({
-            "valid": false,
-            "errors": errors,
-            "unknown_keys": unknown_keys
-        }));
-    }
-
-    let profile_registry = Arc::new(ProfileRegistry::new(Some(Arc::clone(&data.profiles)), None));
-    match prepare_execution_plan(
-        &req.yaml_content,
-        req.env.as_deref(),
-        req.strict_variables,
-        &profile_registry,
+    let registry = ProfileRegistry::new(Some(Arc::clone(&data.profiles)), None);
+    HttpResponse::Ok().json(
+        crate::engine::probe::validate_plan(
+            &req.yaml_content,
+            req.env.as_deref(),
+            &registry,
+            req.strict_variables,
+            req.probe,
+            req.probe_timeout.as_deref(),
+        )
+        .await,
     )
-    .await
-    {
-        Ok((plan, exec, resolved)) => HttpResponse::Ok().json(serde_json::json!({
-            "valid": true,
-            "test": plan.test,
-            "namespace": exec.namespace,
-            "env": exec.config.env,
-            "virtual_users": exec.config.virtual_users,
-            "mock_strategy": exec.config.mock_strategy,
-            "step_count": exec.tasks.len(),
-            "resolved_global_variables": resolved.non_secret_snapshot,
-            "secret_variable_names": resolved.secret_names,
-            "errors": [],
-            "unknown_keys": []
-        })),
-        Err(e) => {
-            errors.push(e.to_string());
-            HttpResponse::Ok().json(serde_json::json!({
-                "valid": false,
-                "errors": errors,
-                "unknown_keys": []
-            }))
-        }
-    }
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -1476,6 +1443,24 @@ async fn execute_replay_one(
             exec_plan.config.step_timeout_ms = step_timeout_ms;
         }
     }
+
+    // Replay overrides can change whether observe steps run and whether anchors are armed.
+    exec_plan.skip_observe =
+        exec_plan.config.virtual_users > 1 || exec_plan.config.run_duration_ms.is_some();
+    let (arm_actions, warnings) = crate::engine::kafka_observe::compile(
+        &test_plan.scenario,
+        exec_plan.skip_observe,
+        &exec_plan.config.mock_strategy,
+    )
+    .map_err(|e| {
+        ReplayError::new(
+            StatusCode::BAD_REQUEST,
+            "compilation_failed",
+            format!("Compilation failed: {e}"),
+        )
+    })?;
+    exec_plan.arm_actions = arm_actions;
+    exec_plan.warnings = warnings;
 
     if let Err(e) =
         validate_profile_references_with_vars(&exec_plan, &profile_registry, Some(&resolved_vars))

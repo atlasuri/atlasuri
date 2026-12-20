@@ -259,7 +259,7 @@ where
     }
 }
 
-/// Returns `true` if `rule` references `response.status` or `response.status_code` outside literals.
+/// Returns `true` if `rule` references a response status field outside literals.
 #[must_use]
 pub fn rule_mentions_response_status(rule: &str) -> bool {
     let mut i = 0;
@@ -272,7 +272,8 @@ pub fn rule_mentions_response_status(rule: &str) -> bool {
         let prev_ok = i == 0 || !rule[..i].chars().next_back().is_some_and(is_ident_char);
         if prev_ok
             && (starts_with_token(slice, "response.status_code")
-                || starts_with_token(slice, "response.status"))
+                || starts_with_token(slice, "response.status")
+                || starts_with_token(slice, "response.ok"))
         {
             return true;
         }

@@ -3,34 +3,20 @@ use crate::engine::config::parse_duration;
 use crate::engine::context::VuContext;
 use crate::engine::error::{ConnectorError, ConnectorResult, classify_anyhow_error};
 use crate::engine::protocol::{ProtocolExecutor, ProtocolResponse};
+use crate::profiles::ResolvedTlsMaterial;
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use simple_ldap::filter::Filter;
 use simple_ldap::ldap3::{LdapConnSettings, LdapError, Scope};
-use simple_ldap::pool::{Pool, build_connection_pool};
+use simple_ldap::pool::Pool;
 use simple_ldap::{Error as SimpleLdapError, LdapClient, LdapConfig};
 use std::collections::HashMap;
-use std::collections::hash_map::DefaultHasher;
 use std::fmt;
-use std::hash::{Hash, Hasher};
-use std::num::{NonZeroU16, NonZeroUsize};
-use std::sync::{OnceLock, RwLock};
+use std::num::NonZeroU16;
 use std::time::{Duration, Instant};
 use tokio_stream::StreamExt;
 use url::Url;
-
-static LDAP_POOLS: OnceLock<RwLock<HashMap<String, Pool>>> = OnceLock::new();
-
-fn ldap_pools() -> &'static RwLock<HashMap<String, Pool>> {
-    LDAP_POOLS.get_or_init(|| RwLock::new(HashMap::new()))
-}
-
-/// Returns the number of cached `simple-ldap` connection pools across runs/VUs.
-#[must_use]
-pub fn ldap_pool_count() -> usize {
-    ldap_pools().read().map(|p| p.len()).unwrap_or(0)
-}
 
 /// Resolved LDAP connection and pool settings with password redaction in `Debug`.
 #[derive(Clone, PartialEq, Eq)]
@@ -41,8 +27,7 @@ pub struct LdapSettings {
     pub base_dn: Option<String>,
     pub pool_size: usize,
     pub timeout: Duration,
-    pub no_tls_verify: bool,
-    pub starttls: bool,
+    pub tls: ResolvedTlsMaterial,
 }
 
 impl fmt::Debug for LdapSettings {
@@ -54,8 +39,7 @@ impl fmt::Debug for LdapSettings {
             .field("base_dn", &self.base_dn)
             .field("pool_size", &self.pool_size)
             .field("timeout", &self.timeout)
-            .field("no_tls_verify", &self.no_tls_verify)
-            .field("starttls", &self.starttls)
+            .field("tls", &self.tls)
             .finish()
     }
 }
@@ -88,8 +72,11 @@ impl LdapSettings {
             base_dn,
             pool_size,
             timeout: Duration::from_secs(timeout_secs),
-            no_tls_verify,
-            starttls,
+            tls: ResolvedTlsMaterial {
+                insecure_skip_verify: no_tls_verify,
+                starttls,
+                ..Default::default()
+            },
         }
     }
 }
@@ -176,8 +163,6 @@ impl ProtocolExecutor for LdapExecutor {
 
         let parsed_url = build_ldap_url(&settings.endpoint, settings.base_dn.as_deref())
             .map_err(|e| ConnectorError::config(e.to_string()))?;
-        let conn_settings = build_conn_settings(&settings);
-
         match operation.as_str() {
             "search" => {
                 let base_dn = resolve_base_dn(ldap_cfg, &settings, &parsed_url, ctx)
@@ -191,7 +176,9 @@ impl ProtocolExecutor for LdapExecutor {
                     .unwrap_or_default();
                 let page_size = ldap_cfg.and_then(|l| l.page_size).and_then(NonZeroU16::new);
 
-                let pool = resolve_ldap_pool(ctx, &parsed_url, &settings, &conn_settings)
+                let pool = ctx
+                    .pools()
+                    .get_ldap_pool(&parsed_url, &settings)
                     .await
                     .map_err(|e| classify_anyhow_error("ldap", e))?;
                 let start = Instant::now();
@@ -249,7 +236,9 @@ impl ProtocolExecutor for LdapExecutor {
                         .map(|a| ctx.interpolate(a));
                     let lookup_attrs: Vec<String> = dn_attr.iter().cloned().collect();
 
-                    let pool = get_or_build_pool(&parsed_url, &settings, &conn_settings)
+                    let pool = ctx
+                        .pools()
+                        .get_ldap_pool(&parsed_url, &settings)
                         .await
                         .map_err(|e| classify_anyhow_error("ldap", e))?;
                     let matches = collect_search_entries_pooled(
@@ -328,7 +317,7 @@ impl ProtocolExecutor for LdapExecutor {
                     parsed_url,
                     target_dn,
                     password,
-                    conn_settings,
+                    build_conn_settings(&settings).map_err(|e| classify_anyhow_error("ldap", e))?,
                     settings.timeout,
                     start,
                 )
@@ -336,7 +325,9 @@ impl ProtocolExecutor for LdapExecutor {
                 .map_err(|e| classify_anyhow_error("ldap", e))
             }
             "ping" => {
-                let pool = resolve_ldap_pool(ctx, &parsed_url, &settings, &conn_settings)
+                let pool = ctx
+                    .pools()
+                    .get_ldap_pool(&parsed_url, &settings)
                     .await
                     .map_err(|e| classify_anyhow_error("ldap", e))?;
                 let start = Instant::now();
@@ -470,20 +461,26 @@ pub(crate) async fn resolve_ldap_settings_with_profiles(
                         settings.bind_password = password;
                     }
                 }
-                _ => {}
+                _ => anyhow::bail!("LDAP requires credentials or basic auth"),
             }
         }
         if let Some(tls_prof) = &eff.tls {
-            if step_ldap.and_then(|l| l.no_tls_verify).is_none()
-                && let Some(v) = tls_prof.spec.insecure_skip_verify
+            let mut tls = tls_prof.spec.load_resolved_material(&pm.resolver).await?;
+            if step_ldap.and_then(|l| l.no_tls_verify).is_some()
+                || tls_prof.spec.insecure_skip_verify.is_none()
             {
-                settings.no_tls_verify = v;
+                tls.insecure_skip_verify = settings.tls.insecure_skip_verify;
             }
-            if step_ldap.and_then(|l| l.starttls).is_none()
-                && let Some(v) = tls_prof.spec.starttls
-            {
-                settings.starttls = v;
+            if step_ldap.and_then(|l| l.starttls).is_some() || tls_prof.spec.starttls.is_none() {
+                tls.starttls = settings.tls.starttls;
             }
+            anyhow::ensure!(
+                tls.starttls
+                    || settings.endpoint.starts_with("ldaps://")
+                    || is_noop_endpoint(&settings.endpoint),
+                "LDAP TLS profile requires ldaps:// or STARTTLS"
+            );
+            settings.tls = tls;
         }
     }
 
@@ -557,12 +554,12 @@ fn resolve_ldap_settings_base(
     let no_tls_verify = step_ldap
         .and_then(|l| l.no_tls_verify)
         .or_else(|| cfg.and_then(|c| c.no_tls_verify))
-        .unwrap_or(env_defaults.no_tls_verify);
+        .unwrap_or(env_defaults.tls.insecure_skip_verify);
 
     let starttls = step_ldap
         .and_then(|l| l.starttls)
         .or_else(|| cfg.and_then(|c| c.starttls))
-        .unwrap_or(env_defaults.starttls);
+        .unwrap_or(env_defaults.tls.starttls);
 
     Ok(LdapSettings {
         endpoint: raw_endpoint,
@@ -571,12 +568,15 @@ fn resolve_ldap_settings_base(
         base_dn,
         pool_size,
         timeout,
-        no_tls_verify,
-        starttls,
+        tls: ResolvedTlsMaterial {
+            insecure_skip_verify: no_tls_verify,
+            starttls,
+            ..Default::default()
+        },
     })
 }
 
-fn build_ldap_url(raw_endpoint: &str, base_dn: Option<&str>) -> Result<Url> {
+pub(crate) fn build_ldap_url(raw_endpoint: &str, base_dn: Option<&str>) -> Result<Url> {
     let trimmed = raw_endpoint.trim();
     let normalized = if trimmed.contains("://") {
         trimmed.to_string()
@@ -596,101 +596,26 @@ fn build_ldap_url(raw_endpoint: &str, base_dn: Option<&str>) -> Result<Url> {
     Ok(url)
 }
 
-fn build_conn_settings(settings: &LdapSettings) -> LdapConnSettings {
+pub(crate) fn build_conn_settings(settings: &LdapSettings) -> Result<LdapConnSettings> {
     let mut conn = LdapConnSettings::new().set_conn_timeout(settings.timeout);
-    if settings.no_tls_verify {
-        tracing::warn!(
-            endpoint = %settings.endpoint,
-            "LDAP TLS certificate verification disabled (no_tls_verify=true)"
-        );
-        conn = conn.set_no_tls_verify(true);
-    }
-    if settings.starttls {
-        conn = conn.set_starttls(true);
-    }
-    conn
-}
-
-async fn resolve_ldap_pool(
-    ctx: &VuContext,
-    parsed_url: &Url,
-    settings: &LdapSettings,
-    conn_settings: &LdapConnSettings,
-) -> Result<Pool> {
-    if let Some(pm) = &ctx.pool_manager {
-        let key = format!(
-            "{}|dn={}|sz={}|noverify={}|starttls={}",
-            parsed_url.as_str(),
-            settings.bind_dn,
-            settings.pool_size,
-            settings.no_tls_verify,
-            settings.starttls
-        );
-        pm.get_ldap_pool(
-            &key,
-            parsed_url,
-            conn_settings.clone(),
-            &settings.bind_dn,
-            &settings.bind_password,
-            settings.pool_size,
-        )
-        .await
-    } else {
-        get_or_build_pool(parsed_url, settings, conn_settings).await
-    }
-}
-
-async fn get_or_build_pool(
-    url: &Url,
-    settings: &LdapSettings,
-    conn_settings: &LdapConnSettings,
-) -> Result<Pool> {
-    let mut pw_hasher = DefaultHasher::new();
-    settings.bind_password.hash(&mut pw_hasher);
-    let pw_hash = pw_hasher.finish();
-
-    let key = format!(
-        "{}|dn={}|pw={}|sz={}|to={}|noverify={}|starttls={}",
-        url.as_str(),
-        settings.bind_dn,
-        pw_hash,
-        settings.pool_size,
-        settings.timeout.as_millis(),
-        settings.no_tls_verify,
-        settings.starttls,
+    let ldaps = settings.endpoint.starts_with("ldaps://");
+    anyhow::ensure!(
+        !(ldaps && settings.tls.starttls),
+        "LDAPS and STARTTLS are mutually exclusive"
     );
-
-    if let Ok(pools) = ldap_pools().read()
-        && let Some(existing) = pools.get(&key)
-    {
-        tracing::debug!(endpoint = %url, "reusing cached LDAP connection pool");
-        return Ok(existing.clone());
+    if settings.tls.starttls || ldaps {
+        let config = super::connector_common::build_rustls_client_config(&settings.tls)?;
+        conn = conn
+            .set_starttls(settings.tls.starttls)
+            .set_config(std::sync::Arc::new(config));
     }
-
-    let pool_size = NonZeroUsize::new(settings.pool_size.max(1)).expect("pool_size >= 1");
-    let ldap_config = LdapConfig {
-        ldap_url: url.clone(),
-        bind_dn: settings.bind_dn.clone(),
-        bind_password: settings.bind_password.clone(),
-        connection_settings: Some(conn_settings.clone()),
-    };
-
-    tracing::debug!(
-        endpoint = %url,
-        pool_size = pool_size.get(),
-        "building new LDAP connection pool"
-    );
-    let pool = build_connection_pool(ldap_config, pool_size)
-        .await
-        .map_err(|e| anyhow!("Failed to build LDAP connection pool for '{}': {}", url, e))?;
-
-    if let Ok(mut pools) = ldap_pools().write() {
-        pools.insert(key, pool.clone());
-    }
-    Ok(pool)
+    Ok(conn)
 }
 
-async fn borrow_pooled_client(pool: &Pool, timeout: Duration) -> Result<simple_ldap::pool::Object> {
+pub(crate) async fn borrow_pooled_client(
+    pool: &Pool,
+    timeout: Duration,
+) -> Result<simple_ldap::pool::Object> {
     let res = tokio::time::timeout(timeout, pool.get())
         .await
         .map_err(|_| {
@@ -1050,8 +975,7 @@ mod tests {
             base_dn: Some("dc=example,dc=com".to_string()),
             pool_size: 4,
             timeout: Duration::from_secs(5),
-            no_tls_verify: false,
-            starttls: false,
+            tls: Default::default(),
         };
         let rendered = format!("{:?}", settings);
         assert!(!rendered.contains("super-secret-password"));

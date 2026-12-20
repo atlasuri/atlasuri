@@ -3101,12 +3101,15 @@ async fn test_real_ldap_search_authenticate_noop_and_error_codes() {
     }
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ldap_sockets = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let accepted = ldap_sockets.clone();
     let port = listener.local_addr().unwrap().port();
     let server_handle = tokio::spawn(async move {
         loop {
             let Ok((mut sock, _)) = listener.accept().await else {
                 break;
             };
+            accepted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             tokio::spawn(async move {
                 let mut buf = Vec::new();
                 let mut tmp = [0u8; 4096];
@@ -3325,7 +3328,8 @@ scenario:
     assert_eq!(state1, RunState::Completed, "results: {results1:?}");
     assert_eq!(results1.len(), 8);
     assert!(results1.iter().all(|r| r.status == StepStatus::Success));
-    assert!(evento::engine::ldap::ldap_pool_count() >= 1);
+    // All searches share one service bind. Each of the three user binds is isolated.
+    assert_eq!(ldap_sockets.load(std::sync::atomic::Ordering::Relaxed), 4);
 
     // Verify secret redaction in StepRequestTrace for password and bind_password
     let auth_trace = results1
@@ -4041,7 +4045,12 @@ scenario:
                 continue;
             }
             let content = std::fs::read_to_string(&path).unwrap();
-            let res = if path.to_string_lossy().contains("11_global_variables") {
+            let res = if path.to_string_lossy().contains("10_profiles") {
+                // These recipes use profiles supplied by the chapter 10 runtime fixture.
+                let plan = TestPlan::from_yaml_str(&content).unwrap();
+                let result = Compiler::compile(&plan);
+                serde_json::json!({"valid": result.is_ok(), "error": result.err().map(|e| e.to_string())})
+            } else if path.to_string_lossy().contains("11_global_variables") {
                 let args: std::collections::HashMap<String, Value> =
                     [("yaml_content".to_string(), Value::String(content))]
                         .into_iter()
@@ -5846,4 +5855,167 @@ scenario:
     let sigs = signal_bodies.lock().await;
     assert_eq!(sigs.len(), 1);
     assert_eq!(sigs[0], serde_json::json!({ "txId": "TX-8842" }));
+}
+
+#[tokio::test]
+async fn test_response_ok_normalizes_status_in_validation_polling_and_metrics() {
+    let (store, _tmp) = make_temp_store();
+    let yaml = r#"
+test: protocols.response_ok
+config:
+  mock_strategy: required
+  strict_variables: true
+scenario:
+  - name: accepted_with_no_body
+    protocol: http
+    validate: [response.ok, response.status == 204]
+    track_metric:
+      name: accepted
+      value: response.ok
+    mock:
+      response: {status: 204}
+  - name: wait_for_payload
+    protocol: http
+    expect_response: true
+    poll:
+      interval: 100ms
+      within: 2s
+      max_attempts: 2
+      until: [response.ok]
+    track_metric:
+      name: ready
+      value: response.ok == true
+      dimensions: {has_reply: response.ok}
+    mock:
+      responses:
+        - {status: 204}
+        - {status: 200, body: {ready: true}}
+  - name: ldap_success
+    protocol: ldap
+    validate: [response.ok, response.status == 0]
+    mock:
+      response: {status: 0}
+  - name: grpc_success
+    protocol: grpc
+    expect_response: true
+    validate: [response.ok, response.status == 0]
+    mock:
+      response: {status: 0, message: {}}
+  - name: kafka_publish
+    protocol: kafka
+    topic: orders
+    validate: [response.ok]
+    mock:
+      response: {status: 200}
+  - name: no_kafka_match_expected
+    protocol: kafka
+    mode: observe
+    topic: orders
+    within: {since: kafka_publish, duration: 1s}
+    observe: {absent: true}
+    validate: [response.ok, response.status == 204]
+    mock:
+      response: {status: 204}
+  - name: expected_grpc_error
+    protocol: grpc
+    validate: ['!response.ok', response.status == 5]
+    track_metric:
+      name: grpc_ok
+      value: response.ok
+    mock:
+      response: {status: 5}
+  - name: expected_http_redirect
+    protocol: http
+    validate: ['!response.ok', response.status == 302]
+    mock:
+      response: {status: 302}
+  - name: expected_http_error
+    protocol: http
+    validate: ['!response.ok']
+    mock:
+      response: {status: 404}
+"#;
+
+    let (_, state, results) = execute_yaml(yaml, store).await;
+    assert_eq!(state, RunState::Completed, "{results:?}");
+    assert_eq!(results.len(), 9);
+    let step = |name| {
+        results
+            .iter()
+            .find(|result| result.step_name == name)
+            .unwrap()
+    };
+    assert_eq!(step("wait_for_payload").retry_attempt, 2);
+    for (name, expected) in [
+        ("accepted_with_no_body", 1.0),
+        ("wait_for_payload", 1.0),
+        ("expected_grpc_error", 0.0),
+    ] {
+        let metric = step(name).tracked_metric.as_ref().unwrap();
+        assert!(metric.is_boolean);
+        assert_eq!(metric.value, expected);
+    }
+    let metric = step("wait_for_payload").tracked_metric.as_ref().unwrap();
+    assert_eq!(
+        metric.dimensions.get("has_reply").map(String::as_str),
+        Some("true")
+    );
+}
+
+#[tokio::test]
+async fn test_expected_response_fails_on_empty_http_reply() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        for _ in 0..2 {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 4096];
+            assert_ne!(socket.read(&mut request).await.unwrap(), 0);
+            socket
+                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+        }
+    });
+
+    let (store, _tmp) = make_temp_store();
+    let yaml = format!(
+        r#"
+test: protocols.response_expected
+config:
+  mock_strategy: disabled
+  trace_mode: full
+scenario:
+  - name: optional_payload
+    protocol: http
+    endpoint: http://127.0.0.1:{port}/
+    validate: [response.ok]
+  - name: required_payload
+    protocol: http
+    endpoint: http://127.0.0.1:{port}/
+    expect_response: true
+    validate: ['!response.ok']
+    track_metric:
+      name: reply_ok
+      value: response.ok
+"#
+    );
+
+    let (_, state, results) = execute_yaml(&yaml, store).await;
+    server.abort();
+    assert!(matches!(state, RunState::Failed(_)), "{results:?}");
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].status, StepStatus::Success);
+    let required = &results[1];
+    assert_eq!(required.step_name, "required_payload");
+    assert!(matches!(&required.status, StepStatus::Failed(reason)
+        if reason.contains("Expected a response payload")));
+    assert_eq!(required.response.as_ref().unwrap().status_code, 204);
+    assert!(required.validations[0].passed);
+    let metric = required.tracked_metric.as_ref().unwrap();
+    assert!(metric.is_boolean);
+    assert_eq!(metric.value, 0.0);
 }

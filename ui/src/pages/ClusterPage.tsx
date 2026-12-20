@@ -11,6 +11,7 @@ import {
 import { fetchClusterTopology } from '@/api/client';
 import type {
   ClusterTopologyResponse,
+  ManagerTopologyItem,
   NodeLiveness,
   WorkerAvailabilityState,
   WorkerTopologyItem,
@@ -83,6 +84,37 @@ function livenessBadge(liveness: NodeLiveness): {
   return { label: 'Offline', variant: 'destructive', dotClass: 'bg-red-500' };
 }
 
+function compareLivenessAndHeartbeat(
+  a: { liveness: NodeLiveness; last_heartbeat_at: string },
+  b: { liveness: NodeLiveness; last_heartbeat_at: string },
+): number {
+  const rank = { online: 0, stale: 1, offline: 2 };
+  const livenessOrder = (rank[a.liveness] ?? 2) - (rank[b.liveness] ?? 2);
+  if (livenessOrder !== 0) return livenessOrder;
+  const aTime = Date.parse(a.last_heartbeat_at);
+  const bTime = Date.parse(b.last_heartbeat_at);
+  const aValid = Number.isFinite(aTime);
+  const bValid = Number.isFinite(bTime);
+  if (aValid && bValid && aTime !== bTime) return bTime - aTime;
+  if (aValid !== bValid) return aValid ? -1 : 1;
+  return 0;
+}
+
+function sortWorkers(workers: WorkerTopologyItem[]): WorkerTopologyItem[] {
+  return [...workers].sort((a, b) =>
+    compareLivenessAndHeartbeat(a, b) || a.worker_id.localeCompare(b.worker_id),
+  );
+}
+
+function sortManagers(managers: ManagerTopologyItem[]): ManagerTopologyItem[] {
+  return [...managers].sort((a, b) => {
+    const aLeader = a.liveness === 'online' && a.is_scheduler_leader;
+    const bLeader = b.liveness === 'online' && b.is_scheduler_leader;
+    if (aLeader !== bLeader) return aLeader ? -1 : 1;
+    return compareLivenessAndHeartbeat(a, b) || a.manager_id.localeCompare(b.manager_id);
+  });
+}
+
 export function ClusterPage({ autoRefresh, onInspectRun }: ClusterPageProps) {
   const [topology, setTopology] = React.useState<ClusterTopologyResponse | null>(null);
   const [loading, setLoading] = React.useState(true);
@@ -138,6 +170,11 @@ export function ClusterPage({ autoRefresh, onInspectRun }: ClusterPageProps) {
   }, [topology, selectedWorkerId]);
 
   const summary = topology?.summary;
+  const managers = React.useMemo(() => sortManagers(topology?.managers ?? []), [topology]);
+  const unassignedWorkers = React.useMemo(
+    () => sortWorkers(topology?.unassigned_workers ?? []),
+    [topology],
+  );
 
   return (
     <div id="cluster-page" className="space-y-6">
@@ -276,7 +313,7 @@ export function ClusterPage({ autoRefresh, onInspectRun }: ClusterPageProps) {
               </div>
               <CardDescription className="font-mono text-xs">
                 Host: {selectedWorker.hostname} · Manager: {selectedWorker.manager_id} · Status:{' '}
-                {selectedWorker.status}
+                {selectedWorker.status} · Version: {selectedWorker.version}
               </CardDescription>
             </div>
             <Button
@@ -292,38 +329,38 @@ export function ClusterPage({ autoRefresh, onInspectRun }: ClusterPageProps) {
           <CardContent className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
             <div className="rounded-md border border-border bg-muted/30 p-2.5">
               <div className="text-muted-foreground">Active / Max VUs</div>
-              <div className="font-semibold tabular-nums mt-0.5">
+              <div className="mt-1 text-sm font-semibold tabular-nums text-foreground">
                 {selectedWorker.active_vus} / {selectedWorker.max_vus}
               </div>
             </div>
             <div className="rounded-md border border-border bg-muted/30 p-2.5">
               <div className="text-muted-foreground">Effective Available</div>
-              <div className="font-semibold tabular-nums mt-0.5">
+              <div className="mt-1 text-sm font-semibold tabular-nums text-foreground">
                 {selectedWorker.effective_available_vus} VUs
               </div>
             </div>
             <div className="rounded-md border border-border bg-muted/30 p-2.5">
               <div className="text-muted-foreground">CPU Usage</div>
-              <div className="font-semibold tabular-nums mt-0.5">
+              <div className="mt-1 text-sm font-semibold tabular-nums text-foreground">
                 {selectedWorker.cpu_pct.toFixed(1)}%
               </div>
             </div>
             <div className="rounded-md border border-border bg-muted/30 p-2.5">
               <div className="text-muted-foreground">Memory Usage</div>
-              <div className="font-semibold tabular-nums mt-0.5">
+              <div className="mt-1 text-sm font-semibold tabular-nums text-foreground">
                 {selectedWorker.mem_pct.toFixed(1)}% ({selectedWorker.mem_used_mb.toFixed(0)} /{' '}
                 {selectedWorker.mem_total_mb.toFixed(0)} MB)
               </div>
             </div>
             <div className="rounded-md border border-border bg-muted/30 p-2.5">
               <div className="text-muted-foreground">Active Shards</div>
-              <div className="font-semibold tabular-nums mt-0.5">
+              <div className="mt-1 text-sm font-semibold tabular-nums text-foreground">
                 {selectedWorker.active_shards}
               </div>
             </div>
             <div className="rounded-md border border-border bg-muted/30 p-2.5">
               <div className="text-muted-foreground">Last Heartbeat</div>
-              <div className="font-semibold tabular-nums mt-0.5">
+              <div className="mt-1 text-sm font-semibold tabular-nums text-foreground">
                 {selectedWorker.heartbeat_age_secs}s ago
               </div>
             </div>
@@ -343,7 +380,7 @@ export function ClusterPage({ autoRefresh, onInspectRun }: ClusterPageProps) {
               These workers last reported to a manager that is currently offline or unregistered.
             </p>
             <div className="flex flex-wrap gap-2">
-              {topology.unassigned_workers.map((w) => {
+              {unassignedWorkers.map((w) => {
                 const meta = AVAILABILITY_META[w.availability_state];
                 return (
                   <button
@@ -362,8 +399,8 @@ export function ClusterPage({ autoRefresh, onInspectRun }: ClusterPageProps) {
                     )}
                   >
                     <span className={cn('size-2 rounded-full shrink-0', meta.dotClass)} />
-                    <span className="font-mono">{w.worker_id}</span>
-                    <span className="tabular-nums opacity-80">
+                    <span className="font-medium">{w.worker_id}</span>
+                    <span className="tabular-nums font-semibold">
                       {w.active_vus}/{w.max_vus} VUs
                     </span>
                   </button>
@@ -390,7 +427,7 @@ export function ClusterPage({ autoRefresh, onInspectRun }: ClusterPageProps) {
         </Card>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {topology?.managers.map((mgr) => {
+          {managers.map((mgr) => {
             const live = livenessBadge(mgr.liveness);
             return (
               <Card key={mgr.manager_id} data-manager-id={mgr.manager_id}>
@@ -413,19 +450,28 @@ export function ClusterPage({ autoRefresh, onInspectRun }: ClusterPageProps) {
                       {live.label}
                     </Badge>
                   </div>
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground font-mono">
-                    <span>mode: {mgr.mode}</span>
-                    <span>v{mgr.version}</span>
-                    <span className="inline-flex items-center gap-1 tabular-nums">
-                      <Cpu className="size-3" />
-                      {mgr.cpu_pct.toFixed(1)}%
-                    </span>
-                    <span className="inline-flex items-center gap-1 tabular-nums">
-                      <HardDrive className="size-3" />
-                      {mgr.rss_mb.toFixed(1)} MB
-                    </span>
-                    <span className="tabular-nums">hb: {mgr.heartbeat_age_secs}s ago</span>
-                  </div>
+                  <dl aria-label="Manager telemetry" className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-5">
+                    <div className="rounded-md border border-border bg-muted/30 px-2.5 py-2">
+                      <dt className="text-[11px] font-medium text-muted-foreground">Mode</dt>
+                      <dd className="mt-0.5 text-sm font-semibold text-foreground">{mgr.mode}</dd>
+                    </div>
+                    <div className="rounded-md border border-border bg-muted/30 px-2.5 py-2">
+                      <dt className="text-[11px] font-medium text-muted-foreground">Version</dt>
+                      <dd className="mt-0.5 text-sm font-semibold tabular-nums text-foreground">v{mgr.version}</dd>
+                    </div>
+                    <div className="rounded-md border border-border bg-muted/30 px-2.5 py-2">
+                      <dt className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground"><Cpu className="size-3" aria-hidden="true" /> CPU</dt>
+                      <dd className="mt-0.5 text-sm font-semibold tabular-nums text-foreground">{mgr.cpu_pct.toFixed(1)}%</dd>
+                    </div>
+                    <div className="rounded-md border border-border bg-muted/30 px-2.5 py-2">
+                      <dt className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground"><HardDrive className="size-3" aria-hidden="true" /> Memory</dt>
+                      <dd className="mt-0.5 text-sm font-semibold tabular-nums text-foreground">{mgr.rss_mb.toFixed(1)} MB</dd>
+                    </div>
+                    <div className="rounded-md border border-border bg-muted/30 px-2.5 py-2">
+                      <dt className="text-[11px] font-medium text-muted-foreground">Heartbeat</dt>
+                      <dd className="mt-0.5 text-sm font-semibold tabular-nums text-foreground">{mgr.heartbeat_age_secs}s ago</dd>
+                    </div>
+                  </dl>
                 </CardHeader>
                 <CardContent className="space-y-2">
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
@@ -437,7 +483,7 @@ export function ClusterPage({ autoRefresh, onInspectRun }: ClusterPageProps) {
                     </p>
                   ) : (
                     <div className="flex flex-wrap gap-2">
-                      {mgr.workers.map((w) => {
+                      {sortWorkers(mgr.workers).map((w) => {
                         const meta = AVAILABILITY_META[w.availability_state];
                         const isSelected = selectedWorkerId === w.worker_id;
                         return (
@@ -460,8 +506,8 @@ export function ClusterPage({ autoRefresh, onInspectRun }: ClusterPageProps) {
                             <span
                               className={cn('size-2 rounded-full shrink-0', meta.dotClass)}
                             />
-                            <span className="font-mono">{w.worker_id}</span>
-                            <span className="tabular-nums opacity-80">
+                            <span className="font-medium">{w.worker_id}</span>
+                            <span className="tabular-nums font-semibold">
                               {w.active_vus}/{w.max_vus} VUs
                             </span>
                           </button>

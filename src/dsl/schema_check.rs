@@ -64,248 +64,38 @@ pub fn find_unknown_module_keys_in_value(value: &Value) -> Vec<UnknownKeyDiagnos
     out
 }
 
-const TEST_PLAN_KEYS: &[&str] = &[
-    "test",
-    "name",
-    "description",
-    "imports",
-    "config",
-    "data_sources",
-    "functions",
-    "scenario",
-    "validation",
-    "outputs",
-    "metadata",
-    "base",
-    "extends",
-];
+// Ask Serde for each struct's accepted fields. This keeps aliases and renamed keys
+// in sync with the AST and preserves recursive, multi-error diagnostics.
+struct FieldProbe<'a>(&'a mut Option<&'static [&'static str]>);
 
-const METADATA_KEYS: &[&str] = &["author", "created", "tags"];
+impl<'de> serde::Deserializer<'de> for FieldProbe<'_> {
+    type Error = serde::de::value::Error;
+    fn deserialize_struct<V>(
+        self,
+        _name: &'static str,
+        fields: &'static [&'static str],
+        _visitor: V,
+    ) -> Result<V::Value, Self::Error>
+    where
+        V: serde::de::Visitor<'de>,
+    {
+        *self.0 = Some(fields);
+        Err(serde::de::Error::custom("schema field probe"))
+    }
+    fn deserialize_any<V>(self, _visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: serde::de::Visitor<'de>,
+    {
+        Err(serde::de::Error::custom("expected a struct"))
+    }
+    serde::forward_to_deserialize_any! { bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 char str string bytes byte_buf option unit unit_struct newtype_struct seq tuple tuple_struct map enum identifier ignored_any }
+}
 
-const CONFIG_KEYS: &[&str] = &[
-    "env",
-    "connection",
-    "auth_profile",
-    "tls_profile",
-    "mode",
-    "source",
-    "speed",
-    "cron",
-    "duration",
-    "iterations",
-    "circuit_breaker",
-    "virtual_users",
-    "ramp_up",
-    "timeout",
-    "step_timeout",
-    "mock_strategy",
-    "trace_mode",
-    "fail_on_http_error",
-    "isolated_client",
-    "strict_variables",
-    "variables",
-    "grpc",
-    "ldap",
-];
-
-const CIRCUIT_BREAKER_KEYS: &[&str] = &[
-    "enabled",
-    "window",
-    "min_samples",
-    "failure_rate_threshold",
-    "consecutive_failures",
-];
-
-const RAMP_UP_KEYS: &[&str] = &["strategy", "duration", "steps"];
-
-const GRPC_DEFAULTS_KEYS: &[&str] = &[
-    "endpoint",
-    "proto",
-    "proto_includes",
-    "descriptor_set",
-    "metadata",
-    "tls",
-];
-
-const GRPC_TLS_KEYS: &[&str] = &["ca_cert", "client_cert", "client_key", "domain_name"];
-
-const LDAP_DEFAULTS_KEYS: &[&str] = &[
-    "endpoint",
-    "bind_dn",
-    "bind_password",
-    "base_dn",
-    "pool_size",
-    "timeout",
-    "no_tls_verify",
-    "starttls",
-];
-
-const DATA_SOURCE_KEYS: &[&str] = &[
-    "name",
-    "source",
-    "generator",
-    "connection",
-    "query",
-    "path",
-    "has_header",
-    "columns",
-    "repeat",
-    "sampling",
-    "cache",
-    "sample_size",
-    "max_uses",
-    "lease_batch_size",
-    "on_exhausted",
-    "seed",
-    "fields",
-];
-
-const FUNCTION_KEYS: &[&str] = &["name", "language", "source"];
-
-const OBSERVE_KEYS: &[&str] = &[
-    "partitions",
-    "format",
-    "match",
-    "min_count",
-    "max_count",
-    "absent",
-    "fetch_max_wait",
-    "max_scan_records",
-    "max_record_bytes",
-];
-const STEP_KEYS: &[&str] = &[
-    "name",
-    "description",
-    "protocol",
-    "endpoint",
-    "path",
-    "auth_profile",
-    "tls_profile",
-    "method",
-    "headers",
-    "params",
-    "query_params",
-    "body",
-    "expected_status",
-    "fail_on_http_error",
-    "isolated_client",
-    "topic",
-    "message",
-    "mode",
-    "observe",
-    "expect",
-    "within",
-    "service",
-    "metadata",
-    "proto",
-    "proto_includes",
-    "descriptor_set",
-    "tls",
-    "ldap",
-    "connection",
-    "query",
-    "async",
-    "validate",
-    "on_success",
-    "on_failure",
-    "parallel",
-    "loop",
-    "do",
-    "wait_for",
-    "timeout",
-    "on_timeout",
-    "retry",
-    "extract",
-    "track_metric",
-    "script",
-    "runtime",
-    "transform",
-    "use_module",
-    "with",
-    "outputs_to",
-    "mock",
-    "delay",
-    "poll",
-];
-
-const INLINE_STEP_BODY_KEYS: &[&str] = &[
-    "protocol",
-    "endpoint",
-    "path",
-    "connection",
-    "auth_profile",
-    "tls_profile",
-    "method",
-    "headers",
-    "params",
-    "query_params",
-    "body",
-    "expected_status",
-    "fail_on_http_error",
-    "isolated_client",
-    "service",
-    "message",
-    "metadata",
-    "proto",
-    "proto_includes",
-    "descriptor_set",
-    "tls",
-    "ldap",
-];
-
-const LDAP_STEP_KEYS: &[&str] = &[
-    "operation",
-    "base_dn",
-    "scope",
-    "filter",
-    "attributes",
-    "user_dn",
-    "password",
-    "bind_dn",
-    "bind_password",
-    "dn_attribute",
-    "page_size",
-    "no_tls_verify",
-    "starttls",
-];
-
-const LOOP_KEYS: &[&str] = &["count", "over", "from", "continue_on_failure"];
-const RETRY_KEYS: &[&str] = &["max_attempts", "backoff", "delay", "retry_on"];
-const DELAY_KEYS: &[&str] = &["duration", "min", "max", "jitter"];
-const POLL_KEYS: &[&str] = &[
-    "interval",
-    "within",
-    "max_attempts",
-    "backoff",
-    "max_interval",
-    "jitter",
-    "until",
-];
-const WITHIN_STRUCTURED_KEYS: &[&str] = &["duration", "since"];
-const TRACK_METRIC_KEYS: &[&str] = &["name", "value", "dimensions"];
-const TRANSFORM_KEYS: &[&str] = &["input", "function", "params", "output_to"];
-const VALIDATION_BLOCK_KEYS: &[&str] = &["business_rules"];
-const BUSINESS_RULE_KEYS: &[&str] = &["name", "threshold", "operator", "actual"];
-const OUTPUT_KEYS: &[&str] = &["format", "endpoint", "file", "api_key"];
-
-const MOCK_CONFIG_KEYS: &[&str] = &[
-    "response",
-    "responses",
-    "on_exhausted",
-    "behavior",
-    "request_schema",
-    "response_schema",
-];
-
-const MOCK_RESPONSE_KEYS: &[&str] = &[
-    "status", "headers", "body", "latency", "delay", "message", "rows",
-];
-
-const MOCK_BEHAVIOR_KEYS: &[&str] = &["error_rate", "error_response", "latency", "timeout_rate"];
-
-const MOCK_LATENCY_DIST_KEYS: &[&str] = &["distribution", "mean", "stddev", "min", "max"];
-
-const MODULE_DEFINITION_KEYS: &[&str] = &["module", "inputs", "outputs", "scenario"];
+fn fields<T: serde::de::DeserializeOwned>() -> &'static [&'static str] {
+    let mut result = None;
+    let _ = T::deserialize(FieldProbe(&mut result));
+    result.expect("schema field probe requires a Serde struct")
+}
 
 fn join_path(base: &str, key: &str) -> String {
     if base.is_empty() {
@@ -357,7 +147,13 @@ fn validate_mapping<F>(
             out.push(UnknownKeyDiagnostic {
                 path: child_path,
                 key: key_str.to_string(),
-                suggestion: suggest_closest_key(key_str, allowed),
+                suggestion: if key_str == "step_timeout"
+                    && allowed == fields::<crate::dsl::dsl_parser::Step>()
+                {
+                    Some("timeout".to_string())
+                } else {
+                    suggest_closest_key(key_str, allowed)
+                },
             });
         }
     }
@@ -392,21 +188,26 @@ fn validate_test_plan(value: &Value, path: &str, out: &mut Vec<UnknownKeyDiagnos
     validate_mapping(
         value,
         path,
-        TEST_PLAN_KEYS,
+        fields::<crate::dsl::dsl_parser::TestPlan>(),
         out,
         |key, v, child_path, o| match key {
             "config" => validate_config(v, child_path, o),
-            "metadata" => validate_flat_mapping(v, child_path, METADATA_KEYS, o),
+            "metadata" => validate_flat_mapping(
+                v,
+                child_path,
+                fields::<crate::dsl::dsl_parser::Metadata>(),
+                o,
+            ),
             "data_sources" => validate_seq(v, child_path, o, |item, p, o| {
-                validate_flat_mapping(item, p, DATA_SOURCE_KEYS, o);
+                validate_flat_mapping(item, p, fields::<crate::dsl::dsl_parser::DataSource>(), o);
             }),
             "functions" => validate_seq(v, child_path, o, |item, p, o| {
-                validate_flat_mapping(item, p, FUNCTION_KEYS, o);
+                validate_flat_mapping(item, p, fields::<crate::dsl::dsl_parser::Function>(), o);
             }),
             "scenario" => validate_seq(v, child_path, o, validate_step),
             "validation" => validate_validation_block(v, child_path, o),
             "outputs" => validate_seq(v, child_path, o, |item, p, o| {
-                validate_flat_mapping(item, p, OUTPUT_KEYS, o);
+                validate_flat_mapping(item, p, fields::<crate::dsl::dsl_parser::Output>(), o);
             }),
             _ => {}
         },
@@ -417,7 +218,7 @@ fn validate_module_definition(value: &Value, path: &str, out: &mut Vec<UnknownKe
     validate_mapping(
         value,
         path,
-        MODULE_DEFINITION_KEYS,
+        fields::<crate::dsl::dsl_parser::ModuleDefinition>(),
         out,
         |key, v, child_path, o| {
             if key == "scenario" {
@@ -431,13 +232,28 @@ fn validate_config(value: &Value, path: &str, out: &mut Vec<UnknownKeyDiagnostic
     validate_mapping(
         value,
         path,
-        CONFIG_KEYS,
+        fields::<crate::dsl::dsl_parser::Config>(),
         out,
         |key, v, child_path, o| match key {
-            "ramp_up" if v.is_mapping() => validate_flat_mapping(v, child_path, RAMP_UP_KEYS, o),
-            "circuit_breaker" => validate_flat_mapping(v, child_path, CIRCUIT_BREAKER_KEYS, o),
+            "ramp_up" if v.is_mapping() => validate_flat_mapping(
+                v,
+                child_path,
+                fields::<crate::dsl::dsl_parser::RampUpConfig>(),
+                o,
+            ),
+            "circuit_breaker" => validate_flat_mapping(
+                v,
+                child_path,
+                fields::<crate::dsl::dsl_parser::CircuitBreakerConfig>(),
+                o,
+            ),
             "grpc" => validate_grpc_defaults(v, child_path, o),
-            "ldap" => validate_flat_mapping(v, child_path, LDAP_DEFAULTS_KEYS, o),
+            "ldap" => validate_flat_mapping(
+                v,
+                child_path,
+                fields::<crate::dsl::dsl_parser::LdapDefaults>(),
+                o,
+            ),
             "variables" => {}
             _ => {}
         },
@@ -448,11 +264,16 @@ fn validate_grpc_defaults(value: &Value, path: &str, out: &mut Vec<UnknownKeyDia
     validate_mapping(
         value,
         path,
-        GRPC_DEFAULTS_KEYS,
+        fields::<crate::dsl::dsl_parser::GrpcDefaults>(),
         out,
         |key, v, child_path, o| {
             if key == "tls" {
-                validate_flat_mapping(v, child_path, GRPC_TLS_KEYS, o);
+                validate_flat_mapping(
+                    v,
+                    child_path,
+                    fields::<crate::dsl::dsl_parser::GrpcTlsConfig>(),
+                    o,
+                );
             }
         },
     );
@@ -462,15 +283,35 @@ fn validate_step(value: &Value, path: &str, out: &mut Vec<UnknownKeyDiagnostic>)
     validate_mapping(
         value,
         path,
-        STEP_KEYS,
+        fields::<crate::dsl::dsl_parser::Step>(),
         out,
         |key, v, child_path, o| match key {
-            "observe" => validate_flat_mapping(v, child_path, OBSERVE_KEYS, o),
+            "observe" => validate_flat_mapping(
+                v,
+                child_path,
+                fields::<crate::dsl::dsl_parser::ObserveConfig>(),
+                o,
+            ),
             "within" if v.is_mapping() => {
-                validate_flat_mapping(v, child_path, WITHIN_STRUCTURED_KEYS, o);
+                validate_flat_mapping(
+                    v,
+                    child_path,
+                    fields::<crate::dsl::dsl_parser::WithinStructured>(),
+                    o,
+                );
             }
-            "tls" => validate_flat_mapping(v, child_path, GRPC_TLS_KEYS, o),
-            "ldap" => validate_flat_mapping(v, child_path, LDAP_STEP_KEYS, o),
+            "tls" => validate_flat_mapping(
+                v,
+                child_path,
+                fields::<crate::dsl::dsl_parser::GrpcTlsConfig>(),
+                o,
+            ),
+            "ldap" => validate_flat_mapping(
+                v,
+                child_path,
+                fields::<crate::dsl::dsl_parser::LdapStepConfig>(),
+                o,
+            ),
             "parallel" => {
                 if let Some(branches) = v.as_sequence() {
                     for (b_idx, branch) in branches.iter().enumerate() {
@@ -479,14 +320,39 @@ fn validate_step(value: &Value, path: &str, out: &mut Vec<UnknownKeyDiagnostic>)
                     }
                 }
             }
-            "loop" => validate_flat_mapping(v, child_path, LOOP_KEYS, o),
+            "loop" => validate_flat_mapping(
+                v,
+                child_path,
+                fields::<crate::dsl::dsl_parser::LoopConfig>(),
+                o,
+            ),
             "do" => validate_do_block(v, child_path, o),
-            "retry" => validate_flat_mapping(v, child_path, RETRY_KEYS, o),
-            "delay" if v.is_mapping() => validate_flat_mapping(v, child_path, DELAY_KEYS, o),
-            "poll" => validate_flat_mapping(v, child_path, POLL_KEYS, o),
-            "track_metric" => validate_flat_mapping(v, child_path, TRACK_METRIC_KEYS, o),
+            "retry" => validate_flat_mapping(
+                v,
+                child_path,
+                fields::<crate::dsl::dsl_parser::RetryConfig>(),
+                o,
+            ),
+            "delay" if v.is_mapping() => validate_flat_mapping(
+                v,
+                child_path,
+                fields::<crate::dsl::dsl_parser::DelayStructuredConfig>(),
+                o,
+            ),
+            "poll" => validate_flat_mapping(
+                v,
+                child_path,
+                fields::<crate::dsl::dsl_parser::PollConfig>(),
+                o,
+            ),
+            "track_metric" => validate_flat_mapping(
+                v,
+                child_path,
+                fields::<crate::dsl::dsl_parser::TrackMetric>(),
+                o,
+            ),
             "transform" => validate_seq(v, child_path, o, |item, p, o| {
-                validate_flat_mapping(item, p, TRANSFORM_KEYS, o);
+                validate_flat_mapping(item, p, fields::<crate::dsl::dsl_parser::Transform>(), o);
             }),
             "mock" => validate_mock_config(v, child_path, o),
             _ => {}
@@ -504,11 +370,21 @@ fn validate_do_block(value: &Value, path: &str, out: &mut Vec<UnknownKeyDiagnost
             validate_mapping(
                 value,
                 path,
-                INLINE_STEP_BODY_KEYS,
+                fields::<crate::dsl::dsl_parser::InlineStepBody>(),
                 out,
                 |key, v, child_path, o| match key {
-                    "tls" => validate_flat_mapping(v, child_path, GRPC_TLS_KEYS, o),
-                    "ldap" => validate_flat_mapping(v, child_path, LDAP_STEP_KEYS, o),
+                    "tls" => validate_flat_mapping(
+                        v,
+                        child_path,
+                        fields::<crate::dsl::dsl_parser::GrpcTlsConfig>(),
+                        o,
+                    ),
+                    "ldap" => validate_flat_mapping(
+                        v,
+                        child_path,
+                        fields::<crate::dsl::dsl_parser::LdapStepConfig>(),
+                        o,
+                    ),
                     _ => {}
                 },
             );
@@ -520,12 +396,17 @@ fn validate_validation_block(value: &Value, path: &str, out: &mut Vec<UnknownKey
     validate_mapping(
         value,
         path,
-        VALIDATION_BLOCK_KEYS,
+        fields::<crate::dsl::dsl_parser::ValidationBlock>(),
         out,
         |key, v, child_path, o| {
             if key == "business_rules" {
                 validate_seq(v, child_path, o, |item, p, o| {
-                    validate_flat_mapping(item, p, BUSINESS_RULE_KEYS, o);
+                    validate_flat_mapping(
+                        item,
+                        p,
+                        fields::<crate::dsl::dsl_parser::BusinessRule>(),
+                        o,
+                    );
                 });
             }
         },
@@ -536,12 +417,17 @@ fn validate_mock_config(value: &Value, path: &str, out: &mut Vec<UnknownKeyDiagn
     validate_mapping(
         value,
         path,
-        MOCK_CONFIG_KEYS,
+        fields::<crate::dsl::dsl_parser::MockConfig>(),
         out,
         |key, v, child_path, o| match key {
-            "response" => validate_flat_mapping(v, child_path, MOCK_RESPONSE_KEYS, o),
+            "response" => validate_flat_mapping(
+                v,
+                child_path,
+                fields::<crate::dsl::dsl_parser::MockResponse>(),
+                o,
+            ),
             "responses" => validate_seq(v, child_path, o, |item, p, o| {
-                validate_flat_mapping(item, p, MOCK_RESPONSE_KEYS, o);
+                validate_flat_mapping(item, p, fields::<crate::dsl::dsl_parser::MockResponse>(), o);
             }),
             "behavior" => validate_mock_behavior(v, child_path, o),
             _ => {}
@@ -553,12 +439,22 @@ fn validate_mock_behavior(value: &Value, path: &str, out: &mut Vec<UnknownKeyDia
     validate_mapping(
         value,
         path,
-        MOCK_BEHAVIOR_KEYS,
+        fields::<crate::dsl::dsl_parser::MockBehavior>(),
         out,
         |key, v, child_path, o| match key {
-            "error_response" => validate_flat_mapping(v, child_path, MOCK_RESPONSE_KEYS, o),
+            "error_response" => validate_flat_mapping(
+                v,
+                child_path,
+                fields::<crate::dsl::dsl_parser::MockResponse>(),
+                o,
+            ),
             "latency" if v.is_mapping() => {
-                validate_flat_mapping(v, child_path, MOCK_LATENCY_DIST_KEYS, o);
+                validate_flat_mapping(
+                    v,
+                    child_path,
+                    fields::<crate::dsl::dsl_parser::MockLatencyDistribution>(),
+                    o,
+                );
             }
             _ => {}
         },
@@ -605,6 +501,67 @@ fn suggest_closest_key(unknown: &str, allowed: &[&str]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serde_step_fields_do_not_drift_from_schema_checks() {
+        use crate::dsl::dsl_parser::{InlineStepBody, Step};
+        for key in fields::<Step>() {
+            let mut value = serde_yaml::Mapping::new();
+            value.insert(Value::String((*key).to_string()), Value::Null);
+            let mut diagnostics = Vec::new();
+            validate_step(&Value::Mapping(value), "step", &mut diagnostics);
+            assert!(diagnostics.is_empty(), "step field {key}: {diagnostics:?}");
+        }
+        for key in fields::<InlineStepBody>() {
+            let mut value = serde_yaml::Mapping::new();
+            value.insert(Value::String((*key).to_string()), Value::Null);
+            let mut diagnostics = Vec::new();
+            validate_do_block(&Value::Mapping(value), "do", &mut diagnostics);
+            assert!(
+                diagnostics.is_empty(),
+                "inline field {key}: {diagnostics:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn serde_schema_field_probes_support_all_objects() {
+        use crate::dsl::dsl_parser::*;
+        macro_rules! check {
+            ($($ty:ty),+ $(,)?) => { $(assert!(!fields::<$ty>().is_empty(), stringify!($ty));)+ };
+        }
+        check!(
+            TestPlan,
+            Metadata,
+            Config,
+            CircuitBreakerConfig,
+            RampUpConfig,
+            GrpcDefaults,
+            GrpcTlsConfig,
+            LdapDefaults,
+            DataSource,
+            Function,
+            ObserveConfig,
+            Step,
+            InlineStepBody,
+            LdapStepConfig,
+            LoopConfig,
+            RetryConfig,
+            DelayStructuredConfig,
+            PollConfig,
+            WithinStructured,
+            TrackMetric,
+            Transform,
+            ValidationBlock,
+            BusinessRule,
+            Output,
+            MockConfig,
+            MockResponse,
+            MockBehavior,
+            MockLatencyDistribution,
+            ModuleDefinition,
+        );
+    }
 
     #[test]
     fn test_reports_all_unknown_keys_across_nested_sections_with_suggestions() {

@@ -737,6 +737,14 @@ export function RunInspector({
           </div>
         </div>
 
+        {run.plan?.warnings?.map((warning, index) => (
+          <Alert key={`${warning.code}-${index}`} variant="warning" role="alert">
+            <AlertTriangle className="size-4" />
+            <AlertTitle>Test plan warning</AlertTitle>
+            <AlertDescription>{warning.message}</AlertDescription>
+          </Alert>
+        ))}
+
         {summaryError && (
           <Alert id="run-summary-error-alert" variant="warning">
             <AlertTriangle className="size-4" />
@@ -1713,11 +1721,11 @@ export function RunInspector({
                           {failures.map((f, idx) => (
                             <TableRow key={`${f.task_id}-${f.vu_id}-${idx}`}>
                               <TableCell className="font-medium">{f.step_name}</TableCell>
-                              <TableCell className="tabular-nums">VU {f.vu_id}</TableCell>
+                              <TableCell className="tabular-nums whitespace-nowrap">VU {f.vu_id}</TableCell>
                               <TableCell className="tabular-nums">#{f.retry_attempt}</TableCell>
                               <TableCell>
                                 {f.failure_class || f.error_kind ? (
-                                  <div className="flex flex-wrap items-center gap-1">
+                                  <div className="flex flex-nowrap items-center justify-start gap-1">
                                     {f.failure_class && (
                                       <Badge
                                         variant={

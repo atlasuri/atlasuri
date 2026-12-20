@@ -2391,7 +2391,7 @@ dependencies = [
 
 [[package]]
 name = "evento"
-version = "0.4.8"
+version = "0.4.9"
 dependencies = [
  "actix-multipart",
  "actix-web",
@@ -2416,12 +2416,14 @@ dependencies = [
  "futures-util",
  "hdrhistogram",
  "hex",
+ "hyper-util",
  "jemalloc_pprof",
  "jsonwebtoken",
  "mcp-core",
  "memmap2",
  "mime_guess",
  "object_store",
+ "openssl",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
@@ -2440,6 +2442,7 @@ dependencies = [
  "rsa",
  "rust-embed",
  "rustls 0.23.48",
+ "rustls-native-certs",
  "rustls-pemfile 2.2.0",
  "scraper",
  "scylla",
@@ -2457,10 +2460,12 @@ dependencies = [
  "thiserror 1.0.69",
  "tikv-jemallocator",
  "tokio",
+ "tokio-rustls 0.26.4",
  "tokio-stream",
  "tokio-util",
  "tonic 0.12.3",
  "tonic-reflection",
+ "tower 0.5.3",
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
@@ -5865,8 +5870,6 @@ dependencies = [
 [[package]]
 name = "scylla"
 version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8139623d3fb0c8205b15e84fa587f3aa0ba61f876c19a9157b688f7c1763a7c5"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -5880,6 +5883,7 @@ dependencies = [
  "itertools 0.13.0",
  "lazy_static",
  "lz4_flex",
+ "openssl",
  "rand 0.8.7",
  "rand_pcg 0.3.1",
  "scylla-cql",
@@ -5889,6 +5893,7 @@ dependencies = [
  "socket2 0.5.10",
  "thiserror 1.0.69",
  "tokio",
+ "tokio-openssl",
  "tracing",
  "uuid",
 ]
@@ -7095,6 +7100,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bbae76ab933c85776efabc971569dd6119c580d8f5d448769dec1764bf796ef2"
 dependencies = [
  "native-tls",
+ "tokio",
+]
+
+[[package]]
+name = "tokio-openssl"
+version = "0.6.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "59df6849caa43bb7567f9a36f863c447d95a11d5903c9cc334ba32576a27eadd"
+dependencies = [
+ "openssl",
+ "openssl-sys",
  "tokio",
 ]
 

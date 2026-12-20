@@ -735,7 +735,10 @@ describe('Evento Admin UI App', () => {
     expect(defEl?.textContent).toContain('namespace: payments/checkout');
 
     // Search filter and cancel active run
-    await user.type(screen.getByLabelText('Search runs'), 'auth/login');
+    const searchRuns = screen.getByLabelText('Search runs');
+    expect(searchRuns).toHaveAttribute('id', 'search-runs');
+    expect(searchRuns).toHaveAttribute('name', 'search-runs');
+    await user.type(searchRuns, 'auth/login');
     expect(within(runsBody).queryByText('payments/checkout')).not.toBeInTheDocument();
     await user.click(within(runsBody).getByText('auth/login'));
 

@@ -78,13 +78,9 @@ where
 pub struct ProtocolClients {
     pub http: Option<reqwest::Client>,
     pub http_cookies: Option<Arc<ResettableCookieJar>>,
-    pub http_by_profile: HashMap<String, (reqwest::Client, Arc<ResettableCookieJar>)>,
-    // Postgres pool is Clone (internally Arc)
-    pub postgres: Option<sqlx::PgPool>,
-    // Cassandra session is Clone (internally Arc)
-    pub cassandra: Option<Arc<scylla::Session>>,
-    // gRPC channels cached per endpoint (tonic Channel is Clone & multiplexed over HTTP/2)
-    pub grpc: HashMap<String, tonic::transport::Channel>,
+    pub http_by_profile:
+        HashMap<super::connector_common::PoolKey, (reqwest::Client, Arc<ResettableCookieJar>)>,
+    local_pools: std::sync::OnceLock<Arc<super::pool::PoolManager>>,
 }
 
 /// Context holds the variables extracted and manipulated by a Virtual User (VU) during a test run.
@@ -92,6 +88,10 @@ pub struct ProtocolClients {
 pub struct VuContext {
     pub vu_id: u32,
     pub run_id: String,
+    #[serde(default)]
+    pub iteration: u64,
+    #[serde(default = "default_metadata_env")]
+    pub env: String,
     pub variables: HashMap<String, String>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub typed_values: HashMap<String, serde_json::Value>,
@@ -113,6 +113,10 @@ pub struct VuContext {
     pub clients: ProtocolClients,
     #[serde(skip)]
     pub observe_anchors: HashMap<String, super::kafka_observe::ObserveAnchor>,
+}
+
+fn default_metadata_env() -> String {
+    "default".to_string()
 }
 
 impl std::fmt::Debug for VuContext {
@@ -336,6 +340,8 @@ impl VuContext {
         Self {
             vu_id,
             run_id,
+            iteration: 0,
+            env: default_metadata_env(),
             variables: HashMap::new(),
             typed_values: HashMap::new(),
             grpc_defaults: None,
@@ -380,128 +386,42 @@ impl VuContext {
         self.clients.http.as_ref().unwrap()
     }
 
-    pub async fn get_postgres_client(
-        &mut self,
-        endpoint: &str,
-    ) -> Result<&sqlx::PgPool, anyhow::Error> {
-        if self.clients.postgres.is_none() {
-            let pool = sqlx::postgres::PgPoolOptions::new()
-                .max_connections(5)
-                .acquire_timeout(std::time::Duration::from_secs(5))
-                .connect(endpoint)
-                .await?;
-            self.clients.postgres = Some(pool);
-        }
-        Ok(self.clients.postgres.as_ref().unwrap())
+    /// Standalone executors use the same typed keys as a managed run.
+    pub(crate) fn pools(&self) -> &super::pool::PoolManager {
+        self.pool_manager.as_deref().unwrap_or_else(|| {
+            self.clients.local_pools.get_or_init(|| {
+                Arc::new(super::pool::PoolManager::new(
+                    super::pool::PoolScope::PerRun,
+                    self.env.clone(),
+                    Arc::new(crate::profiles::ProfileRegistry::new(None, None)),
+                ))
+            })
+        })
+    }
+
+    pub async fn get_postgres_client(&self, endpoint: &str) -> anyhow::Result<sqlx::PgPool> {
+        self.pools()
+            .get_postgres_pool(None, Some(endpoint), None, None)
+            .await
     }
 
     pub async fn get_cassandra_client(
-        &mut self,
+        &self,
         endpoint: &str,
-    ) -> Result<std::sync::Arc<scylla::Session>, anyhow::Error> {
-        if self.clients.cassandra.is_none() {
-            let session = scylla::SessionBuilder::new()
-                .known_node(endpoint)
-                .build()
-                .await?;
-            self.clients.cassandra = Some(std::sync::Arc::new(session));
-        }
-        Ok(self.clients.cassandra.as_ref().unwrap().clone())
+    ) -> anyhow::Result<Arc<scylla::Session>> {
+        self.pools()
+            .get_cassandra_session(&[endpoint.to_owned()], None, None, None)
+            .await
     }
 
-    /// Lazily connect and reuse a multiplexed HTTP/2 gRPC channel per endpoint and TLS config.
     pub async fn get_grpc_channel(
-        &mut self,
+        &self,
         endpoint: &str,
         tls: Option<&crate::dsl::dsl_parser::GrpcTlsConfig>,
-    ) -> Result<tonic::transport::Channel, anyhow::Error> {
-        crate::telemetry::ensure_rustls_crypto_provider();
-        let normalized = if endpoint.starts_with("http://") || endpoint.starts_with("https://") {
-            endpoint.to_string()
-        } else if tls.is_some() {
-            format!("https://{}", endpoint)
-        } else {
-            format!("http://{}", endpoint)
-        };
-
-        let interpolated_tls = tls.map(|cfg| {
-            (
-                cfg.ca_cert
-                    .as_deref()
-                    .map(|p| self.interpolate(p))
-                    .filter(|s| !s.trim().is_empty()),
-                cfg.client_cert
-                    .as_deref()
-                    .map(|p| self.interpolate(p))
-                    .filter(|s| !s.trim().is_empty()),
-                cfg.client_key
-                    .as_deref()
-                    .map(|p| self.interpolate(p))
-                    .filter(|s| !s.trim().is_empty()),
-                cfg.domain_name
-                    .as_deref()
-                    .map(|d| self.interpolate(d))
-                    .filter(|s| !s.trim().is_empty()),
-            )
-        });
-
-        let cache_key = match &interpolated_tls {
-            Some((ca, cert, key, domain)) => format!(
-                "{}|ca={}|cert={}|key={}|domain={}",
-                normalized,
-                ca.as_deref().unwrap_or(""),
-                cert.as_deref().unwrap_or(""),
-                key.as_deref().unwrap_or(""),
-                domain.as_deref().unwrap_or(""),
-            ),
-            None => normalized.clone(),
-        };
-
-        if let Some((_ca, cert, key, _domain)) = &interpolated_tls
-            && (cert.is_some() ^ key.is_some())
-        {
-            anyhow::bail!("gRPC mTLS requires both tls.client_cert and tls.client_key");
-        }
-
-        if let Some(ch) = self.clients.grpc.get(&cache_key) {
-            return Ok(ch.clone());
-        }
-
-        let mut ep = tonic::transport::Endpoint::from_shared(normalized.clone())?
-            .connect_timeout(std::time::Duration::from_secs(10))
-            .timeout(std::time::Duration::from_secs(30));
-
-        if let Some((ca, cert, key, domain)) = interpolated_tls {
-            let mut tls_cfg = tonic::transport::ClientTlsConfig::new();
-            if let Some(ca_path) = ca {
-                let ca_pem = std::fs::read(&ca_path).map_err(|e| {
-                    anyhow::anyhow!("Failed to read gRPC tls.ca_cert '{}': {}", ca_path, e)
-                })?;
-                tls_cfg = tls_cfg.ca_certificate(tonic::transport::Certificate::from_pem(ca_pem));
-            } else {
-                tls_cfg = tls_cfg.with_enabled_roots();
-            }
-            if let (Some(cert_path), Some(key_path)) = (cert, key) {
-                let cert_pem = std::fs::read(&cert_path).map_err(|e| {
-                    anyhow::anyhow!("Failed to read gRPC tls.client_cert '{}': {}", cert_path, e)
-                })?;
-                let key_pem = std::fs::read(&key_path).map_err(|e| {
-                    anyhow::anyhow!("Failed to read gRPC tls.client_key '{}': {}", key_path, e)
-                })?;
-                tls_cfg = tls_cfg.identity(tonic::transport::Identity::from_pem(cert_pem, key_pem));
-            }
-            if let Some(dom) = domain {
-                tls_cfg = tls_cfg.domain_name(dom);
-            }
-            ep = ep.tls_config(tls_cfg)?;
-        } else if normalized.starts_with("https://") {
-            let tls_cfg = tonic::transport::ClientTlsConfig::new().with_enabled_roots();
-            ep = ep.tls_config(tls_cfg)?;
-        }
-
-        let channel = ep.connect().await?;
-        self.clients.grpc.insert(cache_key, channel.clone());
-        Ok(channel)
+    ) -> anyhow::Result<tonic::transport::Channel> {
+        self.pools()
+            .get_grpc_channel(endpoint, None, tls, None)
+            .await
     }
 
     /// Returns a copy of `variables` with sensitive values and registered secret globals masked for safe persistence.
@@ -553,10 +473,19 @@ impl VuContext {
         rule: &str,
         response: &crate::engine::protocol::ProtocolResponse,
     ) -> Result<crate::engine::validate_expr::RuleEvalOutcome, String> {
+        self.evaluate_response_rule(rule, response, response.is_success("http"))
+    }
+
+    pub(crate) fn evaluate_response_rule(
+        &self,
+        rule: &str,
+        response: &crate::engine::protocol::ProtocolResponse,
+        response_ok: bool,
+    ) -> Result<crate::engine::validate_expr::RuleEvalOutcome, String> {
         let interpolated = self.interpolate(rule);
         let ast = parse_validate_rule(&interpolated, true)?;
         crate::engine::validate_expr::evaluate_expr_with_detail(&ast, &|lhs| {
-            self.resolve_rule_lhs_typed(lhs, response)
+            self.resolve_rule_lhs_typed(lhs, response, response_ok)
         })
     }
 
@@ -573,7 +502,14 @@ impl VuContext {
         &self,
         left_path: &str,
         response: &crate::engine::protocol::ProtocolResponse,
+        response_ok: bool,
     ) -> ResolvedLhs {
+        if let Some(value) = self.builtin_metadata(left_path) {
+            return ResolvedLhs::Value(json_value_to_string(&value));
+        }
+        if left_path == "response.ok" {
+            return ResolvedLhs::Value(response_ok.to_string());
+        }
         if left_path == "response.status_code" || left_path == "response.status" {
             return ResolvedLhs::Value(response.status_code.to_string());
         }
@@ -766,6 +702,12 @@ impl VuContext {
         extras: &HashMap<String, String>,
     ) -> Option<serde_json::Value> {
         if expr.is_empty() {
+            return None;
+        }
+        if let Some(value) = self.builtin_metadata(expr) {
+            return Some(value);
+        }
+        if expr.starts_with("$vu.") || expr.starts_with("$run.") {
             return None;
         }
         if (expr.starts_with("$faker.") || expr.starts_with("$random."))
@@ -974,6 +916,12 @@ impl VuContext {
         if expr.is_empty() {
             return None;
         }
+        if let Some(value) = self.builtin_metadata(expr) {
+            return Some(json_value_to_string(&value));
+        }
+        if expr.starts_with("$vu.") || expr.starts_with("$run.") {
+            return None;
+        }
         if (expr.starts_with("$faker.") || expr.starts_with("$random."))
             && let Some(generated) = eval_generator(expr)
         {
@@ -1031,6 +979,16 @@ impl VuContext {
         }
 
         None
+    }
+
+    fn builtin_metadata(&self, expr: &str) -> Option<serde_json::Value> {
+        match expr {
+            "$vu.id" => Some(serde_json::json!(self.vu_id)),
+            "$vu.iteration" => Some(serde_json::json!(self.iteration)),
+            "$run.id" => Some(serde_json::json!(self.run_id)),
+            "$env" => Some(serde_json::json!(self.env)),
+            _ => None,
+        }
     }
 }
 

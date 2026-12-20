@@ -874,7 +874,7 @@ impl AuthProfile {
 }
 
 /// Reusable TLS/mTLS profile supporting file paths (CLI/GitOps) and inline PEM strings (UI/MCP).
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Hash, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TlsProfile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ca_cert_path: Option<String>,
@@ -967,7 +967,7 @@ impl TlsProfile {
 }
 
 /// Cookie isolation mode for HTTP connection pools.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Hash, Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HttpCookieMode {
     #[default]
@@ -976,7 +976,7 @@ pub enum HttpCookieMode {
 }
 
 /// Shared pool tuning settings across protocol connections.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Hash, Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PoolConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_connections: Option<u32>,
@@ -1033,6 +1033,7 @@ impl PoolConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConnectionProtocol {
+    #[serde(alias = "https")]
     Http,
     Grpc,
     Postgres,

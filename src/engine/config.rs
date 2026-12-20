@@ -125,7 +125,10 @@ impl LiveStatsInterval {
     pub fn from_env() -> Result<Self, String> {
         match std::env::var("EVENTO_LIVE_STATS_INTERVAL") {
             Ok(raw) if !raw.trim().is_empty() => Self::parse(&raw),
-            _ => Ok(Self::OneMinute),
+            Ok(_) | Err(std::env::VarError::NotPresent) => Ok(Self::OneMinute),
+            Err(std::env::VarError::NotUnicode(_)) => {
+                Err("EVENTO_LIVE_STATS_INTERVAL must be valid UTF-8".to_string())
+            }
         }
     }
 
@@ -281,6 +284,37 @@ impl Default for StorageConfig {
 }
 
 impl StorageConfig {
+    /// Builds startup configuration and rejects invalid retention and telemetry settings.
+    pub fn from_env_checked() -> Result<Self, String> {
+        fn read(name: &str) -> Result<Option<String>, String> {
+            match std::env::var(name) {
+                Ok(value) => Ok(Some(value)),
+                Err(std::env::VarError::NotPresent) => Ok(None),
+                Err(std::env::VarError::NotUnicode(_)) => {
+                    Err(format!("{name} must be valid UTF-8"))
+                }
+            }
+        }
+        let mut config = Self::default();
+        if let Some(raw) = read("EVENTO_RETENTION_TTL")? {
+            config.retention_ttl = parse_retention_ttl(&raw)
+                .map_err(|e| format!("invalid EVENTO_RETENTION_TTL: {e}"))?;
+        }
+        if let Some(raw) = read("EVENTO_RETENTION_MAX_RUNS")? {
+            let value = raw.trim().parse::<usize>().map_err(|_| {
+                format!("invalid EVENTO_RETENTION_MAX_RUNS '{raw}': expected a nonnegative integer")
+            })?;
+            config.retention_max_runs = (value != 0).then_some(value);
+        }
+        if let Some(raw) = read("EVENTO_RETENTION_SWEEP_INTERVAL")? {
+            config.retention_sweep_interval = parse_duration(&raw)
+                .filter(|d| !d.is_zero())
+                .ok_or_else(|| format!("invalid EVENTO_RETENTION_SWEEP_INTERVAL '{raw}': expected a positive duration"))?;
+        }
+        config.live_stats_interval = LiveStatsInterval::from_env()
+            .map_err(|e| format!("invalid EVENTO_LIVE_STATS_INTERVAL: {e}"))?;
+        Ok(config)
+    }
     /// Strictly validates `EVENTO_MAX_CONCURRENT_RUNS` and `EVENTO_MAX_ACTIVE_VUS` at server startup.
     pub fn validate_startup_concurrency_env() -> Result<(), String> {
         if let Ok(raw) = std::env::var("EVENTO_MAX_CONCURRENT_RUNS") {

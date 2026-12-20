@@ -129,7 +129,7 @@ environments:
         retry_on_401: true
     connections:
       orders_api:
-        protocol: http
+        protocol: https
         base_url: http://127.0.0.1:{port}/dev
         auth_profile: orders_auth
         pool:
@@ -486,4 +486,181 @@ scenario:
         store.get_run_results(&run_id).unwrap().is_empty(),
         "no VU steps should execute when profile validation fails"
     );
+}
+
+#[tokio::test]
+async fn cassandra_tls_rejects_invalid_configuration_before_connecting() {
+    use evento::engine::pool::{PoolManager, PoolScope};
+    use evento::profiles::TlsProfile;
+    let registry = Arc::new(ProfileRegistry::new(None, None));
+    let manager = PoolManager::new(PoolScope::PerRun, "default".into(), registry);
+    let nodes = vec!["127.0.0.1:9042".to_string()];
+    let invalid = TlsProfile {
+        ca_cert_pem: Some("not a certificate".into()),
+        ..Default::default()
+    };
+    assert!(
+        manager
+            .get_cassandra_session(&nodes, None, None, Some(&invalid))
+            .await
+            .is_err()
+    );
+    let starttls = TlsProfile {
+        starttls: Some(true),
+        ..Default::default()
+    };
+    let error = manager
+        .get_cassandra_session(&nodes, None, None, Some(&starttls))
+        .await
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("STARTTLS"));
+    let multiple = vec!["one:9042".into(), "two:9042".into()];
+    let error = manager
+        .get_cassandra_session(&multiple, None, None, Some(&TlsProfile::default()))
+        .await
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("domain_name"));
+}
+
+#[tokio::test]
+#[ignore = "requires EVENTO_TEST_CASSANDRA_TLS_NODE and EVENTO_TEST_CASSANDRA_TLS_NAME"]
+async fn cassandra_tls_live_connection_and_name_validation() {
+    use evento::engine::pool::{PoolManager, PoolScope};
+    use evento::profiles::TlsProfile;
+    let node = std::env::var("EVENTO_TEST_CASSANDRA_TLS_NODE").expect("TLS node");
+    let ca = std::env::var("EVENTO_TEST_CASSANDRA_TLS_CA").ok();
+    let name =
+        std::env::var("EVENTO_TEST_CASSANDRA_TLS_NAME").unwrap_or_else(|_| "localhost".into());
+    let credentials = match (
+        std::env::var("EVENTO_TEST_CASSANDRA_TLS_USER"),
+        std::env::var("EVENTO_TEST_CASSANDRA_TLS_PASSWORD"),
+    ) {
+        (Ok(user), Ok(password)) => Some((user, password)),
+        (Err(_), Err(_)) => None,
+        _ => panic!("set both Cassandra TLS username and password"),
+    };
+    let manager = PoolManager::new(
+        PoolScope::PerRun,
+        "default".into(),
+        Arc::new(ProfileRegistry::new(None, None)),
+    );
+    let profile = TlsProfile {
+        ca_cert_path: ca,
+        domain_name: Some(name),
+        client_cert_path: std::env::var("EVENTO_TEST_CASSANDRA_TLS_CLIENT").ok(),
+        client_key_path: std::env::var("EVENTO_TEST_CASSANDRA_TLS_CLIENT").ok(),
+        ..Default::default()
+    };
+    let session = manager
+        .get_cassandra_session(
+            std::slice::from_ref(&node),
+            None,
+            credentials.clone(),
+            Some(&profile),
+        )
+        .await
+        .expect("connect with trusted TLS");
+    session
+        .query_unpaged("SELECT release_version FROM system.local", &[])
+        .await
+        .expect("execute CQL over TLS");
+    if profile.client_cert_path.is_some() {
+        let no_identity = TlsProfile {
+            client_cert_path: None,
+            client_key_path: None,
+            ..profile.clone()
+        };
+        assert!(
+            manager
+                .get_cassandra_session(
+                    std::slice::from_ref(&node),
+                    None,
+                    credentials.clone(),
+                    Some(&no_identity)
+                )
+                .await
+                .is_err(),
+            "server must reject a missing client certificate"
+        );
+    }
+    let invalid = TlsProfile {
+        domain_name: Some("incorrect.example".into()),
+        ..profile.clone()
+    };
+    assert!(
+        manager
+            .get_cassandra_session(&[node], None, credentials, Some(&invalid))
+            .await
+            .is_err(),
+        "wrong TLS name must fail"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a live Cosmos DB Cassandra account and EVENTO_TEST_CASSANDRA_TLS_* credentials"]
+async fn cosmos_cassandra_run_manager_tls_table_read() {
+    use evento::engine::state::StepStatus;
+    let profiles = r#"
+environments:
+  default:
+    tls_profiles:
+      cosmos_tls:
+        domain_name: env://EVENTO_TEST_CASSANDRA_TLS_NAME
+    auth_profiles:
+      cosmos_auth:
+        type: credentials
+        username: env://EVENTO_TEST_CASSANDRA_TLS_USER
+        password: env://EVENTO_TEST_CASSANDRA_TLS_PASSWORD
+    connections:
+      cosmos:
+        protocol: cassandra
+        nodes: ["evento1.cassandra.cosmos.azure.com:10350"]
+        auth_profile: cosmos_auth
+        tls_profile: cosmos_tls
+"#;
+    let node = std::env::var("EVENTO_TEST_CASSANDRA_TLS_NODE").expect("Cassandra node");
+    let profiles = profiles.replace("evento1.cassandra.cosmos.azure.com:10350", &node);
+    let overlay = Arc::new(FileProfileLoader::from_yaml_str(&profiles).unwrap());
+    let registry = Arc::new(ProfileRegistry::new(None, Some(overlay)));
+    let plan = TestPlan::from_yaml_str(
+        r#"
+test: live.cosmos.cassandra
+config:
+  mock_strategy: disabled
+  timeout: 30s
+scenario:
+  - name: read_table
+    protocol: cassandra
+    connection: cosmos
+    query: "SELECT * FROM test.id LIMIT 1"
+    validate:
+      - response.status == 200
+"#,
+    )
+    .unwrap();
+    let exec = Compiler::compile(&plan).unwrap();
+    let id = exec.run_id.clone();
+    let (store, _temp) = make_store();
+    store
+        .store_run(&id, &serde_json::to_string(&exec).unwrap())
+        .unwrap();
+    RunManager::new(exec, store.clone())
+        .with_profiles(registry)
+        .execute()
+        .await
+        .unwrap();
+    let state: RunState =
+        serde_json::from_str(&store.get_run_state(&id).unwrap().unwrap()).unwrap();
+    let results: Vec<StepResult> = store
+        .get_run_results(&id)
+        .unwrap()
+        .iter()
+        .map(|raw| serde_json::from_str(raw).unwrap())
+        .collect();
+    assert_eq!(state, RunState::Completed, "{results:?}");
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].status, StepStatus::Success);
+    assert_eq!(results[0].response.as_ref().unwrap().status_code, 200);
 }

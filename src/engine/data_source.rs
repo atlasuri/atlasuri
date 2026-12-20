@@ -174,7 +174,7 @@ pub fn effective_exhaustion_policy(
         .source
         .as_deref()
         .map(|s| s.trim().to_ascii_lowercase())
-        .is_some_and(|k| matches!(k.as_str(), "csv" | "json" | "database"));
+        .is_some_and(|k| matches!(k.as_str(), "csv" | "json" | "database" | "postgres"));
 
     let repeat_once = match ds
         .repeat
@@ -292,7 +292,7 @@ pub fn validate_data_sources(defs: &[DataSource]) -> Result<()> {
                         })?;
                     }
                 }
-                "database" => {
+                "database" | "postgres" => {
                     if ds
                         .connection
                         .as_deref()
@@ -301,17 +301,22 @@ pub fn validate_data_sources(defs: &[DataSource]) -> Result<()> {
                         .is_empty()
                     {
                         bail!(
-                            "Data source '{}' (source: database) requires 'connection'",
-                            name
+                            "Data source '{}' (source: {}) requires 'connection'",
+                            name,
+                            src_kind
                         );
                     }
                     if ds.query.as_deref().map(str::trim).unwrap_or("").is_empty() {
-                        bail!("Data source '{}' (source: database) requires 'query'", name);
+                        bail!(
+                            "Data source '{}' (source: {}) requires 'query'",
+                            name,
+                            src_kind
+                        );
                     }
                 }
                 other => {
                     bail!(
-                        "Unsupported data_source '{}' source type '{}': expected 'csv', 'json', or 'database'",
+                        "Unsupported data_source '{}' source type '{}': expected 'csv', 'json', 'database', or 'postgres'",
                         name,
                         other
                     );
@@ -907,7 +912,7 @@ impl DataSourceRegistry {
                             }),
                         ));
                     }
-                    "database" => {
+                    "database" | "postgres" => {
                         let raw_conn = ds.connection.as_deref().unwrap_or("");
                         let raw_query = ds.query.as_deref().unwrap_or("");
                         let conn = interpolate_data_source_config_field(

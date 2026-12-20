@@ -14,6 +14,7 @@ The evento Domain-Specific Language (eDSL) provides a declarative, extensible, a
 
 > **Status Legend:** `Implemented` = supported by the current `evento` compiler and runtime; `Partial` = core subset implemented with planned extensions noted inline; `Planned` = RFC specification only, not yet implemented.
 
+- [Cassandra TLS profiles](#cassandra-tls-profiles)
 - [1. Introduction](#1-introduction)
   - [1.1 Requirements Language](#11-requirements-language)
   - [1.2 Terminology and Core Concepts](#12-terminology-and-core-concepts)
@@ -23,7 +24,7 @@ The evento Domain-Specific Language (eDSL) provides a declarative, extensible, a
   - [2.2 Top-Level Elements](#22-top-level-elements)
   - [2.3 Metadata, Strict Schema Keys, and Extensions](#23-metadata-strict-schema-keys-and-extensions)
 - [3. Test Configuration](#3-test-configuration) *(Partial)*
-  - [3.1 Execution Modes](#31-execution-modes) *(Partial: `realtime` implemented; `replay`/`scheduled` planned)*
+  - [3.1 Execution Modes](#31-execution-modes) *(Planned)*
   - [3.2 Concurrency and Virtual Users](#32-concurrency-and-virtual-users) *(Implemented)*
   - [3.3 Timeouts and Limits](#33-timeouts-and-limits) *(Implemented)*
   - [3.4 Mock Resolution Strategy](#34-mock-resolution-strategy) *(Implemented; `record` planned)*
@@ -32,6 +33,7 @@ The evento Domain-Specific Language (eDSL) provides a declarative, extensible, a
   - [3.7 LDAP Defaults (`config.ldap`)](#37-ldap-defaults-configldap) *(Implemented)*
   - [3.8 Environment-Namespaced Auth, TLS & Connection Profiles](#38-environment-namespaced-auth-tls--connection-profiles) *(Implemented)*
   - [3.9 Namespaced Scoped Global Variables](#39-namespaced-scoped-global-variables) *(Implemented)*
+  - [3.10 Live connection probes](#310-live-connection-probes)
 - [4. Data Sources and Generation](#4-data-sources-and-generation) *(Implemented)*
   - [4.1 The Faker Integration (`$faker.*`)](#41-the-faker-integration-faker)
   - [4.2 Database and External File Feeds](#42-database-and-external-file-feeds)
@@ -168,6 +170,11 @@ Metadata provides contextual information without affecting the execution semanti
 2. Custom extension keys prefixed with `x-` (e.g., `x-owner`, `x-jira`, `x-common-headers`) and YAML merge keys (`<<: *anchor`) are allowed at any schema object level and ignored by schema key validation (though merged anchors are still validated where merged into schema objects).
 3. Application data maps accept arbitrary keys without restriction: `headers`, `params`/`query_params`, `body`, `message`, `expect`, `extract`, `with`, `metadata` on steps and `config.grpc.metadata`, `data_sources[].fields`, `track_metric.dimensions`, `transform[].params`, `mock.response.{headers,body,message,rows}`, `mock.request_schema`, and `mock.response_schema`.
 
+CLI, REST, and MCP validation use the same checks for schema keys, global variables, and profile references.
+Validation reports accepted but unimplemented fields in `warnings` with code `unimplemented_field`.
+The compiler checks nested steps as well. These warnings do not make the plan invalid.
+Run configuration is compiled for each run. Step timeout and retry settings are not hot-reloaded into active runs.
+
 ---
 
 ## 3. Test Configuration
@@ -176,7 +183,10 @@ The `config` block dictates how the underlying execution engine (the Manager) or
 
 ### 3.1 Execution Modes
 
-The platform supports multiple workload models, specified by the `mode` parameter inside the config.
+`[PLANNED / NOT YET IMPLEMENTED]`
+
+The `config.mode`, `config.source`, `config.speed`, and `config.cron` fields do not control execution yet.
+Evento warns when these fields are present. Runs execute immediately using the implemented configuration.
 
 *   `realtime` (default): Executes the scenario immediately. This is standard for functional and load testing.
 *   `replay`: Executes based on a captured log of traffic. In this mode, the `source` parameter MUST point to a valid traffic log file, and an optional `speed` multiplier MAY be provided.
@@ -201,7 +211,7 @@ For load and stress testing, the framework spawns isolated execution contexts kn
 *   `iterations` (integer `>= 1` or string `"until_eof"`): Fixed per-VU iteration count or finite-feed exhaustion bound.
     *   When set to an integer *N* (`>= 1`), each VU runs at most *N* iterations (or stops earlier if `duration` expires first or a `repeat: once` / finite `on_exhausted: stop_vu` source runs out of rows).
     *   When set to `"until_eof"`, VUs loop across iterations until every single-pass finite source reaches EOF and exhausts cleanly with `StopVu` (stopping earlier if `duration` is also set and expires first).
-    *   **Compile-Time Guardrail:** `iterations: until_eof` requires at least one finite file/DB data source (`csv`, `json`, or `database`; not `faker` alone or empty `data_sources`), and cannot leave all finite sources forced to `repeat: forever`. Finite sources without an explicit `repeat` or `on_exhausted` automatically default to single-pass exhaustion (`StopVu`) under `iterations: until_eof`.
+    *   **Compile-Time Guardrail:** `iterations: until_eof` requires at least one finite file/DB data source (`csv`, `json`, `database`, or `postgres`; not `faker` alone or empty `data_sources`), and cannot leave all finite sources forced to `repeat: forever`. Finite sources without an explicit `repeat` or `on_exhausted` automatically default to single-pass exhaustion (`StopVu`) under `iterations: until_eof`.
 
 ```yaml
 config:
@@ -222,6 +232,15 @@ Global safety rails MUST be defined to prevent runaway processes.
     *   If an explicit `timeout` is shorter than `ramp_up + duration`, compilation rejects the plan loudly.
     *   If a VU exceeds `timeout` (either during ramp-up wait or mid-iteration), the Manager terminates that VU and marks it `TimedOut` (`RunState::Failed`).
 *   `step_timeout` (duration string, default: "10s"): The default timeout for individual steps if not explicitly defined within the step itself.
+    Set `timeout` on a step to override this default. `step_timeout` is not a valid step key.
+    For example, `config: {step_timeout: 5s}` sets the default, and `timeout: 150ms` on a step overrides it.
+*   `think_time` (duration string, optional): Wait after each leaf step without adding a step result or step latency.
+    A step can override the default with its own `think_time`. Set `0ms` to disable the wait for that step.
+    Use a fixed duration such as `50ms` or `1s`. Runtime `${...}` interpolation is not supported for this field.
+    Explicit pacing on a loop or parallel step occurs after that step. Default pacing applies to its leaf steps.
+    Async steps pace the VU after dispatch. Cancellation, circuit-breaker trips, and run deadlines interrupt waits.
+    Parallel group latency excludes branch pacing using the longest non-pacing branch time.
+    The wait contributes to elapsed run time and therefore affects measured throughput.
 
 ### 3.4 Mock Resolution Strategy
 
@@ -242,7 +261,7 @@ config:
 
 ### 3.5 HTTP Error Handling, Variable Strictness & Tracing Controls
 
-*   `fail_on_http_error` (boolean, default: `true`): When `true`, HTTP status codes `>= 400` fail the step unless the step defines `expected_status`, `fail_on_http_error: false`, or a `response.status` rule in `validate`.
+*   `fail_on_http_error` (boolean, default: `true`): When `true`, HTTP status codes `>= 400` fail the step unless the step defines `expected_status`, `fail_on_http_error: false`, or a response status rule in `validate`.
 *   `isolated_client` (boolean, default: `false`): By default, all HTTP/HTTPS steps share a worker-level `reqwest::Client` connection pool keyed by `(tls_profile, proxy_env, pool, timeout, cookie_mode)` even when `connection:` is omitted, while keeping cookies strictly isolated per Virtual User via a task-local cookie jar. Set `config.isolated_client: true` (or step-level `isolated_client: true`) to opt into a dedicated per-VU `reqwest::Client` and connection pool.
 *   `strict_variables` (boolean, default: `false`): When `true`, fails steps cleanly before any wire request is sent (and fails `data_sources` loading prior to VU launch) if any `${...}` interpolation expression remains unresolved, cannot evaluate its generator, or is empty (`${}`).
     *   Can also be enabled or overridden per execution via CLI (`evento run --strict-vars`), REST `POST /api/v1/tests/run` (`strict_variables: true`/`false`), or MCP `run_test` (`strict_variables: true`/`false`).
@@ -329,7 +348,16 @@ Reusable credentials, TLS/mTLS certificates, and protocol connection pools MAY b
 *   **Mutual Exclusion:** A `connection` MUST NOT specify both `auth_profile` and inline `auth`, nor both `tls_profile` and inline `tls`. A `tls_profile` MUST NOT specify both `*_path` and `*_pem` for the same certificate/key slot, nor partial mTLS (`client_cert` without `client_key`).
 *   **Auth Profile Types (`auth_profiles`):** `bearer`, `basic`, `api_key` (`header` XOR `query_param`, optional `prefix`), `credentials`, `oauth2_client_credentials` (`client_secret_basic` | `client_secret_post`, proactive refresh, optional `tls_profile`, `retry_on_401`), and generic `token_endpoint` (custom HTTP login + `token_json_path`). Dynamic token issuers share a worker-wide single-flight `OAuthTokenCache` across all VUs.
 *   **Kafka & Azure Event Hubs Security Profiles:** `kafka` / `eventhub` connections support `security_protocol` (`PLAINTEXT`, `SSL`, `SASL_PLAINTEXT`, `SASL_SSL`), `tls_profile` or `pkcs12_path`/`pkcs12_password`, `sasl` (`PLAIN`, `SCRAM-SHA-256`, `SCRAM-SHA-512`, `OAUTHBEARER`, and optional `GSSAPI` with the `kafka-gssapi` Cargo feature) with `token_provider` (`static`, `oidc_client_credentials`, `azure_entra`, `aws_msk_iam`), and AEH shortcuts (`namespace`, `connection_string`, `azure_entra`).
-*   **Worker-Shared Pooling (`PoolManager`):** HTTP steps default to a worker-shared `reqwest::Client` pool keyed by `(tls_profile, proxy_env, pool, timeout, cookie_mode)` even when `connection:` is omitted, preserving per-VU cookie isolation via `TaskLocalCookieStore` unless `isolated_client: true` is set. Named protocol clients also share run-scoped pools (`max_connections`, `acquire_timeout`, `idle_timeout`, `max_idle_per_host`, HTTP `cookie_mode: per_vu | none`, gRPC `channels`) keyed by `(env, connection_name, profile_version)`.
+*   **Event Hubs workload identity:** Set `azure_entra.credential: workload_identity`. The Azure SDK uses `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, and `AZURE_FEDERATED_TOKEN_FILE` when profile values are absent. Evento acquires the token before Kafka connects. Token acquisition errors fail the step.
+*   **Worker-Shared Pooling (`PoolManager`):** HTTP steps default to a worker-shared `reqwest::Client` pool keyed by `(tls_profile, proxy_env, pool, timeout, cookie_mode)` even when `connection:` is omitted, preserving per-VU cookie isolation via `TaskLocalCookieStore` unless `isolated_client: true` is set. Named protocol clients also share run-scoped pools (`max_connections`, `acquire_timeout`, `idle_timeout`, `max_idle_per_host`, HTTP `cookie_mode: per_vu | none`, gRPC `channels`) with protocol-specific keys. PostgreSQL isolates different credentials, TLS material, endpoints, and pool settings.
+*   **gRPC and LDAP TLS** — Both accept a CA bundle, a client certificate chain, and a matching private key. Use `*_path` or `*_pem` in a TLS profile. gRPC uses `domain_name` for SNI and certificate verification. LDAP uses it for certificate verification. LDAP requires `ldaps://` or `starttls: true` with a TLS profile. gRPC requires HTTPS or a bare host and port with a TLS profile.
+*   **gRPC timeouts** — The step timeout overrides the connection timeout. The channel request timeout defaults to 30 seconds. Connection establishment uses `pool.acquire_timeout`, then the configured request timeout, then 10 seconds. The worker still enforces its step deadline.
+*   **gRPC OAuth** — `retry_on_401` defaults to true for dynamic token profiles. On `UNAUTHENTICATED`, concurrent calls share one token refresh. Evento retries once before any streamed messages arrive. An explicit step authorization header disables this refresh.
+*   **Kafka production** — The Kafka client selects partitions for unkeyed records. Do not assume a fixed partition or cross-partition ordering.
+*   **PostgreSQL TLS** — A TLS profile requires encryption and certificate name verification by default.
+
+CAUTION — `insecure_skip_verify: true` disables server certificate verification. Use it only in isolated development tests.
+
 *   **Strict Pre-Run Validation:** Unknown `connection`, `auth_profile`, or `tls_profile` references fail loudly before launching VUs.
 
 ```yaml
@@ -357,12 +385,65 @@ Global variables MAY be stored per environment and dotted test namespace scope (
     1.  *Variable Graph & Secret Resolution:* Expands `${ENV}`/`env://` URIs via `SecretResolver` and resolves `{{other_var}}` references with DFS cycle detection and a max nesting depth of `8`.
     2.  *Cross-Profile Interpolation:* Expands `{{var}}` / `{{global.var}}` in memory across non-secret fields of `connections` (`base_url`, `endpoint`, `brokers`, `nodes`, `keyspace`, `topic`, `bind_dn`, `base_dn`, `url`, `host`, `database`, `headers`, `metadata`) and `auth_profiles` (`token_url`, `scope`, `audience`, `header`, `query_param`, `prefix`).
     3.  *Config-Time AST Parameterization & VU Seeding:* Parses YAML to `serde_yaml::Value` (never raw text replacement, preventing YAML injection) and substitutes exact `"{{var}}"` scalars losslessly as native `integer`/`float`/`bool`/`string` values across `config` and `data_sources` (plus embedded string interpolation), while leaving `scenario`, `functions`, and `validation` for per-VU runtime resolution (`{{var}}`, `{{global.var}}`, `${var}`).
+*   **HTTP protocol alias:** Connection profiles accept `protocol: https` as an alias for `http`. Evento stores and returns the canonical name `http`. The `base_url` scheme selects HTTP or HTTPS.
+
 *   **Precedence Chain:** `VU runtime (extract / set / loop / data_source) > Replay override > Plan config.variables > Profile global variables`. Using `{{global.var}}` or `${global.var}` reads the unshadowed profile global value directly even when `<var>` is shadowed locally.
 *   **Guardrails & Auditing:**
     *   `config.env` MUST NOT contain `{{...}}` placeholders (because `config.env` selects which environment's variables to load).
     *   With `config.strict_variables: true`, unresolved `{{missing}}` placeholders in `config`, `data_sources`, `connections`, or `scenario` fail loudly before wire dispatch.
     *   Type mismatches (for example supplying a string variable to `config.virtual_users`) fail compilation with field diagnostics.
     *   `RunOperationalStats` and `RunSummary` record non-secret `resolved_global_variables` alongside `secret_variable_names` (never secret values), while `run:<id>:yaml` keeps raw `{{var}}` placeholders intact for cross-environment Replay.
+
+### 3.10 Live connection probes
+
+Validation defaults to static checks. A live probe requires a CLI flag or API argument.
+The plan YAML does not enable probes.
+
+CAUTION — Live probes contact the configured services and may request tokens or generate authentication logs.
+
+1. Run `evento validate --plan plan.yaml --profiles profiles.yaml`.
+2. Run `evento validate --plan plan.yaml --profiles profiles.yaml --probe --probe-timeout 5s`.
+3. Check `valid`, `errors`, and each entry in `probes`.
+
+MCP `validate_dsl` and REST `POST /api/v1/tests/validate` accept the same JSON fields.
+
+```json
+{
+  "yaml_content": "test: orders.check\nconfig: {mock_strategy: disabled}\nscenario:\n  - {name: orders, protocol: http, connection: orders_api, path: /v1/orders}\n",
+  "env": "dev",
+  "probe": true,
+  "probe_timeout": "3s"
+}
+```
+
+The default timeout is five seconds per target, including authentication.
+A timeout requires a probe and a positive duration, such as `500ms` or `3s`.
+The caller checks connections from the CLI host or the server that handles validation.
+A successful probe does not guarantee access from every distributed worker.
+
+| Protocol | Live operation | Success condition |
+|---|---|---|
+| HTTP and HTTPS | Authenticated HEAD without a body or redirect follow-up | HTTP 200–399 |
+| gRPC | Health `Check` for the service, then reflection if health returns `UNIMPLEMENTED` | `SERVING` or the requested method exists in reflection v1 or v1alpha |
+| PostgreSQL and database feeds | `SELECT 1` | The server returns 1 |
+| Cassandra and Cosmos DB Cassandra API | Open a session with the configured keyspace | The driver establishes the session |
+| Kafka and Event Hubs | Read topic metadata with automatic topic creation disabled | The topic and selected partitions exist |
+| LDAP and LDAPS | Acquire a connection with the service account | The bind succeeds |
+
+Evento checks nested loops and parallel branches once per distinct configuration.
+It skips mocked steps, scripts, and local LDAP no-op steps.
+It does not run scenario SQL, CQL, business RPCs, user binds, or Kafka writes.
+A target that requires a value from a script, feed row, or earlier response can fail resolution.
+Provide a fixed target or a profile variable for that check.
+
+Static errors prevent network checks. A failed probe sets `valid` to `false` and the CLI exits with code 1.
+Successful static validation with probes enabled returns an empty `probes` array when no live targets exist.
+Each report identifies the first matching step and its connection profile or host.
+The report omits URL credentials, paths, queries, headers, and response bodies.
+
+```json
+{"step":"orders","protocol":"http","target":"orders_api","ok":true,"latency_ms":24,"detail":"HTTP HEAD returned 200"}
+```
 
 ## 4. Data Sources and Generation
 
@@ -391,7 +472,7 @@ data_sources:
     on_exhausted: stop_vu        # 'stop_vu' (default for duration runs) or 'fail' (default for single-iteration runs)
 ```
 
-*   `source` (enum): Specifies the feed type (`database`, `csv`, `json`).
+*   `source` (enum): Specifies the feed type (`postgres`, `database`, `csv`, or `json`). `postgres` and `database` use the same PostgreSQL loader.
 *   `connection`: URI string pointing to the Postgres data source (supports `${ENV_VAR}` interpolation) OR the name of a `postgres` connection profile in the active environment (§3.8).
 *   `query` or `path`: SQL query string, local file path (supports `${ENV_VAR}` interpolation), or `dataset://<id_or_name>` URI pointing to a dataset registered in `data_sources`.
 *   `sampling`: Determines how records are handed out per VU iteration (`sequential` default, `random`, or `shuffle`). Deterministic zero-memory cycle-walking Feistel schedules (`FeistelSchedule`) ensure identical sampling and permutations across Primary and Secondary Managers during HA failover without allocating index arrays.
@@ -400,15 +481,15 @@ data_sources:
 *   `sample_size` (optional integer >= `1`): Deterministically samples `sample_size` unique rows without replacement via a keyed Feistel bijection (clamped to total rows when `sample_size > total_rows`).
 *   `max_uses` (optional integer >= `1`): Caps total global dispatches per sampled row across all VUs and distributed workers. When `max_uses` is combined with `random` or `shuffle`, the engine evaluates a cycle-walking Feistel bijection over `[0, k * max_uses)` modulo `k` in `O(1)` space so persisted `next_cursor` alone guarantees zero-duplicate HA failover.
 *   `lease_batch_size` (optional integer >= `1`, default `5000`): Number of row spans leased atomically per Manager `LeaseDataBatch` gRPC call in distributed runs.
-*   `has_header` (optional boolean, default `true`, CSV-only): Controls whether row 1 of a `source: csv` feed is parsed as column names (`true`) or treated directly as data row `0` (`false`). Rejects `has_header` on non-CSV sources (`json`, `database`, `faker`).
+*   `has_header` (optional boolean, default `true`, CSV-only): Controls whether row 1 of a `source: csv` feed is parsed as column names (`true`) or treated directly as data row `0` (`false`). Rejects `has_header` on non-CSV sources (`json`, `database`, `postgres`, `faker`).
 *   `columns` (optional ordered list `["col_a", "col_b"]`, name-to-index map `{ user_id: 0, tier: 2 }`, or index-to-name map `{ 0: "user_id", 2: "tier" }`, valid only when `source: csv` and `has_header: false`): Explicit column names for headerless CSV files.
     *   When `has_header: false` and `columns` is omitted, Evento assigns zero-based positional keys `col_0`, `col_1`, ..., `col_{W-1}` inferred from row 1's column count `W`.
     *   Both `MappedDataSource` and `FeedStore` enforce uniform row width across all rows of a headerless CSV file (`columns.len()` for an ordered list, or the max declared index + 1 when sparse index mapping is used) and reject empty, duplicate, whitespace-only, or out-of-bounds column declarations at schema/compile time.
-*   `repeat` (optional enum: `forever` | `once`, default `forever` unless `config.iterations: until_eof` applies): Controls whether a finite feed (`csv`, `json`, `database`) wraps around after reaching EOF (`forever`) or stops cleanly after consuming every row once (`once`, defaulting `on_exhausted` to `stop_vu` unless `on_exhausted: fail` is explicitly specified). `repeat: once` cannot be used with `source: faker`.
+*   `repeat` (optional enum: `forever` | `once`, default `forever` unless `config.iterations: until_eof` applies): Controls whether a finite feed (`csv`, `json`, `database`, `postgres`) wraps around after reaching EOF (`forever`) or stops cleanly after consuming every row once (`once`, defaulting `on_exhausted` to `stop_vu` unless `on_exhausted: fail` is explicitly specified). `repeat: once` cannot be used with `source: faker`.
 *   `on_exhausted` (optional enum: `stop_vu` | `fail`): Action when `max_uses`, `repeat: once`, or `until_eof` exhaustion is reached (`stop_vu` finishes the VU cleanly; `fail` marks the run failed). Defaults to `stop_vu` when `config.duration` is set, `config.iterations: until_eof` is set, or `repeat: once` is set; defaults to `fail` otherwise.
 *   `seed` (optional `u64`): Explicit deterministic schedule seed override for reproducible sampling and shuffling within the same Evento version.
 *   **Namespaced Variable Seeding & Redaction:** Each VU draws a fresh row on iteration `0` and at every subsequent iteration boundary into namespaced context variables `<name>.<column>` and `<name>` (full JSON row string). Both namespaced sensitive keys (e.g., `customers.password` or headerless `users_ordered.api_secret`) and nested sensitive JSON keys inside `<name>` are automatically redacted as `"[REDACTED]"` in traces and `context_before`/`context_after` snapshots (which power the Admin UI `Initial VU Variables` panel).
-*   **Full-Dataset Access (`$data_sources.<name>` / Rhai Helpers):** Tabular data sources (`csv`, `json`, `database`) can also be accessed via `${$data_sources.<name>}` or inside Rhai scripts via `data_source_len("<name>")` (O(1)) and `data_source_rows("<name>")` (capped at `10,000` rows on `MappedDataSource` feeds, failing loudly above that cap).
+*   **Full-Dataset Access (`$data_sources.<name>` / Rhai Helpers):** Tabular data sources (`csv`, `json`, `database`, `postgres`) can also be accessed via `${$data_sources.<name>}` or inside Rhai scripts via `data_source_len("<name>")` (O(1)) and `data_source_rows("<name>")` (capped at `10,000` rows on `MappedDataSource` feeds, failing loudly above that cap).
 
 ### 4.3 Referential Integrity across Data Sources
 
@@ -537,6 +618,16 @@ Steps MAY pause non-blockingly using Tokio async timers (`tokio::time::sleep`) w
 *   **Fixed / Templated String:** `delay: 250ms` or `delay: "${wait_ms}"`.
 *   **Structured Range / Jitter:** Specify either `duration` OR `min` and `max` (uniformly sampled), with optional additive `jitter` (`0.0` to `1.0`).
 
+Set a fixed delay to `0ms` or `0s` to continue without waiting.
+This also works for a fixed `delay.duration` and for variables that resolve to zero.
+The step completes successfully with zero recorded latency. Jitter leaves a zero duration at zero.
+Both `delay.min` and `delay.max` must be greater than zero.
+
+```yaml
+- name: skip_pause
+  delay: 0ms
+```
+
 ```yaml
 - name: pause_before_check
   delay:
@@ -619,6 +710,11 @@ In the current runtime, `VuContext` stores context entries as strings; Rhai arra
 
 To inject variables into URLs, `params`, headers, and bodies, eDSL supports `${$context.var}`, `${$var}`, `${var}`, and nested JSON paths like `${$selected_product.id}`. Use `$${literal}` to emit a literal `${literal}` token; enable `config.strict_variables: true` (or `--strict-vars`) to fail fast whenever any `${...}` placeholder cannot be resolved (§3.5).
 
+The read-only built-ins `${$vu.id}`, `${$vu.iteration}`, `${$run.id}`, and `${$env}` expose run metadata.
+VU IDs and iteration numbers start at zero. The run ID and selected environment remain constant throughout the run.
+Standalone JSON placeholders for VU IDs and iterations produce numbers. These built-ins take precedence over context variables.
+Unknown `$vu.*` and `$run.*` names remain unresolved and fail under `strict_variables: true`.
+
 ```yaml
 headers:
   Authorization: "Bearer ${$context.authToken}"
@@ -666,6 +762,11 @@ message:
 **Observing (`mode: observe`, Read-Only Partition Scanner):**
 When `mode: observe` is set on `protocol: kafka` or `eventhub`, the step reads partition records directly without joining a consumer group or committing offsets, and fails if the expected match count is not met within `within` (max `15m`). Broker arm/scan outages and timeouts emit synthetic `5xx` status codes classified as `failure_class: "system"` (`error_kind: "transport"` or `"timeout"`), while window exhaustion (`408`) and excess matches (`409`) are classified as `failure_class: "business"`. When `within.since: <trigger_step>` is set, the engine records `Latest` partition offsets before the trigger step runs (failing the trigger step if the broker is unreachable at arm time), and starts the `within.duration` timer when the trigger step completes. In load tests (`virtual_users > 1` or `config.duration` set), `mode: observe` steps are skipped (`StepStatus::Skipped`) and not armed.
 
+Validation and run submission return a `warnings` array for these skipped steps.
+Each warning has code `observe_skipped_in_load_test`, a `step` name, and a `message`.
+CLI runs print the warning to standard error. The Admin UI shows it in the run inspector.
+Run observe assertions in a separate functional test with one virtual user and no `config.duration`.
+
 *   `observe.partitions`: `"all"` (default) or list of partition IDs (`[0, 3]`).
 *   `observe.format`: `json` (default), `text`, or `bytes`.
 *   `observe.match`: List of full `validate` boolean expressions evaluated per record against `message.*`, `json.*`, `header.*`, and `kafka.*`. `expect:` (`{ path: value }`) is supported as shorthand for `path == value`.
@@ -699,6 +800,11 @@ Generic gRPC unary and server-streaming calls over HTTP/2 (`http://` plaintext o
 *   `endpoint`: Target gRPC server URL (e.g., `http://localhost:7233` or `https://api.example.com:443`). Inherits `config.grpc.endpoint` when omitted.
 *   `service`: Fully qualified gRPC service and method (`package.Service/Method`, e.g., `temporal.api.workflowservice.v1.WorkflowService/GetWorkflowExecutionHistory`).
 *   `message`: Protobuf request payload as a YAML/JSON object (supports `${$context.*}` interpolation).
+    Use `message` for both `grpc` and `grpc.server_streaming` requests.
+    A step-level `body`, including `body: null`, produces a compilation error with the hint `Did you mean 'message'?`.
+    This check also applies to steps inside parallel branches and loop bodies.
+    A mock response may still use `mock.response.body`.
+    Omit `message` to send an empty Protobuf request.
 *   `metadata` (optional): gRPC metadata headers merged with `config.grpc.metadata` (sensitive keys like `authorization` or `token` are redacted in traces).
 *   `proto` (optional): Single `.proto` file path or list of `.proto` file paths compiled once at runtime in pure Rust (no external `protoc` required) and cached by path/include key. Inherits `config.grpc.proto` when omitted.
 *   `proto_includes` (optional): List of import root directories for `.proto` dependencies. Inherits `config.grpc.proto_includes` when omitted.
@@ -995,7 +1101,7 @@ The engine MUST validate mock responses against `response_schema` at parse time 
 
 ### 7.7 LDAP / LDAPS (`protocol: ldap` / `ldaps`)
 
-Generic async LDAP/LDAPS client powered by `simple-ldap` and `deadpool` service-account connection pooling. Supports schema-agnostic JSON search results, isolated bind authentication, StartTLS, self-signed TLS bypass for local proxies, and local `ldap://noop` execution.
+Generic async LDAP/LDAPS client powered by `simple-ldap` and `deadpool` service-account connection pooling. A TLS profile may supply `ca_cert_path` or `ca_cert_pem` for LDAPS and StartTLS. Certificate and hostname verification remain enabled. LDAP supports mutual TLS with a client certificate and key. Supports schema-agnostic JSON search results, isolated bind authentication, StartTLS, self-signed TLS bypass for local proxies, and local `ldap://noop` execution.
 
 *   `protocol`: `ldap` or `ldaps` (normalized to `ldap`; scheme in `endpoint` selects `ldap://` vs `ldaps://`).
 *   `endpoint` / `connection`: LDAP URL (e.g., `ldap://localhost:389`, `ldaps://proxy.local:636`, or `ldap://noop`). Inherits `config.ldap.endpoint` / `LDAP_URL`.
@@ -1080,7 +1186,35 @@ validate:
   - json.errorCode !in ["FATAL", "CORRUPT"] && json.message !contains "exception"
 ```
 
-When any `validate` rule references `response.status` (or `response.status_code`) outside string/regex literals — including inside compound expressions — HTTP `4xx`/`5xx` responses are evaluated against `validate` instead of failing automatically with `Protocol Error`. If any expression in the `validate` list evaluates to `false` or raises a syntax/regex error, the step is marked as failed.
+Use `response.ok` in `validate`, `poll.until`, and `track_metric`.
+For HTTP, PostgreSQL, Cassandra, Kafka, and Event Hubs, codes from 200 through 299 indicate success.
+For gRPC and LDAP, code 0 indicates success.
+Use `response.status` or `response.status_code` to check the raw protocol code.
+
+A successful operation can finish without a response payload.
+For example, HTTP 204 and an acknowledged Kafka publish can both satisfy `response.ok`.
+Set `expect_response: true` on a protocol step to require a response payload.
+An empty payload then makes `response.ok` false and fails the step.
+A successful operation with an empty JSON object has a response payload.
+Connector errors such as connection failures and timeouts use the normal retry and failure rules.
+
+```yaml
+- name: fetch_order
+  protocol: http
+  endpoint: https://orders.example.com/orders/42
+  expect_response: true
+  validate:
+    - response.ok
+    - json.id == 42
+  track_metric:
+    name: order_reply_ok
+    value: response.ok
+```
+
+A `validate` rule that references `response.ok`, `response.status`, or `response.status_code` overrides the default status check.
+This applies to references outside string and regex literals.
+An explicit `expected_status` remains a separate check.
+Every validation rule must pass.
 
 ### 8.2 Business Rule Validation
 
@@ -1162,7 +1296,11 @@ The Rhai runtime executes within strict sandbox limits (`max_operations: 100_000
 *   **Data Source Helpers:** `data_source_rows("<name>")` returns the full `rhai::Array` of `rhai::Map` rows from a declared tabular `data_sources` entry (`csv`, `json`, or `database`), and `data_source_len("<name>")` returns the integer row count (failing cleanly with a runtime error if the source is missing or is a dynamic `faker` generator).
 *   **Lossless JSON / gRPC Body Interpolation:** Standalone placeholders (`amount: "${$item.amount}"`, `active: "${$item.active}"`) emit the stored JSON type without string quoting, whereas embedded templates (`"Order ${$item.id}: ${$item.note}"`) stringify and properly escape JSON strings.
 
-`[PLANNED / NOT YET IMPLEMENTED]`: External `runtime: python` and `wasm` script runtimes.
+Rhai scripts can read the read-only maps `vu` and `run`, and the read-only string `env`.
+Use `vu.id`, `vu.iteration`, `run.id`, and `env` to access the run metadata.
+
+`[PLANNED / NOT YET IMPLEMENTED]`: Step `runtime` does not select an external script runtime.
+Evento warns whenever a step specifies `runtime`.
 
 ### 9.2 Custom Functions and Transformers `[PLANNED / NOT YET IMPLEMENTED]`
 
@@ -1235,8 +1373,9 @@ track_metric:
     customer_tier: context.customer.tier
 ```
 
+*   When the connector returns a result, `value: response.ok` records `1.0` for success or `0.0` for failure.
 *   `value` supports boolean comparison expressions (e.g., `json.parse(response.body).status == "approved"` or `response.status == 200`, recorded as `1.0`/`0.0` boolean samples), numeric response/request/context paths (`json.amount`, `response.latency_ms`, `context.order_total`, literals), or `${...}` templates.
-*   `dimensions` resolves `request.body.<path>`, `request.headers.<name>`, `json.<path>`, `context.<var>` / `$context.<var>`, `${...}` templates, and literals per step, redacting sensitive dimension keys before persistence. `RunSummary.custom_metrics` aggregates overall counts/sums/averages/min/max plus per-dimension slices (`by_dimension`).
+*   `dimensions` resolves `response.ok`, `request.body.<path>`, `request.headers.<name>`, `json.<path>`, `context.<var>` / `$context.<var>`, `${...}` templates, and literals per step, redacting sensitive dimension keys before persistence. `RunSummary.custom_metrics` aggregates overall counts/sums/averages/min/max plus per-dimension slices (`by_dimension`).
 
 ### 10.3 Metric Exporting
 
@@ -1308,7 +1447,9 @@ scenario:
 
 ### 11.2 Inheritance (`extends`, `base`)
 
-eDSL supports configuration inheritance allowing teams to define baseline environments (e.g., `staging-base.yaml`) and override specific values.
+`[PLANNED / NOT YET IMPLEMENTED]`
+
+The `base` and `extends` fields do not apply inheritance. Evento warns when they are present.
 
 ```yaml
 base: api_test_base.yaml
@@ -3022,3 +3163,15 @@ scenario:
 1.  RFC 2119: Key words for use in RFCs to Indicate Requirement Levels.
 2.  YAML Ain't Markup Language (YAML) Version 1.2.
 3.  The `evento` project Vision and Architecture documents (2026).
+
+### Cassandra TLS profiles
+
+Cassandra connections accept the existing `tls_profile` field.
+Set a CA certificate with `ca_cert_path` or `ca_cert_pem`.
+Set both client certificate and key for mutual TLS.
+Set `domain_name` when multiple nodes share a certificate name.
+Without `domain_name`, one node is required and its host is verified.
+Set `insecure_skip_verify: true` only in development.
+Cassandra STARTTLS is unsupported.
+The driver sends the certificate name as server name indication.
+Azure Cosmos DB Cassandra connections typically use port 10350 and credentials.

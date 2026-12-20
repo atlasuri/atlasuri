@@ -250,6 +250,8 @@ export function RunsPage({
           <div className="relative w-full sm:w-64">
             <Search className="size-4 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <Input
+              id="search-runs"
+              name="search-runs"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search namespace or run ID..."

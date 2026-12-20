@@ -38,7 +38,7 @@ pub struct Sasl {
     pub service_name: Option<String>,
 }
 
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, Hash)]
 #[serde(default, deny_unknown_fields)]
 pub struct TokenProvider {
     pub kind: String,

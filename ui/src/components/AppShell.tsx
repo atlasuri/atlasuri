@@ -86,18 +86,23 @@ export function AppShell({
     });
   };
 
-  const navItems: Array<{
-    id: ActiveTab;
+  const navGroups: Array<{
     label: string;
-    icon: React.ComponentType<{ className?: string }>;
+    items: Array<{ id: ActiveTab; label: string; icon: React.ComponentType<{ className?: string }> }>;
   }> = [
-    { id: 'dashboard', label: 'Dashboard', icon: AdminApiIcon },
-    { id: 'runs', label: 'Test Runs', icon: ControlFlowDagIcon },
-    { id: 'compare', label: 'Compare', icon: GitCompare },
-    { id: 'testcases', label: 'Test Cases', icon: FileCode2 },
-    { id: 'datasources', label: 'Data Sources', icon: Database },
-    { id: 'profiles', label: 'Profiles', icon: ShieldCheck },
-    { id: 'cluster', label: 'Cluster', icon: Network },
+    { label: 'Test', items: [
+      { id: 'runs', label: 'Test Runs', icon: ControlFlowDagIcon },
+      { id: 'testcases', label: 'Test Cases', icon: FileCode2 },
+      { id: 'compare', label: 'Compare', icon: GitCompare },
+    ] },
+    { label: 'Profile', items: [
+      { id: 'datasources', label: 'Data Sources', icon: Database },
+      { id: 'profiles', label: 'Profiles', icon: ShieldCheck },
+    ] },
+    { label: 'Operations', items: [
+      { id: 'cluster', label: 'Cluster', icon: Network },
+      { id: 'dashboard', label: 'Dashboard', icon: AdminApiIcon },
+    ] },
   ];
 
   const handleNavClick = (tab: ActiveTab) => {
@@ -179,40 +184,46 @@ export function AppShell({
           </Button>
         </div>
 
-        <nav className="flex-1 p-2.5 space-y-1" aria-label="Primary Navigation">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            const button = (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => handleNavClick(item.id)}
-                className={cn(
-                  'w-full flex items-center rounded-[4px] text-sm font-medium transition-colors cursor-pointer text-left',
-                  sidebarCollapsed ? 'justify-center p-2.5' : 'gap-2.5 px-3 py-2',
-                  active
-                    ? 'bg-sidebar-accent text-sidebar-accent-foreground border border-[var(--border-subtle)] shadow-none'
-                    : 'text-muted-foreground hover:bg-sidebar-accent/60 hover:text-sidebar-foreground',
-                )}
-                aria-current={active ? 'page' : undefined}
-                aria-label={item.label}
-              >
-                <Icon className={cn('size-4 shrink-0', active ? 'text-primary' : '')} />
-                {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
-              </button>
-            );
-
-            if (sidebarCollapsed) {
-              return (
-                <Tooltip key={item.id}>
-                  <TooltipTrigger asChild>{button}</TooltipTrigger>
-                  <TooltipContent side="right">{item.label}</TooltipContent>
-                </Tooltip>
-              );
-            }
-            return button;
-          })}
+        <nav className="flex-1 p-2.5 space-y-4" aria-label="Primary Navigation">
+          {navGroups.map((group) => (
+            <section key={group.label} aria-label={group.label}>
+              <h2 className={cn(
+                'px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground',
+                sidebarCollapsed && 'sr-only',
+              )}>{group.label}</h2>
+              <div className="space-y-1">
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  const active = activeTab === item.id;
+                  const button = (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => handleNavClick(item.id)}
+                      className={cn(
+                        'w-full flex items-center rounded-[4px] text-sm font-medium transition-colors cursor-pointer text-left',
+                        sidebarCollapsed ? 'justify-center p-2.5' : 'gap-2.5 px-3 py-2',
+                        active
+                          ? 'bg-sidebar-accent text-sidebar-accent-foreground border border-[var(--border-subtle)] shadow-none'
+                          : 'text-muted-foreground hover:bg-sidebar-accent/60 hover:text-sidebar-foreground',
+                      )}
+                      aria-current={active ? 'page' : undefined}
+                      aria-label={item.label}
+                    >
+                      <Icon className={cn('size-4 shrink-0', active ? 'text-primary' : '')} />
+                      {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+                    </button>
+                  );
+                  return sidebarCollapsed ? (
+                    <Tooltip key={item.id}>
+                      <TooltipTrigger asChild>{button}</TooltipTrigger>
+                      <TooltipContent side="right">{item.label}</TooltipContent>
+                    </Tooltip>
+                  ) : button;
+                })}
+              </div>
+            </section>
+          ))}
         </nav>
 
         <div className="p-2.5 border-t border-sidebar-border space-y-2.5">

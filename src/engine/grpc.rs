@@ -1,3 +1,5 @@
+use super::config::parse_duration;
+use super::pool::{ResolvedEffectiveProfiles, ResolvedHttpAuth};
 use crate::dsl::dsl_parser::Step;
 use crate::engine::context::VuContext;
 use crate::engine::error::{ConnectorError, ConnectorResult, classify_anyhow_error};
@@ -16,6 +18,8 @@ use std::sync::{OnceLock, RwLock};
 use std::time::Instant;
 use tonic::Status;
 use tonic::codec::{Codec, DecodeBuf, Decoder, EncodeBuf, Encoder};
+use tonic::codegen::http::uri::PathAndQuery;
+use tonic::metadata::MetadataMap;
 use tonic::metadata::{AsciiMetadataKey, MetadataValue};
 use tonic::transport::Channel;
 
@@ -46,20 +50,21 @@ struct GoogleRpcStatus {
 /// unary and server-streaming RPCs, TLS/mTLS, descriptor caching, and `grpc-status-details-bin`.
 pub struct GrpcExecutor;
 
-#[async_trait]
-impl ProtocolExecutor for GrpcExecutor {
-    #[tracing::instrument(level = "debug", name = "evento.protocol.grpc", skip_all, fields(step_name = %step.name))]
-    async fn execute(&self, step: &Step, ctx: &mut VuContext) -> ConnectorResult<ProtocolResponse> {
-        let pm_opt = ctx.pool_manager.clone();
-        let eff_opt = match &pm_opt {
-            Some(pm) => Some(
-                pm.resolve_step_profiles(step, &ctx.profile_defaults)
-                    .map_err(|e| classify_anyhow_error("grpc", e))?,
-            ),
-            None => None,
-        };
-        let conn_prof = eff_opt.as_ref().and_then(|e| e.connection.as_ref());
+pub(crate) struct GrpcConnection {
+    pub channel: Channel,
+    pub endpoint: String,
+    profiles: ResolvedEffectiveProfiles,
+    metadata: MetadataMap,
+    failed_token: Option<String>,
+}
 
+impl GrpcConnection {
+    pub(crate) async fn open(step: &Step, ctx: &VuContext) -> ConnectorResult<Self> {
+        let pm = ctx.pools();
+        let profiles = pm
+            .resolve_step_profiles(step, &ctx.profile_defaults)
+            .map_err(|e| classify_anyhow_error("grpc", e))?;
+        let conn_prof = profiles.connection.as_ref();
         let grpc_defaults = ctx.grpc_defaults.clone();
         let raw_endpoint = step
             .endpoint
@@ -72,16 +77,6 @@ impl ProtocolExecutor for GrpcExecutor {
             })?;
         let endpoint = ctx.interpolate(raw_endpoint);
 
-        let raw_service = step.service.as_deref().ok_or_else(|| {
-            ConnectorError::config(format!(
-                "gRPC step '{}' requires a 'service' field",
-                step.name
-            ))
-        })?;
-        let service_interpolated = ctx.interpolate(raw_service);
-        let (service_name, method_name) = parse_service_method(&service_interpolated)
-            .map_err(|e| ConnectorError::config(e.to_string()))?;
-
         let interpolated_inline_tls = step
             .tls
             .as_ref()
@@ -93,36 +88,147 @@ impl ProtocolExecutor for GrpcExecutor {
                 domain_name: t.domain_name.as_deref().map(|v| ctx.interpolate(v)),
             });
 
-        let channel = if let Some(pm) = &pm_opt {
-            let tls_prof = if step.tls.is_some() {
-                None
-            } else {
-                eff_opt.as_ref().and_then(|e| e.tls.as_ref())
-            };
-            let pool_cfg = conn_prof.and_then(|c| c.spec.pool.as_ref());
-            pm.get_grpc_channel(
+        let tls = profiles.tls.as_ref().filter(|_| step.tls.is_none());
+        let timeout = step
+            .timeout
+            .as_deref()
+            .or_else(|| conn_prof.and_then(|c| c.spec.timeout.as_deref()))
+            .and_then(parse_duration);
+        let channel = pm
+            .grpc_channel(
                 &endpoint,
-                tls_prof,
+                tls,
                 interpolated_inline_tls.as_ref(),
-                pool_cfg,
+                conn_prof.and_then(|c| c.spec.pool.as_ref()),
+                timeout,
             )
             .await
-            .map_err(|e| classify_anyhow_error("grpc", e))?
-        } else {
-            ctx.get_grpc_channel(&endpoint, interpolated_inline_tls.as_ref())
+            .map_err(|e| classify_anyhow_error("grpc", e))?;
+        let mut merged_meta: HashMap<String, String> = HashMap::new();
+        for (k, v) in crate::telemetry::current_trace_headers() {
+            merged_meta.insert(k.to_ascii_lowercase(), v);
+        }
+        if let Some(default_meta) = grpc_defaults.as_ref().and_then(|g| g.metadata.as_ref()) {
+            for (k, v) in default_meta {
+                merged_meta.insert(k.trim().to_ascii_lowercase(), ctx.interpolate(v));
+            }
+        }
+        if let Some(conn_meta) = conn_prof.and_then(|c| c.spec.metadata.as_ref()) {
+            for (k, v) in conn_meta {
+                merged_meta.insert(k.trim().to_ascii_lowercase(), ctx.interpolate(v));
+            }
+        }
+
+        let mut failed_token = None;
+        let step_meta = step.metadata.as_ref().or(step.headers.as_ref());
+        let overrides_auth = step_meta.is_some_and(|headers| {
+            headers
+                .keys()
+                .any(|k| k.trim().eq_ignore_ascii_case("authorization"))
+        });
+        if let Some(auth) = &profiles.auth
+            && !overrides_auth
+        {
+            let auth = pm
+                .resolve_http_auth(auth, &profiles.env)
                 .await
-                .map_err(|e| classify_anyhow_error("grpc", e))?
+                .map_err(|e| classify_anyhow_error("grpc", e))?;
+            match auth {
+                ResolvedHttpAuth::Header {
+                    name,
+                    value,
+                    raw_token,
+                    retry_on_401,
+                    ..
+                } => {
+                    if retry_on_401 {
+                        failed_token = raw_token;
+                    }
+                    merged_meta.insert(name.to_ascii_lowercase(), value);
+                }
+                ResolvedHttpAuth::QueryParam { name, value } => {
+                    merged_meta.insert(name.to_ascii_lowercase(), value);
+                }
+            }
+        }
+        if let Some(step_meta) = step_meta {
+            for (k, v) in step_meta {
+                merged_meta.insert(k.trim().to_ascii_lowercase(), ctx.interpolate(v));
+            }
+        }
+
+        let mut metadata = MetadataMap::new();
+        for (k, val_str) in merged_meta {
+            let key = AsciiMetadataKey::from_bytes(k.as_bytes()).map_err(|e| {
+                ConnectorError::config(format!("Invalid gRPC metadata key '{}': {}", k, e))
+            })?;
+            let val: MetadataValue<tonic::metadata::Ascii> = val_str.parse().map_err(|e| {
+                ConnectorError::config(format!("Invalid gRPC metadata value for '{}': {}", k, e))
+            })?;
+            metadata.insert(key, val);
+        }
+
+        Ok(Self {
+            channel,
+            endpoint,
+            metadata,
+            profiles,
+            failed_token,
+        })
+    }
+    pub(crate) fn request<T>(&self, body: T) -> tonic::Request<T> {
+        let mut request = tonic::Request::new(body);
+        *request.metadata_mut() = self.metadata.clone();
+        request
+    }
+    pub(crate) async fn refresh(&mut self, ctx: &VuContext) -> ConnectorResult<bool> {
+        let (Some(auth), Some(token)) = (&self.profiles.auth, self.failed_token.take()) else {
+            return Ok(false);
         };
-        let pool = resolve_descriptor_pool(
-            step,
-            ctx,
-            conn_prof.map(|c| &c.spec),
-            &endpoint,
-            &channel,
-            &service_name,
-        )
-        .await
-        .map_err(|e| classify_anyhow_error("grpc", e))?;
+        let refreshed = ctx
+            .pools()
+            .refresh_http_auth(auth, &token, &self.profiles.env)
+            .await
+            .map_err(|e| classify_anyhow_error("grpc", e))?;
+        if let ResolvedHttpAuth::Header { value, .. } = refreshed {
+            self.metadata.insert(
+                "authorization",
+                value
+                    .parse()
+                    .map_err(|_| ConnectorError::config("Invalid refreshed gRPC authorization"))?,
+            );
+            return Ok(true);
+        }
+        Ok(false)
+    }
+}
+
+#[async_trait]
+impl ProtocolExecutor for GrpcExecutor {
+    #[tracing::instrument(level = "debug", name = "evento.protocol.grpc", skip_all, fields(step_name = %step.name))]
+    async fn execute(&self, step: &Step, ctx: &mut VuContext) -> ConnectorResult<ProtocolResponse> {
+        let raw_service = step.service.as_deref().ok_or_else(|| {
+            ConnectorError::config(format!(
+                "gRPC step '{}' requires a 'service' field",
+                step.name
+            ))
+        })?;
+        let service_interpolated = ctx.interpolate(raw_service);
+        let (service_name, method_name) = parse_service_method(&service_interpolated)
+            .map_err(|e| ConnectorError::config(e.to_string()))?;
+
+        let mut connection = GrpcConnection::open(step, ctx).await?;
+        let pool = loop {
+            match resolve_descriptor_pool(step, ctx, &connection, &service_name).await {
+                Ok(pool) => break pool,
+                Err(err) => {
+                    if is_unauthenticated(&err) && connection.refresh(ctx).await? {
+                        continue;
+                    }
+                    return Err(classify_anyhow_error("grpc", err));
+                }
+            }
+        };
 
         let service_desc = pool.get_service_by_name(&service_name).ok_or_else(|| {
             ConnectorError::config(format!(
@@ -171,149 +277,140 @@ impl ProtocolExecutor for GrpcExecutor {
                 ConnectorError::config(format!("Failed to encode gRPC request message: {}", e))
             })?;
 
-        let mut merged_meta: HashMap<String, String> = HashMap::new();
-        for (k, v) in crate::telemetry::current_trace_headers() {
-            merged_meta.insert(k.to_ascii_lowercase(), v);
-        }
-        if let Some(default_meta) = grpc_defaults.as_ref().and_then(|g| g.metadata.as_ref()) {
-            for (k, v) in default_meta {
-                merged_meta.insert(k.trim().to_ascii_lowercase(), ctx.interpolate(v));
-            }
-        }
-        if let Some(conn_meta) = conn_prof.and_then(|c| c.spec.metadata.as_ref()) {
-            for (k, v) in conn_meta {
-                merged_meta.insert(k.trim().to_ascii_lowercase(), ctx.interpolate(v));
-            }
-        }
-        if let (Some(pm), Some(eff)) = (&pm_opt, &eff_opt)
-            && let Some(auth_src) = &eff.auth
-        {
-            let (k, v) = pm
-                .resolve_grpc_auth_header(auth_src, &eff.env)
-                .await
-                .map_err(|e| classify_anyhow_error("grpc", e))?;
-            merged_meta.insert(k, v);
-        }
-        if let Some(step_meta) = step.metadata.as_ref().or(step.headers.as_ref()) {
-            for (k, v) in step_meta {
-                merged_meta.insert(k.trim().to_ascii_lowercase(), ctx.interpolate(v));
-            }
-        }
-
-        let mut req = tonic::Request::new(input_msg);
-        for (k, val_str) in merged_meta {
-            let key = AsciiMetadataKey::from_bytes(k.as_bytes()).map_err(|e| {
-                ConnectorError::config(format!("Invalid gRPC metadata key '{}': {}", k, e))
-            })?;
-            let val: MetadataValue<tonic::metadata::Ascii> = val_str.parse().map_err(|e| {
-                ConnectorError::config(format!("Invalid gRPC metadata value for '{}': {}", k, e))
-            })?;
-            req.metadata_mut().insert(key, val);
-        }
-
         let path_str = format!("/{}/{}", service_name, method_name);
         let path: tonic::codegen::http::uri::PathAndQuery = path_str.parse().map_err(|e| {
             ConnectorError::config(format!("Invalid gRPC method path '{}': {}", path_str, e))
         })?;
 
-        let mut grpc = tonic::client::Grpc::new(channel);
-        grpc.ready().await.map_err(|e| {
-            ConnectorError::transport(
-                "grpc",
-                format!("gRPC channel not ready: {}", e),
-                Some(anyhow::Error::new(e)),
-            )
-        })?;
-
-        let is_server_streaming = method_desc.is_server_streaming();
-        let codec = DynamicCodec::new(method_desc);
         let start = Instant::now();
+        loop {
+            let response =
+                invoke(&connection, &input_msg, &method_desc, &path, &pool, start).await?;
+            if response.status_code != tonic::Code::Unauthenticated as u16
+                || response
+                    .body_json
+                    .as_ref()
+                    .is_some_and(|body| body.get("partial_messages").is_some())
+                || !connection.refresh(ctx).await?
+            {
+                return Ok(response);
+            }
+        }
+    }
+}
 
-        if is_server_streaming {
-            match grpc.server_streaming(req, path, codec).await {
-                Ok(resp) => {
-                    let mut headers = extract_metadata_headers(resp.metadata());
-                    let mut stream = resp.into_inner();
-                    let mut messages = Vec::new();
-                    loop {
-                        match stream.message().await {
-                            Ok(Some(msg)) => {
-                                let val = serde_json::to_value(&msg).map_err(|e| {
-                                    ConnectorError::protocol(
-                                        "grpc",
-                                        None,
-                                        format!("Failed to serialize streamed gRPC response to JSON: {e}"),
-                                    )
-                                })?;
-                                messages.push(val);
+fn is_unauthenticated(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<Status>()
+        .is_some_and(|s| s.code() == tonic::Code::Unauthenticated)
+}
+
+async fn invoke(
+    connection: &GrpcConnection,
+    msg: &DynamicMessage,
+    method: &MethodDescriptor,
+    path: &PathAndQuery,
+    pool: &DescriptorPool,
+    start: Instant,
+) -> ConnectorResult<ProtocolResponse> {
+    let req = connection.request(msg.clone());
+    let mut grpc = tonic::client::Grpc::new(connection.channel.clone());
+    grpc.ready().await.map_err(|e| {
+        ConnectorError::transport(
+            "grpc",
+            format!("gRPC channel not ready: {}", e),
+            Some(anyhow::Error::new(e)),
+        )
+    })?;
+
+    let is_server_streaming = method.is_server_streaming();
+    let codec = DynamicCodec::new(method.clone());
+
+    if is_server_streaming {
+        match grpc.server_streaming(req, path.clone(), codec).await {
+            Ok(resp) => {
+                let mut headers = extract_metadata_headers(resp.metadata());
+                let mut stream = resp.into_inner();
+                let mut messages = Vec::new();
+                loop {
+                    match stream.message().await {
+                        Ok(Some(msg)) => {
+                            let val = serde_json::to_value(&msg).map_err(|e| {
+                                ConnectorError::protocol(
+                                    "grpc",
+                                    None,
+                                    format!(
+                                        "Failed to serialize streamed gRPC response to JSON: {e}"
+                                    ),
+                                )
+                            })?;
+                            messages.push(val);
+                        }
+                        Ok(None) => {
+                            if let Ok(Some(trailers)) = stream.trailers().await {
+                                headers.extend(extract_metadata_headers(&trailers));
                             }
-                            Ok(None) => {
-                                if let Ok(Some(trailers)) = stream.trailers().await {
-                                    headers.extend(extract_metadata_headers(&trailers));
-                                }
-                                break;
-                            }
-                            Err(status) => {
-                                let latency_ms = start.elapsed().as_millis() as u64;
-                                return Ok(grpc_error_response(
-                                    &status,
-                                    latency_ms,
-                                    &pool,
-                                    Some(messages),
-                                ));
-                            }
+                            break;
+                        }
+                        Err(status) => {
+                            let latency_ms = start.elapsed().as_millis() as u64;
+                            return Ok(grpc_error_response(
+                                &status,
+                                latency_ms,
+                                pool,
+                                Some(messages),
+                            ));
                         }
                     }
-                    let latency_ms = start.elapsed().as_millis() as u64;
-                    let count = messages.len();
-                    let body_json = serde_json::json!({
-                        "messages": messages,
-                        "count": count,
-                    });
-                    let body_text = serde_json::to_string(&body_json).ok();
-                    Ok(ProtocolResponse {
-                        status_code: 0,
-                        latency_ms,
-                        headers,
-                        body_json: Some(body_json),
-                        body_text,
-                        meta: serde_json::Value::Null,
-                        body_bytes: None,
-                    })
                 }
-                Err(status) => {
-                    let latency_ms = start.elapsed().as_millis() as u64;
-                    Ok(grpc_error_response(&status, latency_ms, &pool, None))
-                }
+                let latency_ms = start.elapsed().as_millis() as u64;
+                let count = messages.len();
+                let body_json = serde_json::json!({
+                    "messages": messages,
+                    "count": count,
+                });
+                let body_text = serde_json::to_string(&body_json).ok();
+                Ok(ProtocolResponse {
+                    status_code: 0,
+                    latency_ms,
+                    headers,
+                    body_json: Some(body_json),
+                    body_text,
+                    meta: serde_json::Value::Null,
+                    body_bytes: None,
+                })
             }
-        } else {
-            let call_res = grpc.unary(req, path, codec).await;
-            let latency_ms = start.elapsed().as_millis() as u64;
+            Err(status) => {
+                let latency_ms = start.elapsed().as_millis() as u64;
+                Ok(grpc_error_response(&status, latency_ms, pool, None))
+            }
+        }
+    } else {
+        let call_res = grpc.unary(req, path.clone(), codec).await;
+        let latency_ms = start.elapsed().as_millis() as u64;
 
-            match call_res {
-                Ok(resp) => {
-                    let headers = extract_metadata_headers(resp.metadata());
-                    let out_msg = resp.into_inner();
-                    let body_json = serde_json::to_value(&out_msg).map_err(|e| {
-                        ConnectorError::protocol(
-                            "grpc",
-                            None,
-                            format!("Failed to serialize gRPC response to JSON: {e}"),
-                        )
-                    })?;
-                    let body_text = serde_json::to_string(&body_json).ok();
-                    Ok(ProtocolResponse {
-                        status_code: 0,
-                        latency_ms,
-                        headers,
-                        body_json: Some(body_json),
-                        body_text,
-                        meta: serde_json::Value::Null,
-                        body_bytes: None,
-                    })
-                }
-                Err(status) => Ok(grpc_error_response(&status, latency_ms, &pool, None)),
+        match call_res {
+            Ok(resp) => {
+                let headers = extract_metadata_headers(resp.metadata());
+                let out_msg = resp.into_inner();
+                let body_json = serde_json::to_value(&out_msg).map_err(|e| {
+                    ConnectorError::protocol(
+                        "grpc",
+                        None,
+                        format!("Failed to serialize gRPC response to JSON: {e}"),
+                    )
+                })?;
+                let body_text = serde_json::to_string(&body_json).ok();
+                Ok(ProtocolResponse {
+                    status_code: 0,
+                    latency_ms,
+                    headers,
+                    body_json: Some(body_json),
+                    body_text,
+                    meta: serde_json::Value::Null,
+                    body_bytes: None,
+                })
             }
+            Err(status) => Ok(grpc_error_response(&status, latency_ms, pool, None)),
         }
     }
 }
@@ -442,11 +539,10 @@ fn extract_metadata_headers(meta: &tonic::metadata::MetadataMap) -> HashMap<Stri
 async fn resolve_descriptor_pool(
     step: &Step,
     ctx: &VuContext,
-    conn_prof: Option<&crate::profiles::ConnectionProfile>,
-    endpoint: &str,
-    channel: &Channel,
+    connection: &GrpcConnection,
     service_name: &str,
 ) -> Result<DescriptorPool> {
+    let conn_prof = connection.profiles.connection.as_ref().map(|c| &c.spec);
     let defaults = ctx.grpc_defaults.as_ref();
     let effective_descriptor_set = step
         .descriptor_set
@@ -472,7 +568,8 @@ async fn resolve_descriptor_pool(
         {
             return Ok(pool.clone());
         }
-        let bytes = std::fs::read(&desc_path)
+        let bytes = tokio::fs::read(&desc_path)
+            .await
             .with_context(|| format!("Failed to read descriptor_set '{}'", desc_path))?;
         let pool = DescriptorPool::decode(bytes.as_slice())
             .map_err(|e| anyhow!("Failed to decode descriptor_set '{}': {}", desc_path, e))?;
@@ -524,7 +621,8 @@ async fn resolve_descriptor_pool(
             return Ok(pool.clone());
         }
 
-        let fds = protox::compile(&paths, &includes)
+        let fds = tokio::task::spawn_blocking(move || protox::compile(&paths, &includes))
+            .await?
             .map_err(|e| anyhow!("Failed to compile .proto files: {}", e))?;
         let bytes = fds.encode_to_vec();
         let pool = DescriptorPool::decode(bytes.as_slice())
@@ -535,164 +633,81 @@ async fn resolve_descriptor_pool(
         return Ok(pool);
     }
 
-    let cache_key = format!("reflection:{}|{}", endpoint, service_name);
+    let cache_key = format!("reflection:{}|{}", connection.endpoint, service_name);
     if let Ok(cache) = descriptor_cache().read()
         && let Some(pool) = cache.get(&cache_key)
     {
         return Ok(pool.clone());
     }
-    let pool = resolve_pool_via_reflection(channel, service_name).await?;
+    let pool = resolve_pool_via_reflection(connection, service_name).await?;
     if let Ok(mut cache) = descriptor_cache().write() {
         cache.insert(cache_key, pool.clone());
     }
     Ok(pool)
 }
 
-async fn resolve_pool_via_reflection(
-    channel: &Channel,
+pub(crate) async fn resolve_pool_via_reflection(
+    connection: &GrpcConnection,
     service_name: &str,
 ) -> Result<DescriptorPool> {
-    match fetch_descriptors_v1(channel, service_name).await {
-        Ok(fds) => {
-            let bytes = fds.encode_to_vec();
-            DescriptorPool::decode(bytes.as_slice())
-                .map_err(|e| anyhow!("Failed to decode reflected v1 descriptors: {}", e))
-        }
-        Err(v1_err) => {
-            let fds = fetch_descriptors_v1alpha(channel, service_name)
-                .await
-                .map_err(|alpha_err| {
-                    anyhow!(
-                        "gRPC reflection failed for '{}' (v1: {}; v1alpha: {}). Provide 'proto' or 'descriptor_set' if reflection is disabled.",
-                        service_name,
-                        v1_err,
-                        alpha_err
-                    )
-                })?;
-            let bytes = fds.encode_to_vec();
-            DescriptorPool::decode(bytes.as_slice())
-                .map_err(|e| anyhow!("Failed to decode reflected v1alpha descriptors: {}", e))
-        }
-    }
+    // Reflection v1 and v1alpha use the same protobuf tags for these requests.
+    let v1 = PathAndQuery::from_static("/grpc.reflection.v1.ServerReflection/ServerReflectionInfo");
+    let alpha =
+        PathAndQuery::from_static("/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo");
+    let files = match fetch_descriptors(connection, service_name, v1).await {
+        Ok(files) => files,
+        Err(err) if is_unauthenticated(&err) => return Err(err),
+        Err(err) => fetch_descriptors(connection, service_name, alpha).await
+            .with_context(|| format!("gRPC reflection failed for '{service_name}' (v1: {err}). Provide 'proto' or 'descriptor_set' if reflection is disabled."))?,
+    };
+    Ok(DescriptorPool::from_file_descriptor_set(files)?)
 }
 
-async fn fetch_descriptors_v1(channel: &Channel, symbol: &str) -> Result<FileDescriptorSet> {
-    use tonic_reflection::pb::v1::ServerReflectionRequest;
-    use tonic_reflection::pb::v1::server_reflection_client::ServerReflectionClient;
-    use tonic_reflection::pb::v1::server_reflection_request::MessageRequest;
-    use tonic_reflection::pb::v1::server_reflection_response::MessageResponse;
-
-    let mut client = ServerReflectionClient::new(channel.clone());
-    let mut collected: HashMap<String, FileDescriptorProto> = HashMap::new();
-    let mut pending_files: VecDeque<String> = VecDeque::new();
-
-    let init_req = ServerReflectionRequest {
-        host: String::new(),
-        message_request: Some(MessageRequest::FileContainingSymbol(symbol.to_string())),
+async fn fetch_descriptors(
+    connection: &GrpcConnection,
+    symbol: &str,
+    path: PathAndQuery,
+) -> Result<FileDescriptorSet> {
+    use tonic_reflection::pb::v1::{
+        ServerReflectionRequest, ServerReflectionResponse,
+        server_reflection_request::MessageRequest, server_reflection_response::MessageResponse,
     };
-    let mut stream = client
-        .server_reflection_info(tokio_stream::iter(vec![init_req]))
-        .await?
-        .into_inner();
-
-    if let Some(resp) = stream.message().await?
-        && let Some(MessageResponse::FileDescriptorResponse(fd_resp)) = resp.message_response
-    {
-        ingest_raw_file_descriptors(
-            &fd_resp.file_descriptor_proto,
-            &mut collected,
-            &mut pending_files,
-        )?;
-    }
-
-    while let Some(dep_name) = pending_files.pop_front() {
-        if collected.contains_key(&dep_name) {
-            continue;
-        }
-        let dep_req = ServerReflectionRequest {
+    let mut client = tonic::client::Grpc::new(connection.channel.clone());
+    let mut collected = HashMap::new();
+    let mut pending_files = VecDeque::new();
+    let mut request = MessageRequest::FileContainingSymbol(symbol.to_owned());
+    loop {
+        let body = ServerReflectionRequest {
             host: String::new(),
-            message_request: Some(MessageRequest::FileByFilename(dep_name)),
+            message_request: Some(request),
         };
-        let mut dep_stream = client
-            .server_reflection_info(tokio_stream::iter(vec![dep_req]))
-            .await?
-            .into_inner();
-        if let Some(resp) = dep_stream.message().await?
-            && let Some(MessageResponse::FileDescriptorResponse(fd_resp)) = resp.message_response
-        {
-            ingest_raw_file_descriptors(
-                &fd_resp.file_descriptor_proto,
+        client.ready().await?;
+        let mut stream = client.streaming(connection.request(tokio_stream::iter([body])), path.clone(),
+            tonic::codec::ProstCodec::<ServerReflectionRequest, ServerReflectionResponse>::default()).await?.into_inner();
+        match stream.message().await?.and_then(|r| r.message_response) {
+            Some(MessageResponse::FileDescriptorResponse(files)) => ingest_raw_file_descriptors(
+                &files.file_descriptor_proto,
                 &mut collected,
                 &mut pending_files,
-            )?;
+            )?,
+            Some(MessageResponse::ErrorResponse(e)) => {
+                return Err(
+                    Status::new(tonic::Code::from_i32(e.error_code), e.error_message).into(),
+                );
+            }
+            _ => anyhow::bail!("No file descriptors returned for '{symbol}'"),
         }
-    }
-
-    if collected.is_empty() {
-        return Err(anyhow!("No file descriptors returned for '{}'", symbol));
-    }
-
-    Ok(FileDescriptorSet {
-        file: collected.into_values().collect(),
-    })
-}
-
-async fn fetch_descriptors_v1alpha(channel: &Channel, symbol: &str) -> Result<FileDescriptorSet> {
-    use tonic_reflection::pb::v1alpha::ServerReflectionRequest;
-    use tonic_reflection::pb::v1alpha::server_reflection_client::ServerReflectionClient;
-    use tonic_reflection::pb::v1alpha::server_reflection_request::MessageRequest;
-    use tonic_reflection::pb::v1alpha::server_reflection_response::MessageResponse;
-
-    let mut client = ServerReflectionClient::new(channel.clone());
-    let mut collected: HashMap<String, FileDescriptorProto> = HashMap::new();
-    let mut pending_files: VecDeque<String> = VecDeque::new();
-
-    let init_req = ServerReflectionRequest {
-        host: String::new(),
-        message_request: Some(MessageRequest::FileContainingSymbol(symbol.to_string())),
-    };
-    let mut stream = client
-        .server_reflection_info(tokio_stream::iter(vec![init_req]))
-        .await?
-        .into_inner();
-
-    if let Some(resp) = stream.message().await?
-        && let Some(MessageResponse::FileDescriptorResponse(fd_resp)) = resp.message_response
-    {
-        ingest_raw_file_descriptors(
-            &fd_resp.file_descriptor_proto,
-            &mut collected,
-            &mut pending_files,
-        )?;
-    }
-
-    while let Some(dep_name) = pending_files.pop_front() {
-        if collected.contains_key(&dep_name) {
-            continue;
-        }
-        let dep_req = ServerReflectionRequest {
-            host: String::new(),
-            message_request: Some(MessageRequest::FileByFilename(dep_name)),
+        let Some(dep) = std::iter::from_fn(|| pending_files.pop_front())
+            .find(|name| !collected.contains_key(name))
+        else {
+            break;
         };
-        let mut dep_stream = client
-            .server_reflection_info(tokio_stream::iter(vec![dep_req]))
-            .await?
-            .into_inner();
-        if let Some(resp) = dep_stream.message().await?
-            && let Some(MessageResponse::FileDescriptorResponse(fd_resp)) = resp.message_response
-        {
-            ingest_raw_file_descriptors(
-                &fd_resp.file_descriptor_proto,
-                &mut collected,
-                &mut pending_files,
-            )?;
-        }
+        request = MessageRequest::FileByFilename(dep);
     }
-
-    if collected.is_empty() {
-        return Err(anyhow!("No file descriptors returned for '{}'", symbol));
-    }
-
+    anyhow::ensure!(
+        !collected.is_empty(),
+        "No file descriptors returned for '{symbol}'"
+    );
     Ok(FileDescriptorSet {
         file: collected.into_values().collect(),
     })

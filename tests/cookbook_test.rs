@@ -1140,7 +1140,7 @@ fn cookbook_doc_index_consistency() {
 
     // Every recipe YAML under cookbook/recipes/07_load_metrics_sla must be linked in both COOKBOOK.md and ch7_md
     let ch7_recipes = collect_yaml_files(&root.join("cookbook/recipes/07_load_metrics_sla"));
-    assert_eq!(ch7_recipes.len(), 9, "Expected 9 Chapter 7 recipe files");
+    assert_eq!(ch7_recipes.len(), 10, "Expected 10 Chapter 7 recipe files");
 
     for recipe_path in &ch7_recipes {
         let fname = recipe_path.file_name().unwrap().to_str().unwrap();
@@ -1223,7 +1223,7 @@ fn cookbook_doc_index_consistency() {
 
     // Every recipe YAML under cookbook/recipes/10_profiles must be linked in both COOKBOOK.md and ch10_md
     let ch10_recipes = collect_yaml_files(&root.join("cookbook/recipes/10_profiles"));
-    assert_eq!(ch10_recipes.len(), 7, "Expected 7 Chapter 10 recipe files");
+    assert_eq!(ch10_recipes.len(), 8, "Expected 8 Chapter 10 recipe files");
     for recipe_path in &ch10_recipes {
         let fname = recipe_path.file_name().unwrap().to_str().unwrap();
         assert!(
@@ -1819,6 +1819,20 @@ async fn cookbook_chapter_03_recipes_execute_and_assert() {
         "Expected >=25ms fixed delay, got {}",
         fixed_delay.latency_ms
     );
+
+    for name in [
+        "delay_zero_ms",
+        "delay_zero_seconds",
+        "delay_zero_interpolated",
+        "delay_zero_with_jitter",
+    ] {
+        let result = results.iter().find(|r| r.step_name == name).unwrap();
+        assert_eq!(result.latency_ms, 0, "{name}");
+        let request = result.request.as_ref().unwrap();
+        assert_eq!(request.protocol, "delay", "{name}");
+        assert_eq!(request.target.as_deref(), Some("0ms"), "{name}");
+        assert!(result.response.is_none(), "{name}");
+    }
 
     // Recipe 07: Bounded poll/until with exponential backoff + transient 503 tolerance
     let (state, results, _) = run_recipe(
@@ -3154,7 +3168,11 @@ async fn spawn_grpcbin_test_server() -> (String, tokio::task::JoinHandle<()>) {
     (format!("http://127.0.0.1:{port}"), handle)
 }
 
-async fn spawn_ldap_test_server() -> (String, tokio::task::JoinHandle<()>) {
+async fn spawn_ldap_test_server() -> (
+    String,
+    tokio::task::JoinHandle<()>,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     fn ber_len(len: usize) -> Vec<u8> {
@@ -3234,12 +3252,15 @@ async fn spawn_ldap_test_server() -> (String, tokio::task::JoinHandle<()>) {
     }
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ldap_sockets = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let accepted = ldap_sockets.clone();
     let port = listener.local_addr().unwrap().port();
     let handle = tokio::spawn(async move {
         loop {
             let Ok((mut sock, _)) = listener.accept().await else {
                 break;
             };
+            accepted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             tokio::spawn(async move {
                 let mut buf = Vec::new();
                 let mut tmp = [0u8; 4096];
@@ -3325,14 +3346,14 @@ async fn spawn_ldap_test_server() -> (String, tokio::task::JoinHandle<()>) {
             });
         }
     });
-    (format!("ldap://127.0.0.1:{port}"), handle)
+    (format!("ldap://127.0.0.1:{port}"), handle, ldap_sockets)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cookbook_chapter_06_recipes_execute_and_assert() {
     let (httpbin_base, httpbin_handle) = spawn_httpbin_test_server();
     let (grpcbin_base, grpcbin_handle) = spawn_grpcbin_test_server().await;
-    let (ldap_base, ldap_handle) = spawn_ldap_test_server().await;
+    let (ldap_base, ldap_handle, ldap_sockets) = spawn_ldap_test_server().await;
 
     let rewrites = [
         ("http://localhost:8082", httpbin_base.as_str()),
@@ -3351,6 +3372,24 @@ async fn cookbook_chapter_06_recipes_execute_and_assert() {
         &state,
         &results,
     );
+    let empty_response = results
+        .iter()
+        .find(|r| r.step_name == "accept_empty_response")
+        .unwrap();
+    assert_eq!(empty_response.response.as_ref().unwrap().status_code, 204);
+    assert!(empty_response.response.as_ref().unwrap().body.is_none());
+    assert!(
+        empty_response
+            .validations
+            .iter()
+            .all(|result| result.passed)
+    );
+    let required_response = results
+        .iter()
+        .find(|r| r.step_name == "call_dummy_unary")
+        .unwrap();
+    assert!(required_response.response.as_ref().unwrap().body.is_some());
+
     let hdr_step = results
         .iter()
         .find(|r| r.step_name == "verify_merged_metadata")
@@ -3412,7 +3451,8 @@ async fn cookbook_chapter_06_recipes_execute_and_assert() {
         &state,
         &results,
     );
-    assert!(evento::engine::ldap::ldap_pool_count() >= 1);
+    // All searches share one service bind. Each of the three user binds is isolated.
+    assert_eq!(ldap_sockets.load(std::sync::atomic::Ordering::Relaxed), 4);
     let auth_trace = results
         .iter()
         .find(|r| r.step_name == "auth_direct_dn_valid")
@@ -3925,6 +3965,20 @@ async fn cookbook_chapter_07_recipes_execute_and_assert() {
         .expect("Expected catalog_probe_ok metric in RunSummary");
     assert_eq!(probe_sla.count, 6);
     assert_eq!(probe_sla.rate, Some(1.0));
+
+    let (state, results, summary) = run_recipe_with_summary(
+        "cookbook/recipes/07_load_metrics_sla/10_run_metadata_and_think_time.yaml",
+        None,
+    )
+    .await;
+    assert_eq!(state, RunState::Completed);
+    assert_eq!(summary.total_steps, 8);
+    for result in results.iter().filter(|r| r.step_name == "submit_order") {
+        let body = result.request.as_ref().unwrap().body.as_ref().unwrap();
+        assert_eq!(body["vu_id"], serde_json::json!(result.vu_id));
+        assert_eq!(body["iteration"], serde_json::json!(result.iteration));
+        assert_eq!(body["environment"], "staging");
+    }
 
     server_handle.stop(true).await;
 }
@@ -4583,18 +4637,22 @@ async fn cookbook_chapter_10_profiles_recipes_execute_and_assert() {
             )
             .route(
                 "/dev/v1/orders",
-                web::get().to(|req: HttpRequest| async move {
-                    let auth = req
-                        .headers()
-                        .get("authorization")
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or("");
-                    if auth.starts_with("Bearer tok-basic-") {
-                        HttpResponse::Ok().json(json!({ "env": "dev", "auth_mode": "basic" }))
-                    } else {
-                        HttpResponse::Unauthorized().finish()
-                    }
-                }),
+                web::route()
+                    .guard(
+                        actix_web::guard::Any(actix_web::guard::Get()).or(actix_web::guard::Head()),
+                    )
+                    .to(|req: HttpRequest| async move {
+                        let auth = req
+                            .headers()
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("");
+                        if auth.starts_with("Bearer tok-basic-") {
+                            HttpResponse::Ok().json(json!({ "env": "dev", "auth_mode": "basic" }))
+                        } else {
+                            HttpResponse::Unauthorized().finish()
+                        }
+                    }),
             )
             .route(
                 "/stage/v1/orders",
@@ -4666,18 +4724,22 @@ async fn cookbook_chapter_10_profiles_recipes_execute_and_assert() {
             )
             .route(
                 "/v1/admin",
-                web::get().to(|req: HttpRequest| async move {
-                    let api_key = req
-                        .headers()
-                        .get("x-api-key")
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or("");
-                    if api_key == "super-admin-key" {
-                        HttpResponse::Ok().json(json!({ "admin": true }))
-                    } else {
-                        HttpResponse::Unauthorized().finish()
-                    }
-                }),
+                web::route()
+                    .guard(
+                        actix_web::guard::Any(actix_web::guard::Get()).or(actix_web::guard::Head()),
+                    )
+                    .to(|req: HttpRequest| async move {
+                        let api_key = req
+                            .headers()
+                            .get("x-api-key")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("");
+                        if api_key == "super-admin-key" {
+                            HttpResponse::Ok().json(json!({ "admin": true }))
+                        } else {
+                            HttpResponse::Unauthorized().finish()
+                        }
+                    }),
             )
             .route(
                 "/session/login",
@@ -4972,6 +5034,22 @@ async fn cookbook_chapter_10_profiles_recipes_execute_and_assert() {
         Some("post")
     );
     assert_eq!(post_hits.load(Ordering::SeqCst), 1);
+
+    // The probe authenticates with HEAD. The run still performs both GET operations.
+    let fixture = "cookbook/recipes/10_profiles/08_probe_connections.yaml";
+    let yaml = std::fs::read_to_string(repo_root().join(fixture)).unwrap();
+    let report =
+        evento::engine::probe::validate_plan(&yaml, None, &reg, None, true, Some("3s")).await;
+    assert_eq!(report["valid"], true, "{report}");
+    let probes = report["probes"].as_array().unwrap();
+    assert_eq!(probes.len(), 2);
+    assert!(
+        probes
+            .iter()
+            .all(|p| p["detail"] == "HTTP HEAD returned 200")
+    );
+    let (state8, res8) = exec_yaml_with_env(fixture, None, Arc::clone(&reg)).await;
+    assert_all_steps_succeeded(fixture, &state8, &res8);
 
     // Execute Recipe 10.4 (custom token_endpoint + single-flight 401 refresh)
     profile_store

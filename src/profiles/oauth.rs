@@ -1,8 +1,12 @@
+use super::kafka::TokenProvider;
 use crate::profiles::models::{AuthProfile, OAuth2AuthMethod, ProfileError};
 use crate::profiles::secret_value::{SecretString, redact_text_secrets};
 use crate::profiles::secrets::CompositeSecretResolver;
 use crate::profiles::store::ProfileRegistry;
 use crate::profiles::tls_validate::build_reqwest_client_with_tls;
+use anyhow::{anyhow, bail, ensure};
+use azure_core::credentials::{Secret, SecretBytes, TokenCredential};
+use azure_identity::*;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use reqwest::Method;
@@ -40,6 +44,13 @@ impl OAuthTokenCache {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn clear(&self) {
+        self.slots
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 
     fn slot_for(&self, key: &TokenCacheKey) -> Arc<Mutex<Option<CachedToken>>> {
@@ -174,73 +185,23 @@ async fn fetch_token(
             auth_method,
             ..
         } => {
-            let mut form: Vec<(&str, String)> =
-                vec![("grant_type", "client_credentials".to_string())];
-            if let Some(s) = scope.filter(|v| !v.trim().is_empty()) {
-                form.push(("scope", s));
-            }
-            if let Some(a) = audience.filter(|v| !v.trim().is_empty()) {
-                form.push(("audience", a));
-            }
-
-            let mut req = client.post(&token_url);
-            match auth_method.unwrap_or_default() {
-                OAuth2AuthMethod::ClientSecretBasic => {
-                    let creds = BASE64_STD.encode(format!("{client_id}:{client_secret}"));
-                    req = req.header("Authorization", format!("Basic {creds}"));
-                }
-                OAuth2AuthMethod::ClientSecretPost => {
-                    form.push(("client_id", client_id));
-                    form.push(("client_secret", client_secret));
-                }
-            }
-
-            let resp = req.form(&form).send().await.map_err(|e| {
-                ProfileError::SecretResolution(format!("OAuth2 token request failed: {e}"))
-            })?;
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            if !status.is_success() {
-                return Err(ProfileError::SecretResolution(format!(
-                    "OAuth2 token endpoint returned HTTP {}: {}",
-                    status.as_u16(),
-                    truncate_body(&text)
-                )));
-            }
-
-            let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
-                ProfileError::SecretResolution(format!(
-                    "OAuth2 token response is not valid JSON: {e}"
-                ))
-            })?;
-            let access_token = json
-                .get("access_token")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| {
-                    ProfileError::SecretResolution(
-                        "OAuth2 token response missing non-empty 'access_token'".to_string(),
-                    )
-                })?
-                .to_string();
-            let ttl_secs = json
-                .get("expires_in")
-                .and_then(json_value_as_u64)
-                .unwrap_or(3600)
-                .max(1);
-            let token_type = json
-                .get("token_type")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(normalize_token_prefix)
-                .unwrap_or_else(|| "Bearer".to_string());
-
+            let (access_token, token_type, ttl) = client_credentials(
+                &client,
+                token_url,
+                client_id,
+                client_secret,
+                scope,
+                audience,
+                auth_method,
+            )
+            .await?;
+            let ttl_secs = ttl.unwrap_or(3600).max(1);
             Ok(CachedToken {
                 access_token: SecretString::new(access_token),
                 token_prefix: token_type,
-                expires_at: Instant::now() + Duration::from_secs(ttl_secs),
+                expires_at: Instant::now()
+                    .checked_add(Duration::from_secs(ttl_secs))
+                    .ok_or_else(|| ProfileError::Validation("invalid token lifetime".into()))?,
             })
         }
         AuthProfile::TokenEndpoint {
@@ -327,13 +288,82 @@ async fn fetch_token(
             Ok(CachedToken {
                 access_token: SecretString::new(access_token),
                 token_prefix: prefix,
-                expires_at: Instant::now() + Duration::from_secs(ttl_secs),
+                expires_at: Instant::now()
+                    .checked_add(Duration::from_secs(ttl_secs))
+                    .ok_or_else(|| ProfileError::Validation("invalid token lifetime".into()))?,
             })
         }
         _ => Err(ProfileError::Validation(
             "only oauth2_client_credentials and token_endpoint produce dynamic tokens".to_string(),
         )),
     }
+}
+
+async fn client_credentials(
+    client: &reqwest::Client,
+    token_url: String,
+    client_id: String,
+    client_secret: String,
+    scope: Option<String>,
+    audience: Option<String>,
+    auth_method: Option<OAuth2AuthMethod>,
+) -> Result<(String, String, Option<u64>), ProfileError> {
+    let mut form: Vec<(&str, String)> = vec![("grant_type", "client_credentials".to_string())];
+    if let Some(s) = scope.filter(|v| !v.trim().is_empty()) {
+        form.push(("scope", s));
+    }
+    if let Some(a) = audience.filter(|v| !v.trim().is_empty()) {
+        form.push(("audience", a));
+    }
+
+    let mut req = client.post(&token_url);
+    match auth_method.unwrap_or_default() {
+        OAuth2AuthMethod::ClientSecretBasic => {
+            let creds = BASE64_STD.encode(format!("{client_id}:{client_secret}"));
+            req = req.header("Authorization", format!("Basic {creds}"));
+        }
+        OAuth2AuthMethod::ClientSecretPost => {
+            form.push(("client_id", client_id));
+            form.push(("client_secret", client_secret));
+        }
+    }
+
+    let resp = req.form(&form).send().await.map_err(|e| {
+        ProfileError::SecretResolution(format!("OAuth2 token request failed: {}", e.without_url()))
+    })?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(ProfileError::SecretResolution(format!(
+            "OAuth2 token endpoint returned HTTP {}",
+            status.as_u16()
+        )));
+    }
+
+    let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
+        ProfileError::SecretResolution(format!("OAuth2 token response is not valid JSON: {e}"))
+    })?;
+    let access_token = json
+        .get("access_token")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ProfileError::SecretResolution(
+                "OAuth2 token response missing non-empty 'access_token'".to_string(),
+            )
+        })?
+        .to_string();
+    let ttl_secs = json.get("expires_in").and_then(json_value_as_u64);
+    let token_type = json
+        .get("token_type")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(normalize_token_prefix)
+        .unwrap_or_else(|| "Bearer".to_string());
+
+    Ok((access_token, token_type, ttl_secs))
 }
 
 fn normalize_token_prefix(raw: &str) -> String {
@@ -386,6 +416,133 @@ fn truncate_body(text: &str) -> String {
             .map_or(scrubbed.len(), |(idx, _)| idx);
         format!("{}...", &scrubbed[..end])
     }
+}
+
+pub(crate) fn required(value: &Option<String>) -> anyhow::Result<String> {
+    value
+        .clone()
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| anyhow!("missing Kafka credential field"))
+}
+
+impl TokenProvider {
+    pub(crate) async fn fetch(&self) -> anyhow::Result<(String, i64)> {
+        let now = chrono::Utc::now().timestamp_millis();
+        match self.kind.as_str() {
+            "static" => Ok((
+                required(&self.token)?,
+                self.expires_at_ms.unwrap_or(now + 3_600_000),
+            )),
+            "aws_msk_iam" => aws_msk_iam_sasl_signer::generate_auth_token(
+                aws_types::region::Region::new(required(&self.region)?),
+            )
+            .await
+            .map_err(|e| anyhow!("MSK signing failed: {e}")),
+            "oidc_client_credentials" => {
+                let url = url::Url::parse(&required(&self.token_url)?)?;
+                ensure!(
+                    url.scheme() == "https"
+                        || matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")),
+                    "OIDC requires HTTPS"
+                );
+                let client = reqwest::Client::builder()
+                    .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()?;
+                let (token, _, ttl) = client_credentials(
+                    &client,
+                    url.into(),
+                    required(&self.client_id)?,
+                    required(&self.client_secret)?,
+                    self.scope.clone(),
+                    None,
+                    Some(OAuth2AuthMethod::ClientSecretBasic),
+                )
+                .await?;
+                let expiry = ttl
+                    .and_then(|s| i64::try_from(s).ok())
+                    .filter(|n| *n > 0)
+                    .and_then(|n| n.checked_mul(1000))
+                    .and_then(|n| now.checked_add(n))
+                    .ok_or_else(|| anyhow!("invalid expires_in"))?;
+                Ok((token, expiry))
+            }
+            "azure_entra" => {
+                let credential: Arc<dyn TokenCredential> = match self.credential.as_deref() {
+                    Some("client_secret") => ClientSecretCredential::new(
+                        &required(&self.tenant_id)?,
+                        required(&self.client_id)?,
+                        Secret::new(required(&self.client_secret)?),
+                        None,
+                    )?,
+                    Some("client_certificate") => {
+                        let bytes = tokio::fs::read(required(&self.certificate_path)?).await?;
+                        let options = ClientCertificateCredentialOptions {
+                            password: self.certificate_password.clone().map(Secret::new),
+                            ..Default::default()
+                        };
+                        ClientCertificateCredential::new(
+                            required(&self.tenant_id)?,
+                            required(&self.client_id)?,
+                            SecretBytes::new(bytes),
+                            Some(options),
+                        )?
+                    }
+                    Some("managed_identity") => {
+                        let options = ManagedIdentityCredentialOptions {
+                            user_assigned_id: self.client_id.clone().map(UserAssignedId::ClientId),
+                            ..Default::default()
+                        };
+                        ManagedIdentityCredential::new(Some(options))?
+                    }
+                    Some("workload_identity") => {
+                        make_workload_credential(self, Default::default())?
+                    }
+                    Some("azure_cli") => AzureCliCredential::new(None)?,
+                    _ => bail!("invalid Entra credential"),
+                };
+                let token = credential
+                    .get_token(
+                        &[self
+                            .scope
+                            .as_deref()
+                            .unwrap_or("https://eventhubs.azure.net/.default")],
+                        None,
+                    )
+                    .await.map_err(|_| anyhow!("Azure Entra token request failed; check workload identity configuration and role assignments"))?;
+                Ok((
+                    token.token.secret().to_owned(),
+                    token.expires_on.unix_timestamp() * 1000,
+                ))
+            }
+            _ => bail!("unknown token provider"),
+        }
+    }
+}
+
+pub(crate) fn make_workload_credential(
+    provider: &TokenProvider,
+    credential_options: ClientAssertionCredentialOptions,
+) -> anyhow::Result<Arc<WorkloadIdentityCredential>> {
+    for (value, name) in [
+        (&provider.client_id, "AZURE_CLIENT_ID"),
+        (&provider.tenant_id, "AZURE_TENANT_ID"),
+        (&provider.token_file_path, "AZURE_FEDERATED_TOKEN_FILE"),
+    ] {
+        ensure!(
+            value.as_ref().is_some_and(|s| !s.trim().is_empty())
+                || std::env::var(name).is_ok_and(|v| !v.trim().is_empty()),
+            "workload identity requires {name} or the matching profile field"
+        );
+    }
+    let options = WorkloadIdentityCredentialOptions {
+        client_id: provider.client_id.clone(),
+        tenant_id: provider.tenant_id.clone(),
+        token_file_path: provider.token_file_path.clone().map(Into::into),
+        credential_options,
+    };
+    WorkloadIdentityCredential::new(Some(options))
+        .map_err(|_| anyhow!("workload identity configuration or federated token file is invalid"))
 }
 
 #[cfg(test)]

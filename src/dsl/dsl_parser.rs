@@ -15,6 +15,15 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
+fn deserialize_present_body<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<serde_yaml::Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    serde_yaml::Value::deserialize(deserializer).map(Some)
+}
+
 // =============================================================================
 // Top-Level: TestPlan
 // DSL Spec §2.2 — Top-Level Elements
@@ -190,6 +199,10 @@ pub struct Config {
     /// Default timeout for individual steps (§3.3). Default: "10s".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub step_timeout: Option<String>,
+
+    /// Default wait after each executed leaf step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub think_time: Option<String>,
 
     /// Mock resolution strategy (§3.4): auto, disabled, required.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -499,7 +512,7 @@ pub enum ObserveFormat {
 /// Steps can represent protocol calls, parallel branches, loops,
 /// synchronization points, module invocations, or script executions.
 /// This struct covers ALL step variants from the spec.
-#[derive(Debug, Deserialize, Serialize, Clone)]
+#[derive(Debug, Default, Deserialize, Serialize, Clone)]
 pub struct Step {
     /// Step identifier. REQUIRED for all steps.
     pub name: String,
@@ -543,12 +556,20 @@ pub struct Step {
     pub params: Option<HashMap<String, String>>,
 
     /// Request payload — flexible to support JSON, XML, etc. (§7.1).
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present_body",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub body: Option<serde_yaml::Value>,
 
     /// Expected HTTP status code or list of allowed status codes (overrides default >=400 error check).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expected_status: Option<ExpectedStatus>,
+
+    /// Require a response payload for this step. Defaults to false.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expect_response: Option<bool>,
 
     /// Step-level override for failing on HTTP status >= 400 when `expected_status` is not set.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -659,6 +680,10 @@ pub struct Step {
     /// Step-level timeout override (§5.5).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout: Option<String>,
+
+    /// Overrides the default wait after this step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub think_time: Option<String>,
 
     /// On-timeout branching directive (§5.5).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -991,6 +1016,8 @@ impl std::fmt::Display for ExpectedStatus {
 /// without wrapping in a named step.
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct InlineStepBody {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub think_time: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub protocol: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1010,10 +1037,18 @@ pub struct InlineStepBody {
     #[serde(alias = "query_params")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub params: Option<HashMap<String, String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present_body",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub body: Option<serde_yaml::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expected_status: Option<ExpectedStatus>,
+
+    /// Require a response payload for this step. Defaults to false.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expect_response: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fail_on_http_error: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

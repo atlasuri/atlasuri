@@ -15,6 +15,7 @@ use rdkafka::{
     admin::{AdminClient, AdminOptions, NewTopic, TopicReplication},
     client::DefaultClientContext,
     consumer::{BaseConsumer, CommitMode, Consumer},
+    error::RDKafkaErrorCode,
     message::{Header, OwnedHeaders},
     producer::{FutureProducer, FutureRecord},
 };
@@ -140,7 +141,27 @@ async fn observe_over_kafka_wire() {
     existing
         .add_partition_offset(TOPIC, 1, Offset::Offset(1))
         .unwrap();
-    reader.commit(&existing, CommitMode::Sync).unwrap();
+    // The first group request can arrive before the offsets coordinator is ready.
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        match reader.commit(&existing, CommitMode::Sync) {
+            Ok(()) => break,
+            Err(error)
+                if tokio::time::Instant::now() < deadline
+                    && matches!(
+                        error.rdkafka_error_code(),
+                        Some(
+                            RDKafkaErrorCode::NotCoordinator
+                                | RDKafkaErrorCode::CoordinatorLoadInProgress
+                                | RDKafkaErrorCode::CoordinatorNotAvailable
+                        )
+                    ) =>
+            {
+                tokio::time::sleep(Duration::from_millis(200)).await
+            }
+            Err(error) => panic!("could not commit the existing offset: {error}"),
+        }
+    }
     let before = groups(&reader);
     assert!(before.iter().any(|s| s == "existing-reader"));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -206,6 +227,47 @@ async fn observe_over_kafka_wire() {
     assert_eq!(reader.fetch_watermarks(TOPIC, 1, WAIT).unwrap().1, 5);
     assert_eq!(reader.fetch_watermarks(TOPIC, 0, WAIT).unwrap().1, 0);
 
+    // An unkeyed write must use the broker client's partitioner.
+    let write = format!(
+        r#"test: kafka.produce.partitions
+config: {{mock_strategy: disabled, iterations: 40, timeout: 30s}}
+scenario:
+  - name: publish
+    protocol: kafka
+    endpoint: {addr}
+    topic: {TOPIC}
+    message: {{value: 1}}
+"#
+    );
+    for (topic, expected) in [(TOPIC, true), ("does-not-exist", false)] {
+        let report = evento::engine::probe::validate_plan(
+            &write.replace(TOPIC, topic),
+            None,
+            &ProfileRegistry::empty(),
+            None,
+            true,
+            None,
+        )
+        .await;
+        assert_eq!(report["valid"], expected, "{report}");
+        assert_eq!(report["probes"][0]["ok"], expected);
+    }
+    assert!(
+        !reader
+            .fetch_metadata(None, WAIT)
+            .unwrap()
+            .topics()
+            .iter()
+            .any(|t| t.name() == "does-not-exist")
+    );
+    assert_eq!(reader.fetch_watermarks(TOPIC, 1, WAIT).unwrap().1, 5);
+    assert_eq!(reader.fetch_watermarks(TOPIC, 0, WAIT).unwrap().1, 0);
+    let (state, results) = run(&write).await;
+    assert_eq!(state, RunState::Completed, "{results:?}");
+    let zero = reader.fetch_watermarks(TOPIC, 0, WAIT).unwrap().1;
+    let one = reader.fetch_watermarks(TOPIC, 1, WAIT).unwrap().1 - 5;
+    assert_eq!(zero + one, 40);
+    assert!(zero > 0 && one > 0, "partition totals {zero}, {one}");
     compressed_and_capped(&addr, &config).await;
     let missing = yaml.replace(TOPIC, "missing-topic");
     let (_, results) = run(&missing).await;
@@ -495,6 +557,31 @@ async fn kafka_security_matrix() {
         let profile = format!(
             "environments:\n  default:\n    connections:\n      secure:\n        protocol: kafka\n        brokers: ['127.0.0.1:{port}']\n        {security}"
         );
+        // Wait for the external listener and topic metadata before producing.
+        // Invalid credentials still fail the separate negative case below.
+        let overlay = FileProfileLoader::from_yaml_str(&profile).unwrap();
+        let registry = ProfileRegistry::new(None, Some(Arc::new(overlay)));
+        let readiness = SECURE_PLAN.split("  - name: read").next().unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+        loop {
+            let report = evento::engine::probe::validate_plan(
+                readiness,
+                None,
+                &registry,
+                None,
+                true,
+                Some("3s"),
+            )
+            .await;
+            if report["valid"] == true {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{mechanism} listener did not become ready: {report}"
+            );
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
         let (state, results) = run_with_profile(SECURE_PLAN, Some(&profile)).await;
         assert_eq!(state, RunState::Completed, "{mechanism}: {results:?}");
         if mechanism == "PLAIN" {

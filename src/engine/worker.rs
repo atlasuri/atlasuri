@@ -144,6 +144,8 @@ pub struct VuWorker {
     pub circuit_breaker: Option<Arc<SystemFailureCircuitBreaker>>,
     last_failure_class: Option<FailureClass>,
     stopped_by_exhaustion: bool,
+    skip_pacing_task: Option<String>,
+    pacing_elapsed: Duration,
     async_tasks: HashMap<String, tokio::task::JoinHandle<Result<AsyncResult>>>,
     pub mock_call_counts: HashMap<String, usize>,
 }
@@ -175,6 +177,8 @@ impl VuWorker {
             circuit_breaker: None,
             last_failure_class: None,
             stopped_by_exhaustion: false,
+            skip_pacing_task: None,
+            pacing_elapsed: Duration::ZERO,
             async_tasks: HashMap::new(),
             mock_call_counts: HashMap::new(),
         }
@@ -205,6 +209,8 @@ impl VuWorker {
             circuit_breaker: None,
             last_failure_class: None,
             stopped_by_exhaustion: false,
+            skip_pacing_task: None,
+            pacing_elapsed: Duration::ZERO,
             async_tasks: HashMap::new(),
             mock_call_counts: HashMap::new(),
         }
@@ -291,6 +297,8 @@ impl VuWorker {
             circuit_breaker: self.circuit_breaker.clone(),
             last_failure_class: None,
             stopped_by_exhaustion: false,
+            skip_pacing_task: None,
+            pacing_elapsed: Duration::ZERO,
             async_tasks: HashMap::new(),
             mock_call_counts: HashMap::new(),
         }
@@ -475,6 +483,12 @@ impl VuWorker {
         self.is_cancelled() || self.is_cb_tripped() || self.deadline_expired()
     }
 
+    async fn pace(&mut self, duration: Duration) {
+        let start = tokio::time::Instant::now();
+        self.sleep_cancellable(duration).await;
+        self.pacing_elapsed += start.elapsed();
+    }
+
     fn abort_async_tasks(&mut self) {
         for (_, handle) in self.async_tasks.drain() {
             handle.abort();
@@ -512,6 +526,7 @@ impl VuWorker {
     )]
     pub async fn run(&mut self) -> Result<Option<String>> {
         let mut context = VuContext::new(self.plan.run_id.clone(), self.vu_id);
+        context.env = self.plan.config.env.clone();
         context.grpc_defaults = self.plan.config.grpc.clone();
         context.ldap_defaults = self.plan.config.ldap.clone();
         context.profile_defaults = PlanProfileDefaults {
@@ -562,6 +577,7 @@ impl VuWorker {
                 context.reset_for_next_iteration();
                 self.mock_call_counts.clear();
             }
+            context.iteration = self.iteration;
 
             // Precedence (low -> high): Profile globals -> config.variables -> Replay/initial overrides -> data_sources
             if let Some(globals) = &self.resolved_variables {
@@ -615,6 +631,7 @@ impl VuWorker {
                 }
 
                 let task = self.plan.tasks[current_idx].clone();
+                let pacing_before = self.pacing_elapsed;
 
                 // Handle wait_for barrier
                 if let Some(wait_list) = &task.step_definition.wait_for {
@@ -652,6 +669,8 @@ impl VuWorker {
                 if task.step_definition.r#async.unwrap_or(false) {
                     let mut ctx_clone = context.clone();
                     let mut worker_clone = self.clone_for_subtask();
+                    worker_clone.skip_pacing_task = Some(task.task_id.clone());
+                    let pace = self.think_time_for(&task);
 
                     let handle = tokio::spawn(async move {
                         let status = worker_clone.execute_task(&task, &mut ctx_clone).await?;
@@ -681,6 +700,21 @@ impl VuWorker {
 
                     self.async_tasks
                         .insert(self.plan.tasks[current_idx].step_name.clone(), handle);
+                    if let Some(pace) = pace {
+                        self.pace(pace).await;
+                    }
+                    if self.cancellation.is_cancelled() || (pace.is_some() && self.is_cancelled()) {
+                        cancelled = true;
+                        break;
+                    }
+                    if self.deadline_expired() {
+                        deadline_hit = true;
+                        break;
+                    }
+                    if self.is_cb_tripped() {
+                        cb_tripped = true;
+                        break;
+                    }
                     current_idx += 1;
                     continue;
                 }
@@ -735,6 +769,22 @@ impl VuWorker {
                 } else {
                     self.execute_task(&task, &mut context).await?
                 };
+
+                let has_pacing = self.pacing_elapsed > pacing_before
+                    || self.plan.config.think_time.is_some()
+                    || task.step_definition.think_time.is_some();
+                if self.cancellation.is_cancelled() || (has_pacing && self.is_cancelled()) {
+                    cancelled = true;
+                    break;
+                }
+                if self.deadline_expired() {
+                    deadline_hit = true;
+                    break;
+                }
+                if self.is_cb_tripped() {
+                    cb_tripped = true;
+                    break;
+                }
 
                 let is_leaf_step = task.step_definition.parallel.is_none()
                     && task.step_definition.loop_config.is_none();
@@ -899,7 +949,25 @@ impl VuWorker {
                 }
             }
         }
+        if self.skip_pacing_task.as_deref() != Some(task.task_id.as_str())
+            && let Some(pace) = self.think_time_for(task)
+        {
+            self.pace(pace).await;
+        }
         status
+    }
+
+    fn think_time_for(&self, task: &ExecutionTask) -> Option<Duration> {
+        let step = &task.step_definition;
+        if self.plan.skip_observe && kafka_observe::is_observe(step) {
+            return None;
+        }
+        let configured = step.think_time.as_deref().or_else(|| {
+            (step.parallel.is_none() && step.loop_config.is_none())
+                .then_some(self.plan.config.think_time.as_deref())
+                .flatten()
+        });
+        configured.and_then(parse_duration)
     }
 
     async fn execute_armed(
@@ -1423,9 +1491,13 @@ impl VuWorker {
             Err(e) => return self.record_synthetic_step_failure(task, ctx, e.to_string()),
         };
 
-        let start = std::time::Instant::now();
-        let _interrupted = self.sleep_cancellable(dur).await;
-        let latency_ms = start.elapsed().as_millis() as u64;
+        let latency_ms = if dur.is_zero() {
+            0
+        } else {
+            let start = std::time::Instant::now();
+            self.sleep_cancellable(dur).await;
+            start.elapsed().as_millis() as u64
+        };
         let context_after = ctx.redacted_variables();
 
         let request_trace = StepRequestTrace {
@@ -1608,6 +1680,14 @@ impl VuWorker {
                     }
                 }
                 Ok(response) => {
+                    let missing_response = missing_expected_response(
+                        step_def,
+                        resolved_protocol_label,
+                        use_mock,
+                        &response,
+                    );
+                    let response_ok =
+                        response.is_success(resolved_protocol_label) && !missing_response;
                     if let Some(extract_map) = &step_def.extract {
                         for (var_name, extract_path) in extract_map {
                             if let Some(extracted_val) = response.extract_value(extract_path) {
@@ -1631,6 +1711,7 @@ impl VuWorker {
                     let until_eval = evaluate_validation_rules(
                         &poll_cfg.until,
                         &response,
+                        response_ok,
                         ctx,
                         self.plan.config.strict_variables,
                         "poll.until",
@@ -1669,6 +1750,7 @@ impl VuWorker {
                             let step_eval = evaluate_validation_rules(
                                 step_rules,
                                 &response,
+                                response_ok,
                                 ctx,
                                 self.plan.config.strict_variables,
                                 "validate",
@@ -1685,6 +1767,7 @@ impl VuWorker {
                             resolved_protocol_label,
                             response.status_code,
                             has_status_validation,
+                            missing_response,
                         );
 
                         let has_first_fatal = first_fatal.is_some();
@@ -1704,6 +1787,7 @@ impl VuWorker {
                             match evaluate_track_metric(
                                 tm,
                                 &response,
+                                response_ok,
                                 &request_trace,
                                 ctx,
                                 step_ok,
@@ -1983,6 +2067,13 @@ impl VuWorker {
 
         match exec_outcome {
             Ok(response) => {
+                let missing_response = missing_expected_response(
+                    step_def,
+                    resolved_protocol_label,
+                    use_mock,
+                    &response,
+                );
+                let response_ok = response.is_success(resolved_protocol_label) && !missing_response;
                 tracing::debug!(
                     step_name = %step_def.name,
                     protocol = resolved_protocol_label,
@@ -2012,6 +2103,7 @@ impl VuWorker {
                     evaluate_validation_rules(
                         rules,
                         &response,
+                        response_ok,
                         ctx,
                         self.plan.config.strict_variables,
                         "validate",
@@ -2026,6 +2118,7 @@ impl VuWorker {
                     resolved_protocol_label,
                     response.status_code,
                     rule_eval.has_status_validation,
+                    missing_response,
                 );
 
                 let has_fatal_rule = rule_eval.first_fatal_error.is_some();
@@ -2049,6 +2142,7 @@ impl VuWorker {
                     match evaluate_track_metric(
                         tm,
                         &response,
+                        response_ok,
                         &request_trace,
                         ctx,
                         step_ok,
@@ -2305,6 +2399,7 @@ impl VuWorker {
             let parent_id = task.task_id.clone();
 
             join_set.spawn(async move {
+                let branch_start = tokio::time::Instant::now();
                 for (step_idx, step) in steps_owned.into_iter().enumerate() {
                     let sub_task = ExecutionTask {
                         task_id: format!("{}_par_{}_{}", parent_id, branch_idx, step_idx),
@@ -2312,6 +2407,7 @@ impl VuWorker {
                         dependencies: vec![],
                         step_definition: step,
                     };
+                    let pacing_before = branch_worker.pacing_elapsed;
                     let status = branch_worker
                         .execute_task_boxed(&sub_task, &mut branch_ctx)
                         .await?;
@@ -2326,7 +2422,17 @@ impl VuWorker {
                             branch_ctx.variables,
                             branch_ctx.typed_values,
                             HashMap::new(),
+                            branch_start.elapsed(),
+                            branch_worker.pacing_elapsed,
                         ));
+                    }
+                    if branch_worker.cancellation.is_cancelled()
+                        || (branch_worker.pacing_elapsed > pacing_before
+                            && (branch_worker.is_cancelled()
+                                || branch_worker.deadline_expired()
+                                || branch_worker.is_cb_tripped()))
+                    {
+                        break;
                     }
                 }
                 branch_ctx.observe_anchors.retain(|key, v| {
@@ -2339,14 +2445,21 @@ impl VuWorker {
                     branch_ctx.variables,
                     branch_ctx.typed_values,
                     branch_ctx.observe_anchors,
+                    branch_start.elapsed(),
+                    branch_worker.pacing_elapsed,
                 ))
             });
         }
 
         let mut overall_status = StepStatus::Success;
+        let mut longest_branch = Duration::ZERO;
+        let mut longest_active_branch = Duration::ZERO;
         while let Some(res) = join_set.join_next().await {
             match res {
-                Ok(Ok((status, branch_vars, branch_typed, anchors))) => {
+                Ok(Ok((status, branch_vars, branch_typed, anchors, elapsed, pacing))) => {
+                    longest_branch = longest_branch.max(elapsed);
+                    longest_active_branch =
+                        longest_active_branch.max(elapsed.saturating_sub(pacing));
                     ctx.observe_anchors.extend(anchors);
                     for (k, v) in branch_vars {
                         if !branch_typed.contains_key(&k) {
@@ -2371,7 +2484,10 @@ impl VuWorker {
             }
         }
 
-        let latency_ms = (Utc::now() - start).num_milliseconds().max(0) as u64;
+        let wall = Duration::from_millis((Utc::now() - start).num_milliseconds().max(0) as u64);
+        let active = (wall.saturating_sub(longest_branch) + longest_active_branch).min(wall);
+        self.pacing_elapsed += wall.saturating_sub(active);
+        let latency_ms = active.as_millis().min(u128::from(u64::MAX)) as u64;
         self.observe_step_metric(task, Some("parallel"), &overall_status, latency_ms);
         let mut req_none = None;
         let mut resp_none = None;
@@ -2505,59 +2621,7 @@ impl VuWorker {
                 Ok(StepStatus::Success)
             }
             DoBlock::Inline(inline) => {
-                let step = Step {
-                    name: format!("{}_inline_{}", parent_task_id, iter),
-                    description: None,
-                    protocol: inline.protocol.clone(),
-                    endpoint: inline.endpoint.clone(),
-                    path: inline.path.clone(),
-                    auth_profile: inline.auth_profile.clone(),
-                    tls_profile: inline.tls_profile.clone(),
-                    method: inline.method.clone(),
-                    headers: inline.headers.clone(),
-                    params: inline.params.clone(),
-                    body: inline.body.clone(),
-                    expected_status: inline.expected_status.clone(),
-                    fail_on_http_error: inline.fail_on_http_error,
-                    isolated_client: inline.isolated_client,
-                    topic: None,
-                    message: inline.message.clone(),
-                    mode: None,
-                    observe: None,
-                    expect: None,
-                    within: None,
-                    service: inline.service.clone(),
-                    metadata: inline.metadata.clone(),
-                    proto: inline.proto.clone(),
-                    proto_includes: inline.proto_includes.clone(),
-                    descriptor_set: inline.descriptor_set.clone(),
-                    tls: inline.tls.clone(),
-                    ldap: inline.ldap.clone(),
-                    connection: inline.connection.clone(),
-                    query: None,
-                    r#async: None,
-                    validate: None,
-                    on_success: None,
-                    on_failure: None,
-                    parallel: None,
-                    loop_config: None,
-                    do_steps: None,
-                    wait_for: None,
-                    timeout: None,
-                    on_timeout: None,
-                    retry: None,
-                    extract: None,
-                    track_metric: None,
-                    script: None,
-                    runtime: None,
-                    transform: None,
-                    use_module: None,
-                    with: None,
-                    outputs_to: None,
-                    mock: None,
-                    delay: None,
-                    poll: None,
-                };
+                let step = inline_step(inline, format!("{}_inline_{}", parent_task_id, iter));
                 let task = ExecutionTask {
                     task_id: format!("{}_iter_{}_inline", parent_task_id, iter),
                     step_name: step.name.clone(),
@@ -3018,6 +3082,7 @@ fn validate_mock_response_strict(
 fn evaluate_track_metric(
     tm: &TrackMetric,
     response: &ProtocolResponse,
+    response_ok: bool,
     request: &StepRequestTrace,
     ctx: &VuContext,
     step_succeeded: bool,
@@ -3054,7 +3119,8 @@ fn evaluate_track_metric(
 
     let (value, is_boolean) = if is_boolean_metric_expr(&normalized) {
         let matched = ctx
-            .try_evaluate_boolean_rule(&normalized, response)
+            .evaluate_response_rule(&normalized, response, response_ok)
+            .map(|outcome| outcome.passed)
             .map_err(|e| {
                 anyhow!(
                     "track_metric '{}' invalid expression '{}': {}",
@@ -3065,7 +3131,7 @@ fn evaluate_track_metric(
             })?;
         (if matched { 1.0 } else { 0.0 }, true)
     } else {
-        let resolved_opt = resolve_metric_expr(&normalized, response, request, ctx);
+        let resolved_opt = resolve_metric_expr(&normalized, response, response_ok, request, ctx);
         let Some(resolved) = resolved_opt else {
             if step_succeeded {
                 return Err(anyhow!(
@@ -3102,8 +3168,8 @@ fn evaluate_track_metric(
     let mut dims = HashMap::new();
     if let Some(dim_map) = &tm.dimensions {
         for (dim_k, dim_expr) in dim_map {
-            let resolved_dim =
-                resolve_metric_expr(dim_expr, response, request, ctx).unwrap_or_default();
+            let resolved_dim = resolve_metric_expr(dim_expr, response, response_ok, request, ctx)
+                .unwrap_or_default();
             dims.insert(dim_k.clone(), resolved_dim);
         }
     }
@@ -3120,6 +3186,7 @@ fn evaluate_track_metric(
 fn resolve_metric_expr(
     expr: &str,
     response: &ProtocolResponse,
+    response_ok: bool,
     request: &StepRequestTrace,
     ctx: &VuContext,
 ) -> Option<String> {
@@ -3130,6 +3197,9 @@ fn resolve_metric_expr(
         return unresolved.is_empty().then_some(interpolated);
     }
 
+    if trimmed == "response.ok" {
+        return Some(response_ok.to_string());
+    }
     if trimmed == "response.latency_ms" || trimmed == "response.time" {
         return Some(response.latency_ms.to_string());
     }
@@ -3409,7 +3479,37 @@ fn build_request_trace(
     }
 }
 
-fn resolve_protocol_name<'a>(raw: &'a str, step: &Step) -> &'a str {
+pub(crate) fn inline_step(inline: &crate::dsl::dsl_parser::InlineStepBody, name: String) -> Step {
+    Step {
+        name,
+        protocol: inline.protocol.clone(),
+        endpoint: inline.endpoint.clone(),
+        path: inline.path.clone(),
+        auth_profile: inline.auth_profile.clone(),
+        tls_profile: inline.tls_profile.clone(),
+        method: inline.method.clone(),
+        headers: inline.headers.clone(),
+        params: inline.params.clone(),
+        body: inline.body.clone(),
+        expected_status: inline.expected_status.clone(),
+        expect_response: inline.expect_response,
+        fail_on_http_error: inline.fail_on_http_error,
+        isolated_client: inline.isolated_client,
+        message: inline.message.clone(),
+        service: inline.service.clone(),
+        metadata: inline.metadata.clone(),
+        proto: inline.proto.clone(),
+        proto_includes: inline.proto_includes.clone(),
+        descriptor_set: inline.descriptor_set.clone(),
+        tls: inline.tls.clone(),
+        ldap: inline.ldap.clone(),
+        connection: inline.connection.clone(),
+        think_time: inline.think_time.clone(),
+        ..Default::default()
+    }
+}
+
+pub(crate) fn resolve_protocol_name<'a>(raw: &'a str, step: &Step) -> &'a str {
     if raw == "grpc.server_streaming" {
         return "grpc";
     }
@@ -3590,6 +3690,7 @@ struct RuleEvalSummary {
 fn evaluate_validation_rules(
     rules: &[String],
     response: &ProtocolResponse,
+    response_ok: bool,
     ctx: &VuContext,
     strict_variables: bool,
     field_label: &str,
@@ -3615,7 +3716,7 @@ fn evaluate_validation_rules(
                 }
                 false
             } else {
-                match ctx.try_evaluate_boolean_rule_with_detail(rule, response) {
+                match ctx.evaluate_response_rule(rule, response, response_ok) {
                     Ok(outcome) => {
                         if !outcome.passed {
                             failed_outcome = Some((outcome.target_path, outcome.observed));
@@ -3632,7 +3733,7 @@ fn evaluate_validation_rules(
                 }
             }
         } else {
-            match ctx.try_evaluate_boolean_rule_with_detail(rule, response) {
+            match ctx.evaluate_response_rule(rule, response, response_ok) {
                 Ok(outcome) => {
                     if !outcome.passed {
                         failed_outcome = Some((outcome.target_path, outcome.observed));
@@ -3664,13 +3765,31 @@ fn evaluate_validation_rules(
     summary
 }
 
+fn missing_expected_response(
+    step: &Step,
+    protocol: &str,
+    mocked: bool,
+    response: &ProtocolResponse,
+) -> bool {
+    step.expect_response == Some(true)
+        && (protocol == "script"
+            || (!mocked
+                && matches!(protocol, "kafka" | "eventhub")
+                && !kafka_observe::is_observe(step))
+            || !response.has_payload())
+}
+
 fn compute_status_error(
     step_def: &Step,
     default_fail_on_http_error: bool,
     resolved_protocol_label: &str,
     status_code: u16,
     has_status_validation: bool,
+    missing_response: bool,
 ) -> Option<String> {
+    if missing_response {
+        return Some("Expected a response payload, but none was received".to_string());
+    }
     if let Some(expected) = &step_def.expected_status {
         if !expected.contains(status_code) {
             return Some(format!(
@@ -3698,11 +3817,12 @@ fn compute_status_error(
     None
 }
 
-fn parse_positive_duration_field(
+fn parse_delay_duration_field(
     raw: &str,
     field: &str,
     ctx: &VuContext,
     strict_variables: bool,
+    allow_zero: bool,
 ) -> Result<Duration> {
     let resolved = if strict_variables {
         ctx.try_interpolate(raw)
@@ -3712,7 +3832,7 @@ fn parse_positive_duration_field(
     };
     let trimmed = resolved.trim();
     match parse_duration(trimmed) {
-        Some(d) if !d.is_zero() => Ok(d),
+        Some(d) if allow_zero || !d.is_zero() => Ok(d),
         Some(_) => Err(anyhow!("{field} duration '{trimmed}' must be > 0")),
         None => Err(anyhow!("Invalid {field} duration '{trimmed}'")),
     }
@@ -3725,18 +3845,28 @@ fn resolve_delay_duration(
 ) -> Result<Duration> {
     match delay_cfg {
         DelayConfig::Duration(raw) => {
-            parse_positive_duration_field(raw, "delay", ctx, strict_variables)
+            parse_delay_duration_field(raw, "delay", ctx, strict_variables, true)
         }
         DelayConfig::Structured(cfg) => {
             let base = match (&cfg.duration, &cfg.min, &cfg.max) {
                 (Some(raw), None, None) => {
-                    parse_positive_duration_field(raw, "delay.duration", ctx, strict_variables)?
+                    parse_delay_duration_field(raw, "delay.duration", ctx, strict_variables, true)?
                 }
                 (None, Some(min_raw), Some(max_raw)) => {
-                    let lo =
-                        parse_positive_duration_field(min_raw, "delay.min", ctx, strict_variables)?;
-                    let hi =
-                        parse_positive_duration_field(max_raw, "delay.max", ctx, strict_variables)?;
+                    let lo = parse_delay_duration_field(
+                        min_raw,
+                        "delay.min",
+                        ctx,
+                        strict_variables,
+                        false,
+                    )?;
+                    let hi = parse_delay_duration_field(
+                        max_raw,
+                        "delay.max",
+                        ctx,
+                        strict_variables,
+                        false,
+                    )?;
                     if hi < lo {
                         return Err(anyhow!(
                             "delay.max ({:?}) must be >= delay.min ({:?})",
@@ -3753,6 +3883,7 @@ fn resolve_delay_duration(
             };
 
             if let Some(jitter) = cfg.jitter
+                && !base.is_zero()
                 && jitter > 0.0
             {
                 let factor = 1.0 + rand::random::<f64>() * jitter.clamp(0.0, 1.0);

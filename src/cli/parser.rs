@@ -9,6 +9,7 @@ pub enum OutputFormat {
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
 pub enum McpTransportArg {
+    StreamableHttp,
     Sse,
     Stdio,
 }
@@ -66,8 +67,16 @@ pub enum Commands {
         #[arg(long, value_name = "ENV")]
         env: Option<String>,
     },
-    /// Statically parse and compile a YAML test plan without executing it
+    /// Validate a YAML test plan and optionally check live connections
     Validate {
+        /// Check live connections and authentication without running scenario operations
+        #[arg(long)]
+        probe: bool,
+
+        /// Timeout for each live check, including credential resolution (default 5s)
+        #[arg(long, requires = "probe", value_name = "DURATION")]
+        probe_timeout: Option<String>,
+
         /// Path to the YAML test plan
         #[arg(short, long, value_name = "FILE")]
         plan: PathBuf,
@@ -82,15 +91,15 @@ pub enum Commands {
     },
     /// Start the Evento MCP Server for AI agent workflows
     Mcp {
-        /// Transport mode: sse or stdio
-        #[arg(short, long, value_enum, default_value_t = McpTransportArg::Sse)]
+        /// Transport mode: streamable-http, sse (legacy alias), or stdio
+        #[arg(short, long, value_enum, default_value_t = McpTransportArg::StreamableHttp)]
         transport: McpTransportArg,
 
-        /// Host interface for SSE transport
+        /// Host interface for HTTP transports
         #[arg(long, default_value = "0.0.0.0")]
         host: String,
 
-        /// Port for SSE transport
+        /// Port for HTTP transports
         #[arg(short, long, default_value_t = 8090)]
         port: u16,
 
@@ -102,11 +111,11 @@ pub enum Commands {
         #[arg(long, value_name = "DIR")]
         data_dir: Option<PathBuf>,
 
-        /// Bearer auth token for remote server or authenticated SSE mode (overrides EVENTO_AUTH_TOKEN)
+        /// Bearer auth token for remote server or authenticated HTTP mode (overrides EVENTO_AUTH_TOKEN)
         #[arg(long, value_name = "TOKEN")]
         auth_token: Option<String>,
     },
-    /// Start the Evento Server (Admin UI, REST API, Simulator, and optional MCP SSE)
+    /// Start the Evento Server (Admin UI, REST API, Simulator, and optional MCP HTTP)
     Server {
         /// Host address to bind
         #[arg(long, default_value = "0.0.0.0")]
@@ -116,11 +125,11 @@ pub enum Commands {
         #[arg(short, long, default_value_t = 8080)]
         port: u16,
 
-        /// Port to run the embedded MCP SSE server on
+        /// Port to run the embedded MCP HTTP server on
         #[arg(long, default_value_t = 8090)]
         mcp_port: u16,
 
-        /// Disable the embedded MCP SSE server
+        /// Disable the embedded MCP HTTP server
         #[arg(long, default_value_t = false)]
         no_mcp: bool,
 

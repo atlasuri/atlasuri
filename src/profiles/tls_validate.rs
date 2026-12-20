@@ -6,7 +6,7 @@ use std::io::BufReader;
 use x509_parser::prelude::*;
 
 /// Resolved PEM byte buffers and connection flags derived from a [`TlsProfile`].
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Hash, PartialEq, Eq)]
 pub struct ResolvedTlsMaterial {
     pub ca_pem: Option<Vec<u8>>,
     pub client_cert_pem: Option<Vec<u8>>,
@@ -378,6 +378,16 @@ pub fn build_reqwest_client_with_cookie_store<C>(
 where
     C: reqwest::cookie::CookieStore + 'static,
 {
+    http_client(cookie_store, tls, max_idle_per_host, timeout, true)
+}
+
+pub(crate) fn http_client<C: reqwest::cookie::CookieStore + 'static>(
+    cookie_store: Option<std::sync::Arc<C>>,
+    tls: Option<&ResolvedTlsMaterial>,
+    max_idle_per_host: Option<usize>,
+    timeout: Option<std::time::Duration>,
+    redirects: bool,
+) -> Result<reqwest::Client, ProfileError> {
     crate::telemetry::ensure_rustls_crypto_provider();
     let effective_timeout = timeout.unwrap_or_else(|| std::time::Duration::from_secs(30));
     let mut builder = reqwest::Client::builder()
@@ -386,6 +396,9 @@ where
         .timeout(effective_timeout)
         .no_proxy();
 
+    if !redirects {
+        builder = builder.redirect(reqwest::redirect::Policy::none());
+    }
     if let Some(store) = cookie_store {
         builder = builder.cookie_provider(store);
     }

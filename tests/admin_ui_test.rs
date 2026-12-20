@@ -77,6 +77,146 @@ fn create_mock_state(
 }
 
 #[actix_web::test]
+async fn validation_diagnostics_match_mcp_and_rest() {
+    let (state, _temp) = create_mock_state(10, 500);
+    let backend = evento::mcp::server::McpBackend::Embedded {
+        store: state.store.clone(),
+        profiles: state.profiles.clone(),
+        testcases: state.testcases.clone(),
+        limiter: state.limiter.clone(),
+        prometheus: None,
+    };
+    let app =
+        test::init_service(App::new().app_data(state).configure(configure_admin_routes)).await;
+    for yaml in [
+        "test: bad\nconfig: {virtual_user: 2}\nscenario:\n  - name: s\n    protocol: http\n",
+        "test: missing\nconfig: {connection: missing}\nscenario:\n  - name: s\n    protocol: http\n",
+        "test: planned\nconfig: {mode: realtime}\nscenario:\n  - name: s\n    protocol: http\n    runtime: python\n",
+    ] {
+        let req = test::TestRequest::post()
+            .uri("/api/v1/tests/validate")
+            .set_json(serde_json::json!({"yaml_content": yaml}))
+            .to_request();
+        let rest: Value = test::read_body_json(test::call_service(&app, req).await).await;
+        let args = [("yaml_content".to_string(), Value::String(yaml.to_string()))]
+            .into_iter()
+            .collect();
+        let mcp: Value =
+            serde_json::from_str(&backend.handle_tool("validate_dsl", &args).await).unwrap();
+        assert_eq!(rest, mcp);
+    }
+}
+
+#[actix_web::test]
+async fn rest_and_remote_mcp_forward_live_validation_options() {
+    let (state, _temp) = create_mock_state(10, 500);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = actix_web::HttpServer::new(move || {
+        App::new()
+            .app_data(state.clone())
+            .route(
+                "/ready",
+                web::head().to(|| async { actix_web::HttpResponse::Ok().finish() }),
+            )
+            .configure(configure_admin_routes)
+    })
+    .workers(1)
+    .listen(listener)
+    .unwrap()
+    .run();
+    let handle = server.handle();
+    tokio::spawn(server);
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let backend = evento::mcp::server::McpBackend::Remote {
+        server_url: format!("http://{addr}"),
+        client,
+    };
+    let yaml = format!(
+        "test: remote.probe\nconfig: {{mock_strategy: disabled}}\nscenario:\n  - name: service\n    protocol: http\n    endpoint: http://{addr}/ready\n"
+    );
+    for (duration, valid) in [("1s", true), ("0s", false)] {
+        let args = [
+            ("yaml_content".to_owned(), Value::String(yaml.clone())),
+            ("probe".to_owned(), Value::Bool(true)),
+            ("probe_timeout".to_owned(), Value::String(duration.into())),
+        ]
+        .into_iter()
+        .collect();
+        let report: Value =
+            serde_json::from_str(&backend.handle_tool("validate_dsl", &args).await).unwrap();
+        assert_eq!(report["valid"], valid, "{report}");
+        if valid {
+            assert_eq!(report["probes"][0]["detail"], "HTTP HEAD returned 200");
+        }
+    }
+    handle.stop(false).await;
+}
+
+#[actix_web::test]
+async fn observe_warning_is_returned_on_validation_and_submission() {
+    let (state, _temp) = create_mock_state(10, 500);
+    let backend = evento::mcp::server::McpBackend::Embedded {
+        store: state.store.clone(),
+        profiles: state.profiles.clone(),
+        testcases: state.testcases.clone(),
+        limiter: state.limiter.clone(),
+        prometheus: None,
+    };
+    let app =
+        test::init_service(App::new().app_data(state).configure(configure_admin_routes)).await;
+    let yaml = "test: warning.api\nconfig: {virtual_users: 2, mock_strategy: required}\nscenario:\n  - name: watch\n    protocol: kafka\n    mode: observe\n    topic: orders\n    within: 1s\n";
+    let mut run_id = String::new();
+    for path in ["/api/v1/tests/validate", "/api/v1/tests/run"] {
+        let req = test::TestRequest::post()
+            .uri(path)
+            .set_json(serde_json::json!({"yaml_content": yaml}))
+            .to_request();
+        let response = test::call_service(&app, req).await;
+        assert!(
+            response.status().is_success(),
+            "{path}: {}",
+            response.status()
+        );
+        let body: Value = test::read_body_json(response).await;
+        assert_eq!(
+            body["warnings"][0]["code"], "observe_skipped_in_load_test",
+            "{body}"
+        );
+        assert_eq!(body["warnings"][0]["step"], "watch");
+        if path.ends_with("/run") {
+            run_id = body["run_id"].as_str().unwrap().to_string();
+        }
+    }
+    let replay = test::TestRequest::post()
+        .uri(&format!("/api/v1/tests/runs/{run_id}/replay"))
+        .set_json(serde_json::json!({"config": {"virtual_users": 1}}))
+        .to_request();
+    let response = test::call_service(&app, replay).await;
+    assert!(response.status().is_success(), "{}", response.status());
+    let replayed: Value = test::read_body_json(response).await;
+    let req = test::TestRequest::get()
+        .uri(&format!(
+            "/api/v1/tests/runs/{}",
+            replayed["run_id"].as_str().unwrap()
+        ))
+        .to_request();
+    let body: Value = test::read_body_json(test::call_service(&app, req).await).await;
+    assert_eq!(body["plan"]["skip_observe"], false);
+    assert!(body["plan"]["warnings"].is_null());
+    let args = [("yaml_content".to_string(), Value::String(yaml.to_string()))]
+        .into_iter()
+        .collect();
+    for tool in ["validate_dsl", "run_test"] {
+        let body: Value = serde_json::from_str(&backend.handle_tool(tool, &args).await).unwrap();
+        assert_eq!(
+            body["warnings"][0]["code"], "observe_skipped_in_load_test",
+            "{body}"
+        );
+    }
+}
+
+#[actix_web::test]
 async fn test_admin_ui_html_components() {
     let (state, _temp) = create_mock_state(10, 500);
     let app =

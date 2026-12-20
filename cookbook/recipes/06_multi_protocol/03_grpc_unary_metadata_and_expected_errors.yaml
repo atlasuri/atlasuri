@@ -14,10 +14,22 @@ config:
       x-client-suite: "cookbook-ch6"
 
 scenario:
+  - name: accept_empty_response
+    description: Accept HTTP 204 with no payload when expect_response is omitted
+    protocol: http
+    endpoint: https://example.test/no-content
+    mock:
+      response:
+        status: 204
+    validate:
+      - response.ok
+      - response.status == 204
+
   - name: call_dummy_unary
-    description: Invoke grpcbin.GRPCBin/DummyUnary with proto file schema and assert status == 0
+    description: Require a reply from grpcbin.GRPCBin/DummyUnary and check protocol success
     protocol: grpc
     service: grpcbin.GRPCBin/DummyUnary
+    expect_response: true
     message:
       f_string: "order-check-42"
       f_int32: 42
@@ -26,10 +38,13 @@ scenario:
       echoed_string: json.fString
       echoed_int: json.fInt32
     validate:
-      - response.status == 0
+      - response.ok
       - json.fString == "order-check-42"
       - json.fInt32 == 42
       - json.fBool == true
+    track_metric:
+      name: unary_reply_ok
+      value: response.ok
 
   - name: verify_merged_metadata
     description: Merge step-level metadata on top of config.grpc.metadata via HeadersUnary
@@ -55,6 +70,7 @@ scenario:
       grpc_err_status: json.grpc_status
       grpc_err_msg: json.message
     validate:
+      - '!response.ok'
       - response.status == 5
       - json.grpc_code == 5
       - json.grpc_status == "NotFound"

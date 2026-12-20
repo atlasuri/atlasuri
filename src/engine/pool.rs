@@ -1,3 +1,6 @@
+use super::connector_common::{
+    PoolKey, TlsFingerprint, build_rustls_client_config, connect_grpc, fingerprint,
+};
 use crate::dsl::dsl_parser::Step;
 use crate::engine::config::parse_duration;
 use crate::engine::context::{ResettableCookieJar, TaskLocalCookieStore, proxy_env_fingerprint};
@@ -10,13 +13,13 @@ use anyhow::{Result, anyhow};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use simple_ldap::LdapConfig;
-use simple_ldap::ldap3::LdapConnSettings;
+
 use simple_ldap::pool::{Pool as LdapPool, build_connection_pool};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::str::FromStr as _;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
@@ -132,7 +135,7 @@ impl std::fmt::Debug for ResolvedHttpAuth {
     }
 }
 
-type SlotMap<V> = RwLock<HashMap<String, Arc<Mutex<Option<V>>>>>;
+type SlotMap<V> = RwLock<HashMap<PoolKey, Arc<Mutex<Option<V>>>>>;
 
 /// Returns true if `raw` looks like a profile identifier rather than an inline URI/host:port/template.
 #[must_use]
@@ -154,7 +157,8 @@ pub struct PoolManager {
     pub strict_variables: bool,
     pub resolver: Arc<CompositeSecretResolver>,
     pub oauth_cache: Arc<OAuthTokenCache>,
-    http_semaphores: RwLock<HashMap<String, Arc<Semaphore>>>,
+    closed: AtomicBool,
+    http_semaphores: RwLock<HashMap<PoolKey, Arc<Semaphore>>>,
     http_clients: SlotMap<reqwest::Client>,
     postgres_pools: SlotMap<sqlx::PgPool>,
     grpc_channels: SlotMap<GrpcChannelRing>,
@@ -185,21 +189,31 @@ impl GrpcChannelRing {
     }
 }
 
-fn slot_for<V>(map: &SlotMap<V>, key: &str) -> Arc<Mutex<Option<V>>> {
-    if let Ok(guard) = map.read()
-        && let Some(slot) = guard.get(key)
-    {
-        return Arc::clone(slot);
-    }
-    let mut guard = map.write().unwrap_or_else(|e| e.into_inner());
-    Arc::clone(
-        guard
-            .entry(key.to_string())
-            .or_insert_with(|| Arc::new(Mutex::new(None))),
-    )
+fn drain<V>(map: &SlotMap<V>) -> Vec<Arc<Mutex<Option<V>>>> {
+    map.write()
+        .unwrap_or_else(|e| e.into_inner())
+        .drain()
+        .map(|(_, v)| v)
+        .collect()
 }
 
 impl PoolManager {
+    fn slot_for<V>(&self, map: &SlotMap<V>, key: PoolKey) -> Result<Arc<Mutex<Option<V>>>> {
+        if let Some(slot) = map.read().unwrap_or_else(|e| e.into_inner()).get(&key) {
+            anyhow::ensure!(
+                !self.closed.load(Ordering::Acquire),
+                "pool manager is shut down"
+            );
+            return Ok(slot.clone());
+        }
+        let mut slots = map.write().unwrap_or_else(|e| e.into_inner());
+        anyhow::ensure!(
+            !self.closed.load(Ordering::Acquire),
+            "pool manager is shut down"
+        );
+        Ok(slots.entry(key).or_default().clone())
+    }
+
     /// Creates a new `PoolManager` scoped to `scope` and environment `env`.
     #[must_use]
     pub fn new(scope: PoolScope, env: String, registry: Arc<ProfileRegistry>) -> Self {
@@ -211,6 +225,7 @@ impl PoolManager {
             strict_variables: false,
             resolver: Arc::new(CompositeSecretResolver::with_defaults()),
             oauth_cache: Arc::new(OAuthTokenCache::new()),
+            closed: AtomicBool::new(false),
             http_semaphores: RwLock::new(HashMap::new()),
             http_clients: RwLock::new(HashMap::new()),
             postgres_pools: RwLock::new(HashMap::new()),
@@ -404,7 +419,12 @@ impl PoolManager {
         let Some(max_conns) = pool.max_connections else {
             return Ok(None);
         };
-        let key = format!("{}:{}:{}", conn_prof.env, conn_prof.name, conn_prof.version);
+        let key = PoolKey::HttpLimit(fingerprint((
+            &conn_prof.env,
+            &conn_prof.name,
+            conn_prof.version,
+            pool,
+        )));
         let sem = {
             let read_guard = self
                 .http_semaphores
@@ -418,6 +438,10 @@ impl PoolManager {
                     .http_semaphores
                     .write()
                     .unwrap_or_else(|e| e.into_inner());
+                anyhow::ensure!(
+                    !self.closed.load(Ordering::Acquire),
+                    "pool manager is shut down"
+                );
                 Arc::clone(
                     write_guard
                         .entry(key)
@@ -463,7 +487,7 @@ impl PoolManager {
         cookie_mode: HttpCookieMode,
     ) -> Result<reqwest::Client> {
         let key = http_client_cache_key(tls, pool, timeout, cookie_mode);
-        let slot = slot_for(&self.http_clients, &key);
+        let slot = self.slot_for(&self.http_clients, key)?;
         let mut guard = slot.lock().await;
         if let Some(client) = guard.as_ref() {
             return Ok(client.clone());
@@ -650,108 +674,84 @@ impl PoolManager {
         inline_tls: Option<&crate::dsl::dsl_parser::GrpcTlsConfig>,
         pool: Option<&PoolConfig>,
     ) -> Result<tonic::transport::Channel> {
-        crate::telemetry::ensure_rustls_crypto_provider();
-        let has_tls = tls_profile.is_some() || inline_tls.is_some();
-        let normalized = if endpoint.starts_with("http://") || endpoint.starts_with("https://") {
-            endpoint.to_string()
-        } else if has_tls {
-            format!("https://{endpoint}")
+        self.grpc_channel(endpoint, tls_profile, inline_tls, pool, None)
+            .await
+    }
+
+    pub(crate) async fn grpc_channel(
+        &self,
+        endpoint: &str,
+        tls_profile: Option<&StoredProfile<TlsProfile>>,
+        inline_tls: Option<&crate::dsl::dsl_parser::GrpcTlsConfig>,
+        pool: Option<&PoolConfig>,
+        timeout: Option<Duration>,
+    ) -> Result<tonic::transport::Channel> {
+        let material = if let Some(tp) = tls_profile {
+            Some(tp.spec.load_resolved_material(&self.resolver).await?)
+        } else if let Some(it) = inline_tls {
+            anyhow::ensure!(
+                it.client_cert.is_some() == it.client_key.is_some(),
+                "gRPC mTLS requires both tls.client_cert and tls.client_key"
+            );
+            async fn read(field: &str, path: &Option<String>) -> Result<Option<Vec<u8>>> {
+                let Some(path) = path else { return Ok(None) };
+                Ok(Some(tokio::fs::read(path).await.map_err(|e| {
+                    anyhow!("Failed to read gRPC tls.{field} '{path}': {e}")
+                })?))
+            }
+            Some(crate::profiles::ResolvedTlsMaterial {
+                ca_pem: read("ca_cert", &it.ca_cert).await?,
+                client_cert_pem: read("client_cert", &it.client_cert).await?,
+                client_key_pem: read("client_key", &it.client_key).await?,
+                domain_name: it.domain_name.clone(),
+                ..Default::default()
+            })
+        } else if endpoint.starts_with("https://") {
+            Some(Default::default())
         } else {
-            format!("http://{endpoint}")
+            None
         };
-
+        let uri: tonic::codegen::http::Uri = if endpoint.contains("://") {
+            endpoint.parse()?
+        } else {
+            format!(
+                "{}://{endpoint}",
+                if material.is_some() { "https" } else { "http" }
+            )
+            .parse()?
+        };
         let channel_count = pool.and_then(|p| p.channels).unwrap_or(1).max(1);
-        let cache_key = match (tls_profile, inline_tls) {
-            (Some(tp), _) => format!(
-                "{}|tls={}:{}:{}|ch={}",
-                normalized, tp.env, tp.name, tp.version, channel_count
-            ),
-            (None, Some(it)) => format!(
-                "{}|ca={}|cert={}|key={}|domain={}|ch={}",
-                normalized,
-                it.ca_cert.as_deref().unwrap_or(""),
-                it.client_cert.as_deref().unwrap_or(""),
-                it.client_key.as_deref().unwrap_or(""),
-                it.domain_name.as_deref().unwrap_or(""),
-                channel_count
-            ),
-            (None, None) => format!("{normalized}|ch={channel_count}"),
+        let connect = pool
+            .and_then(|p| p.acquire_timeout.as_deref())
+            .and_then(parse_duration)
+            .or(timeout)
+            .unwrap_or(Duration::from_secs(10));
+        let timeout = timeout.unwrap_or(Duration::from_secs(30));
+        let key = PoolKey::Grpc {
+            endpoint: fingerprint(&uri),
+            tls: material.as_ref().map(Into::into),
+            channels: channel_count,
+            connect,
+            timeout,
         };
-
-        let slot = slot_for(&self.grpc_channels, &cache_key);
+        let slot = self.slot_for(&self.grpc_channels, key)?;
         let mut guard = slot.lock().await;
         if let Some(ring) = guard.as_ref() {
             return Ok(ring.pick());
         }
-
-        let resolved_tls = if let Some(tp) = tls_profile {
-            Some(tp.spec.load_resolved_material(&self.resolver).await?)
-        } else if let Some(it) = inline_tls {
-            if it.client_cert.is_some() != it.client_key.is_some() {
-                anyhow::bail!("gRPC mTLS requires both tls.client_cert and tls.client_key");
-            }
-            let ca_pem = match &it.ca_cert {
-                Some(p) => Some(tokio::fs::read(p).await.map_err(|e| {
-                    anyhow::anyhow!("Failed to read gRPC tls.ca_cert '{}': {}", p, e)
-                })?),
-                None => None,
-            };
-            let (client_cert_pem, client_key_pem) = match (&it.client_cert, &it.client_key) {
-                (Some(cert_p), Some(key_p)) => {
-                    let cert = tokio::fs::read(cert_p).await.map_err(|e| {
-                        anyhow::anyhow!("Failed to read gRPC tls.client_cert '{}': {}", cert_p, e)
-                    })?;
-                    let key = tokio::fs::read(key_p).await.map_err(|e| {
-                        anyhow::anyhow!("Failed to read gRPC tls.client_key '{}': {}", key_p, e)
-                    })?;
-                    (Some(cert), Some(key))
-                }
-                _ => (None, None),
-            };
-            Some(crate::profiles::ResolvedTlsMaterial {
-                ca_pem,
-                client_cert_pem,
-                client_key_pem,
-                domain_name: it.domain_name.clone(),
-                insecure_skip_verify: false,
-                starttls: false,
-            })
+        let config = if let Some(mat) = &material {
+            anyhow::ensure!(!mat.starttls, "gRPC does not support STARTTLS");
+            let mut config = build_rustls_client_config(mat)?;
+            config.alpn_protocols = vec![b"h2".to_vec()];
+            Some(Arc::new(config))
         } else {
             None
         };
-
-        let mut channels = Vec::with_capacity(channel_count);
+        let domain = material.as_ref().and_then(|m| m.domain_name.as_deref());
+        let mut channels = Vec::new();
         for _ in 0..channel_count {
-            let mut ep = tonic::transport::Endpoint::from_shared(normalized.clone())?
-                .connect_timeout(Duration::from_secs(10))
-                .timeout(Duration::from_secs(30));
-
-            if let Some(mat) = &resolved_tls {
-                let mut tls_cfg = tonic::transport::ClientTlsConfig::new();
-                if let Some(ca_pem) = &mat.ca_pem {
-                    tls_cfg = tls_cfg
-                        .ca_certificate(tonic::transport::Certificate::from_pem(ca_pem.clone()));
-                } else {
-                    tls_cfg = tls_cfg.with_enabled_roots();
-                }
-                if let (Some(cert_pem), Some(key_pem)) = (&mat.client_cert_pem, &mat.client_key_pem)
-                {
-                    tls_cfg = tls_cfg.identity(tonic::transport::Identity::from_pem(
-                        cert_pem.clone(),
-                        key_pem.clone(),
-                    ));
-                }
-                if let Some(dom) = &mat.domain_name {
-                    tls_cfg = tls_cfg.domain_name(dom.clone());
-                }
-                ep = ep.tls_config(tls_cfg)?;
-            } else if normalized.starts_with("https://") {
-                let tls_cfg = tonic::transport::ClientTlsConfig::new().with_enabled_roots();
-                ep = ep.tls_config(tls_cfg)?;
-            }
-
-            let channel = ep.connect().await?;
-            channels.push(channel);
+            channels
+                .push(connect_grpc(uri.clone(), config.clone(), domain, connect, timeout).await?);
         }
 
         let ring = GrpcChannelRing {
@@ -772,36 +772,11 @@ impl PoolManager {
         tls: Option<&StoredProfile<TlsProfile>>,
     ) -> Result<sqlx::PgPool> {
         crate::telemetry::ensure_rustls_crypto_provider();
-        let cache_key = match conn_profile {
-            Some(cp) => format!(
-                "conn:{}:{}:{}|url={}|host={}:{}|db={}|tls={}",
-                cp.env,
-                cp.name,
-                cp.version,
-                cp.spec.url.as_deref().unwrap_or(""),
-                cp.spec.host.as_deref().unwrap_or(""),
-                cp.spec.port.unwrap_or(0),
-                cp.spec.database.as_deref().unwrap_or(""),
-                tls.map(|t| format!("{}:{}:{}", t.env, t.name, t.version))
-                    .unwrap_or_default()
-            ),
-            None => format!(
-                "url:{}|tls={}",
-                raw_url.unwrap_or(""),
-                tls.map(|t| format!("{}:{}:{}", t.env, t.name, t.version))
-                    .unwrap_or_default()
-            ),
-        };
-
-        let slot = slot_for(&self.postgres_pools, &cache_key);
-        let mut guard = slot.lock().await;
-        if let Some(pool) = guard.as_ref() {
-            return Ok(pool.clone());
-        }
-
+        let mut url_identity = None;
         let mut opts = if let Some(cp) = conn_profile {
             if let Some(url_raw) = cp.spec.url.as_deref().filter(|s| !s.trim().is_empty()) {
                 let resolved_url = self.resolver.resolve_str(url_raw).await?;
+                url_identity = Some(fingerprint(&resolved_url));
                 PgConnectOptions::from_str(&resolved_url)?
             } else {
                 let mut o = PgConnectOptions::new();
@@ -818,35 +793,60 @@ impl PoolManager {
             }
         } else if let Some(url_raw) = raw_url {
             let resolved_url = self.resolver.resolve_str(url_raw).await?;
+            url_identity = Some(fingerprint(&resolved_url));
             PgConnectOptions::from_str(&resolved_url)?
         } else {
             return Err(anyhow!("Postgres step requires a connection or URL"));
         };
 
+        let mut auth_key = None;
         if let Some(auth_src) = auth {
-            let resolved_auth = self.resolver.resolve_auth(auth_src.spec()).await?;
-            match resolved_auth {
+            match self.resolver.resolve_auth(auth_src.spec()).await? {
                 AuthProfile::Credentials { username, password }
                 | AuthProfile::Basic { username, password } => {
+                    auth_key = Some(fingerprint((
+                        auth_src.token_cache_key(),
+                        &username,
+                        &password,
+                    )));
                     opts = opts.username(&username).password(&password);
                 }
-                other => {
-                    return Err(anyhow!(
-                        "Postgres connection requires 'credentials' or 'basic' auth profile, found {:?}",
-                        other
-                    ));
-                }
+                _ => anyhow::bail!(
+                    "Postgres connection requires 'credentials' or 'basic' auth profile"
+                ),
             }
         }
-
-        if let Some(tls_prof) = tls {
-            let mat = tls_prof.spec.load_resolved_material(&self.resolver).await?;
-            if mat.insecure_skip_verify {
-                opts = opts.ssl_mode(PgSslMode::Require);
-            } else if let Some(ca_pem) = mat.ca_pem {
-                opts = opts
-                    .ssl_mode(PgSslMode::VerifyCa)
-                    .ssl_root_cert_from_pem(ca_pem);
+        let material = match tls {
+            Some(t) => Some(t.spec.load_resolved_material(&self.resolver).await?),
+            None => None,
+        };
+        let pool_cfg = conn_profile.and_then(|c| c.spec.pool.as_ref());
+        let key = PoolKey::Postgres {
+            endpoint: fingerprint((
+                conn_profile.map(|c| (&c.env, &c.name, c.version)),
+                url_identity,
+                opts.get_host(),
+                opts.get_port(),
+                opts.get_database(),
+                opts.get_username(),
+            )),
+            auth: auth_key,
+            tls: material.as_ref().map(Into::into),
+            pool: pool_cfg.cloned(),
+        };
+        let slot = self.slot_for(&self.postgres_pools, key)?;
+        let mut guard = slot.lock().await;
+        if let Some(pool) = guard.as_ref() {
+            return Ok(pool.clone());
+        }
+        if let Some(mat) = material {
+            opts = opts.ssl_mode(if mat.insecure_skip_verify {
+                PgSslMode::Require
+            } else {
+                PgSslMode::VerifyFull
+            });
+            if let Some(ca_pem) = mat.ca_pem {
+                opts = opts.ssl_root_cert_from_pem(ca_pem);
             }
             if let (Some(cert_pem), Some(key_pem)) = (mat.client_cert_pem, mat.client_key_pem) {
                 opts = opts
@@ -854,8 +854,6 @@ impl PoolManager {
                     .ssl_client_key_from_pem(&key_pem);
             }
         }
-
-        let pool_cfg = conn_profile.and_then(|c| c.spec.pool.as_ref());
         let max_conns = pool_cfg.and_then(|p| p.max_connections).unwrap_or(5).max(1);
         let acquire_timeout = pool_cfg
             .and_then(|p| p.acquire_timeout.as_deref())
@@ -877,30 +875,31 @@ impl PoolManager {
     }
 
     /// Acquires a worker-shared `simple-ldap` `deadpool` pool.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn get_ldap_pool(
+    pub(crate) async fn get_ldap_pool(
         &self,
-        cache_key: &str,
         url: &url::Url,
-        conn_settings: LdapConnSettings,
-        bind_dn: &str,
-        bind_password: &str,
-        pool_size: usize,
+        settings: &super::ldap::LdapSettings,
     ) -> Result<LdapPool> {
-        crate::telemetry::ensure_rustls_crypto_provider();
-        let slot = slot_for(&self.ldap_pools, cache_key);
+        let key = PoolKey::Ldap {
+            endpoint: fingerprint(url.as_str()),
+            bind: fingerprint((&settings.bind_dn, &settings.bind_password)),
+            tls: TlsFingerprint::from(&settings.tls),
+            size: settings.pool_size,
+            timeout: settings.timeout,
+        };
+        let slot = self.slot_for(&self.ldap_pools, key)?;
         let mut guard = slot.lock().await;
         if let Some(pool) = guard.as_ref() {
             return Ok(pool.clone());
         }
 
-        let size = NonZeroUsize::new(pool_size.max(1))
+        let size = NonZeroUsize::new(settings.pool_size.max(1))
             .ok_or_else(|| anyhow!("LDAP pool_size must be at least 1"))?;
         let pool_cfg = LdapConfig {
             ldap_url: url.clone(),
-            bind_dn: bind_dn.to_string(),
-            bind_password: bind_password.to_string(),
-            connection_settings: Some(conn_settings),
+            bind_dn: settings.bind_dn.clone(),
+            bind_password: settings.bind_password.clone(),
+            connection_settings: Some(super::ldap::build_conn_settings(settings)?),
         };
         let pool = build_connection_pool(pool_cfg, size)
             .await
@@ -912,10 +911,10 @@ impl PoolManager {
     pub(crate) async fn kafka_client(
         &self,
         client: super::kafka_client::KafkaClient,
-    ) -> Arc<super::kafka_client::KafkaClient> {
-        let slot = slot_for(&self.kafka_clients, &client.cache_key);
+    ) -> Result<Arc<super::kafka_client::KafkaClient>> {
+        let slot = self.slot_for(&self.kafka_clients, client.cache_key.clone())?;
         let mut guard = slot.lock().await;
-        Arc::clone(guard.get_or_insert_with(|| Arc::new(client)))
+        Ok(Arc::clone(guard.get_or_insert_with(|| Arc::new(client))))
     }
 
     /// Acquires a worker-shared `scylla::Session` for Cassandra nodes/keyspace/credentials.
@@ -924,22 +923,97 @@ impl PoolManager {
         nodes: &[String],
         keyspace: Option<&str>,
         credentials: Option<(String, String)>,
+        tls: Option<&crate::profiles::TlsProfile>,
     ) -> Result<Arc<scylla::Session>> {
         let mut sorted = nodes.to_vec();
         sorted.sort();
-        let cache_key = format!(
-            "{}|ks={}|user={}",
-            sorted.join(","),
-            keyspace.unwrap_or(""),
-            credentials.as_ref().map(|(u, _)| u.as_str()).unwrap_or("")
-        );
-        let slot = slot_for(&self.cassandra_sessions, &cache_key);
+
+        let material = match tls {
+            Some(profile) => Some(profile.load_resolved_material(&self.resolver).await?),
+            None => None,
+        };
+        let key = PoolKey::Cassandra {
+            endpoint: fingerprint((sorted, keyspace)),
+            auth: fingerprint(&credentials),
+            tls: material.as_ref().map(Into::into),
+        };
+        let slot = self.slot_for(&self.cassandra_sessions, key)?;
         let mut guard = slot.lock().await;
         if let Some(session) = guard.as_ref() {
             return Ok(Arc::clone(session));
         }
 
         let mut builder = scylla::SessionBuilder::new().known_nodes(nodes);
+        if let Some(material) = material {
+            use openssl::{
+                pkey::PKey,
+                ssl::{SslContextBuilder, SslMethod, SslVerifyMode},
+                x509::X509,
+            };
+            anyhow::ensure!(!material.starttls, "Cassandra does not support STARTTLS");
+            let mut ssl = SslContextBuilder::new(SslMethod::tls_client())?;
+            ssl.set_default_verify_paths()?;
+            if let Some(ca) = &material.ca_pem {
+                let certs = X509::stack_from_pem(ca)?;
+                anyhow::ensure!(!certs.is_empty(), "empty Cassandra CA certificate");
+                for cert in certs {
+                    ssl.cert_store_mut().add_cert(cert)?;
+                }
+            }
+            anyhow::ensure!(
+                material.client_cert_pem.is_some() == material.client_key_pem.is_some(),
+                "Cassandra TLS requires both client certificate and key"
+            );
+            if let (Some(cert), Some(key)) = (&material.client_cert_pem, &material.client_key_pem) {
+                let mut chain = X509::stack_from_pem(cert)?.into_iter();
+                let cert = chain
+                    .next()
+                    .ok_or_else(|| anyhow!("empty client certificate"))?;
+                ssl.set_certificate(&cert)?;
+                for cert in chain {
+                    ssl.add_extra_chain_cert(cert)?;
+                }
+                let key = PKey::private_key_from_pem(key)?;
+                ssl.set_private_key(&key)?;
+                ssl.check_private_key()?;
+            }
+            let server_name = material.domain_name.clone().unwrap_or_else(|| {
+                let node = nodes.first().map(String::as_str).unwrap_or("");
+                node.parse::<std::net::SocketAddr>()
+                    .map(|a| a.ip().to_string())
+                    .unwrap_or_else(|_| {
+                        node.rsplit_once(':')
+                            .map_or(node, |(host, _)| host)
+                            .trim_matches(['[', ']'])
+                            .to_string()
+                    })
+            });
+            anyhow::ensure!(
+                !server_name.is_empty(),
+                "Cassandra TLS requires a certificate name"
+            );
+            if material.domain_name.is_none() {
+                anyhow::ensure!(
+                    nodes.len() == 1,
+                    "Cassandra TLS with multiple nodes requires tls_profile.domain_name"
+                );
+            }
+            if material.insecure_skip_verify {
+                tracing::warn!("Cassandra TLS certificate verification disabled");
+                ssl.set_verify(SslVerifyMode::NONE);
+            } else {
+                ssl.set_verify(SslVerifyMode::PEER);
+                let param = ssl.verify_param_mut();
+                if let Ok(ip) = server_name.parse() {
+                    param.set_ip(ip)?;
+                } else {
+                    param.set_host(&server_name)?;
+                }
+            }
+            builder = builder
+                .ssl_context(Some(ssl.build()))
+                .ssl_server_name(Some(server_name));
+        }
         if let Some(ks) = keyspace.filter(|s| !s.trim().is_empty()) {
             builder = builder.use_keyspace(ks, false);
         }
@@ -954,51 +1028,57 @@ impl PoolManager {
 
     /// Closes pooled connections and clears caches on run teardown.
     pub async fn shutdown(&self) {
-        let pg_slots: Vec<Arc<Mutex<Option<sqlx::PgPool>>>> = {
-            let mut guard = self
-                .postgres_pools
-                .write()
-                .unwrap_or_else(|e| e.into_inner());
-            guard.drain().map(|(_, v)| v).collect()
+        self.closed.store(true, Ordering::Release);
+        self.oauth_cache.clear();
+        for (_, sem) in self
+            .http_semaphores
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain()
+        {
+            sem.close();
+        }
+        // Drivers without an explicit close operation release sockets on last drop.
+        drop(drain(&self.http_clients));
+        drop(drain(&self.grpc_channels));
+        drop(drain(&self.cassandra_sessions));
+        let ldap = drain(&self.ldap_pools);
+        let pg = drain(&self.postgres_pools);
+        let kafka = drain(&self.kafka_clients);
+        let cleanup = async {
+            let ldap = futures_util::future::join_all(ldap.into_iter().map(|slot| async move {
+                if let Some(pool) = slot.lock().await.take() {
+                    pool.close();
+                }
+            }));
+            let pg = futures_util::future::join_all(pg.into_iter().map(|slot| async move {
+                if let Some(pool) = slot.lock().await.take() {
+                    pool.close().await;
+                }
+            }));
+            let kafka = futures_util::future::join_all(kafka.into_iter().map(|slot| async move {
+                if let Some(client) = slot.lock().await.take() {
+                    let _ = tokio::task::spawn_blocking(move || client.shutdown()).await;
+                }
+            }));
+            tokio::join!(ldap, pg, kafka);
         };
-        for slot in pg_slots {
-            if let Some(pool) = slot.lock().await.take() {
-                pool.close().await;
-            }
-        }
-
-        if let Ok(mut g) = self.http_clients.write() {
-            g.clear();
-        }
-        if let Ok(mut g) = self.http_semaphores.write() {
-            g.clear();
-        }
-        if let Ok(mut g) = self.grpc_channels.write() {
-            g.clear();
-        }
-        if let Ok(mut g) = self.ldap_pools.write() {
-            g.clear();
-        }
-        if let Ok(mut g) = self.kafka_clients.write() {
-            g.clear();
-        }
-        if let Ok(mut g) = self.cassandra_sessions.write() {
-            g.clear();
+        if tokio::time::timeout(Duration::from_secs(5), cleanup)
+            .await
+            .is_err()
+        {
+            tracing::warn!("Pool shutdown exceeded five seconds");
         }
     }
 }
 
-static DEFAULT_SHARED_HTTP_CLIENTS: std::sync::OnceLock<RwLock<HashMap<String, reqwest::Client>>> =
+static DEFAULT_SHARED_HTTP_CLIENTS: std::sync::OnceLock<RwLock<HashMap<PoolKey, reqwest::Client>>> =
     std::sync::OnceLock::new();
 
 /// Returns a process-shared default `reqwest::Client` keyed by `(cookie_mode, proxy_env)`
 /// for HTTP steps executed without a [`PoolManager`].
 pub fn default_shared_http_client(cookie_mode: HttpCookieMode) -> Result<reqwest::Client> {
-    let mode_label = match cookie_mode {
-        HttpCookieMode::PerVu => "per_vu",
-        HttpCookieMode::None => "none",
-    };
-    let key = format!("mode={mode_label}|proxy={}", proxy_env_fingerprint());
+    let key = http_client_cache_key(None, None, None, cookie_mode);
     let map = DEFAULT_SHARED_HTTP_CLIENTS.get_or_init(|| RwLock::new(HashMap::new()));
     if let Ok(guard) = map.read()
         && let Some(client) = guard.get(&key)
@@ -1029,18 +1109,12 @@ pub fn http_client_cache_key(
     pool: Option<&PoolConfig>,
     timeout: Option<Duration>,
     cookie_mode: HttpCookieMode,
-) -> String {
-    let tls_key = tls
-        .map(|t| format!("{}:{}:{}", t.env, t.name, t.version))
-        .unwrap_or_default();
-    let max_idle = pool.and_then(|p| p.max_idle_per_host).unwrap_or(0);
-    let to_ms = timeout.map(|d| d.as_millis()).unwrap_or(30_000);
-    let mode_label = match cookie_mode {
-        HttpCookieMode::PerVu => "per_vu",
-        HttpCookieMode::None => "none",
-    };
-    format!(
-        "tls={tls_key}|idle={max_idle}|to={to_ms}|mode={mode_label}|proxy={}",
-        proxy_env_fingerprint()
-    )
+) -> PoolKey {
+    PoolKey::Http {
+        tls: tls.map(|t| TlsFingerprint(fingerprint((&t.env, &t.name, t.version, &t.spec)))),
+        pool: pool.cloned(),
+        timeout,
+        cookies: cookie_mode,
+        proxy: fingerprint(proxy_env_fingerprint()),
+    }
 }

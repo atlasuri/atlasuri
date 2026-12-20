@@ -24,6 +24,91 @@ fn make_temp_store() -> (Arc<SqlStore>, tempfile::TempDir) {
     (store, temp)
 }
 
+#[test]
+fn observe_load_warnings_and_step_timeout_hints() {
+    let no_observe = evento::mcp::server::validate_dsl_payload(
+        "test: no.observe\nconfig: {virtual_users: 2}\nscenario:\n  - name: send\n    protocol: kafka\n    topic: orders\n",
+    );
+    assert_eq!(no_observe["warnings"], serde_json::json!([]));
+    let scenario = "scenario:\n  - name: watch\n    protocol: kafka\n    mode: observe\n    topic: orders\n    within: 1s\n";
+    for (config, expected) in [
+        ("", false),
+        ("config: {virtual_users: 1, iterations: 2}\n", false),
+        ("config: {virtual_users: 2}\n", true),
+        ("config: {duration: 1s}\n", true),
+    ] {
+        let yaml = format!("test: observe.warning\n{config}{scenario}");
+        let result = evento::mcp::server::validate_dsl_payload(&yaml);
+        assert_eq!(result["valid"], true, "{result}");
+        let warnings = result["warnings"].as_array().unwrap();
+        assert_eq!(!warnings.is_empty(), expected, "{result}");
+        if expected {
+            assert_eq!(warnings[0]["code"], "observe_skipped_in_load_test");
+            assert_eq!(warnings[0]["step"], "watch");
+        }
+    }
+    let nested = "test: nested\nconfig: {virtual_users: 2}\nscenario:\n  - name: repeat\n    loop: {count: 1}\n    do:\n      - name: watch\n        protocol: eventhub\n        mode: observe\n        topic: orders\n        within: 1s\n";
+    let result = evento::mcp::server::validate_dsl_payload(nested);
+    assert_eq!(result["warnings"][0]["step"], "watch", "{result}");
+
+    for yaml in [
+        "test: typo\nconfig: {step_timeout: 5s}\nscenario:\n  - name: one\n    protocol: http\n    step_timeout: 1s\n",
+        "test: typo\nscenario:\n  - name: repeat\n    loop: {count: 1}\n    do:\n      - name: inner\n        protocol: http\n        step_timeout: 1s\n",
+    ] {
+        let diagnostics = find_unknown_test_plan_keys(yaml).unwrap();
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert_eq!(diagnostics[0].suggestion.as_deref(), Some("timeout"));
+        assert!(
+            diagnostics[0]
+                .to_string()
+                .contains("did you mean 'timeout'")
+        );
+    }
+}
+
+#[test]
+fn cli_reports_observe_warning_and_timeout_hint() {
+    let dir = tempdir().unwrap();
+    let plan = dir.path().join("plan.yaml");
+    let yaml = "test: cli.warning\nconfig: {virtual_users: 2, mock_strategy: required}\nscenario:\n  - name: watch\n    protocol: kafka\n    mode: observe\n    topic: orders\n    within: 1s\n";
+    std::fs::write(&plan, yaml).unwrap();
+    let bin = env!("CARGO_BIN_EXE_evento");
+    let validate = std::process::Command::new(bin)
+        .env("RUST_LOG", "off")
+        .args(["validate", "--plan", plan.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(validate.status.success());
+    let output: Value = serde_json::from_slice(&validate.stdout).unwrap();
+    assert_eq!(
+        output["warnings"][0]["code"],
+        "observe_skipped_in_load_test"
+    );
+    let run = std::process::Command::new(bin)
+        .env("RUST_LOG", "off")
+        .args(["run", "--plan", plan.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(String::from_utf8_lossy(&run.stderr).contains("observe_skipped_in_load_test"));
+    std::fs::write(
+        &plan,
+        "test: cli.typo\nscenario:\n  - name: one\n    protocol: http\n    step_timeout: 1s\n",
+    )
+    .unwrap();
+    let validate = std::process::Command::new(bin)
+        .env("RUST_LOG", "off")
+        .args(["validate", "--plan", plan.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!validate.status.success());
+    assert!(String::from_utf8_lossy(&validate.stdout).contains("did you mean 'timeout'"));
+}
+
 async fn execute_yaml(yaml: &str, store: Arc<SqlStore>) -> (String, RunState, Vec<StepResult>) {
     let plan = TestPlan::from_yaml_str(yaml).unwrap();
     let exec = Compiler::compile(&plan).unwrap();
@@ -1073,6 +1158,16 @@ scenario:
       - json.row_count > 0
 "#
     );
+    let report = evento::engine::probe::validate_plan(
+        &yaml,
+        None,
+        &evento::profiles::ProfileRegistry::empty(),
+        None,
+        true,
+        None,
+    )
+    .await;
+    assert_eq!(report["probes"][0]["ok"], true, "{report}");
     let (_id, state, results) = execute_yaml(&yaml, store).await;
     assert_eq!(state, RunState::Completed);
     assert_eq!(results[0].status, StepStatus::Success);

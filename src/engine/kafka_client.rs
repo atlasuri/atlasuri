@@ -1,184 +1,72 @@
 //! One security configuration and token cache per broker identity.
 //! Only the producer is shared. Partition assignments belong to individual readers.
+use super::connector_common::{PoolKey, fingerprint};
 use super::context::VuContext;
 use super::error::{ConnectorError, ConnectorResult, classify_rdkafka_error};
 use crate::profiles::{
     ConnectionProtocol,
     kafka::{Sasl, TokenProvider},
+    oauth::required,
 };
 use anyhow::{Result, anyhow, bail, ensure};
-use azure_core::credentials::{Secret, SecretBytes, TokenCredential};
-use azure_identity::*;
+
 use rdkafka::{
     ClientConfig, ClientContext,
     client::OAuthToken,
     consumer::{BaseConsumer, ConsumerContext},
     message::{Header, OwnedHeaders},
-    producer::{FutureProducer, FutureRecord},
+    producer::{FutureProducer, FutureRecord, Producer, PurgeConfig},
 };
-use sha2::{Digest, Sha256};
+
 use std::{
-    sync::{
-        Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
-
-fn required(value: &Option<String>) -> Result<String> {
-    value
-        .clone()
-        .filter(|v| !v.is_empty())
-        .ok_or_else(|| anyhow!("missing Kafka credential field"))
-}
-
-impl TokenProvider {
-    async fn fetch(&self) -> Result<(String, i64)> {
-        let now = chrono::Utc::now().timestamp_millis();
-        match self.kind.as_str() {
-            "static" => Ok((
-                required(&self.token)?,
-                self.expires_at_ms.unwrap_or(now + 3_600_000),
-            )),
-            "aws_msk_iam" => aws_msk_iam_sasl_signer::generate_auth_token(
-                aws_types::region::Region::new(required(&self.region)?),
-            )
-            .await
-            .map_err(|e| anyhow!("MSK signing failed: {e}")),
-            "oidc_client_credentials" => {
-                let url = url::Url::parse(&required(&self.token_url)?)?;
-                ensure!(
-                    url.scheme() == "https"
-                        || matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")),
-                    "OIDC requires HTTPS"
-                );
-                let mut form = vec![("grant_type", "client_credentials")];
-                if let Some(scope) = &self.scope {
-                    form.push(("scope", scope));
-                }
-                let data: serde_json::Value = reqwest::Client::builder()
-                    .no_proxy()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .build()?
-                    .post(url)
-                    .basic_auth(
-                        required(&self.client_id)?,
-                        Some(required(&self.client_secret)?),
-                    )
-                    .form(&form)
-                    .send()
-                    .await?
-                    .error_for_status()?
-                    .json()
-                    .await?;
-                let token = data["access_token"]
-                    .as_str()
-                    .ok_or_else(|| anyhow!("missing access_token"))?;
-                let expiry = data["expires_in"]
-                    .as_i64()
-                    .and_then(|n| n.checked_mul(1000))
-                    .and_then(|n| now.checked_add(n))
-                    .ok_or_else(|| anyhow!("invalid expires_in"))?;
-                Ok((token.to_owned(), expiry))
-            }
-            "azure_entra" => {
-                let credential: Arc<dyn TokenCredential> = match self.credential.as_deref() {
-                    Some("client_secret") => ClientSecretCredential::new(
-                        &required(&self.tenant_id)?,
-                        required(&self.client_id)?,
-                        Secret::new(required(&self.client_secret)?),
-                        None,
-                    )?,
-                    Some("client_certificate") => {
-                        let bytes = tokio::fs::read(required(&self.certificate_path)?).await?;
-                        let options = ClientCertificateCredentialOptions {
-                            password: self.certificate_password.clone().map(Secret::new),
-                            ..Default::default()
-                        };
-                        ClientCertificateCredential::new(
-                            required(&self.tenant_id)?,
-                            required(&self.client_id)?,
-                            SecretBytes::new(bytes),
-                            Some(options),
-                        )?
-                    }
-                    Some("managed_identity") => {
-                        let options = ManagedIdentityCredentialOptions {
-                            user_assigned_id: self.client_id.clone().map(UserAssignedId::ClientId),
-                            ..Default::default()
-                        };
-                        ManagedIdentityCredential::new(Some(options))?
-                    }
-                    Some("workload_identity") => {
-                        let options = WorkloadIdentityCredentialOptions {
-                            client_id: self.client_id.clone(),
-                            tenant_id: self.tenant_id.clone(),
-                            token_file_path: self.token_file_path.clone().map(Into::into),
-                            ..Default::default()
-                        };
-                        WorkloadIdentityCredential::new(Some(options))?
-                    }
-                    Some("azure_cli") => AzureCliCredential::new(None)?,
-                    _ => bail!("invalid Entra credential"),
-                };
-                let token = credential
-                    .get_token(
-                        &[self
-                            .scope
-                            .as_deref()
-                            .unwrap_or("https://eventhubs.azure.net/.default")],
-                        None,
-                    )
-                    .await?;
-                Ok((
-                    token.token.secret().to_owned(),
-                    token.expires_on.unix_timestamp() * 1000,
-                ))
-            }
-            _ => bail!("unknown token provider"),
-        }
-    }
-}
 
 #[derive(Clone, Default)]
 pub(crate) struct Identity {
     provider: Option<Arc<TokenProvider>>,
-    cached: Arc<Mutex<Option<(String, i64, i64)>>>,
-    failed: Arc<AtomicBool>,
+    runtime: Option<tokio::runtime::Handle>,
+    cached: Arc<tokio::sync::Mutex<Option<(String, i64, i64)>>>,
+    failure: Arc<Mutex<Option<String>>>,
 }
 impl Identity {
-    // librdkafka invokes this synchronous callback from its polling thread.
-    fn refresh(&self) -> Option<OAuthToken> {
-        let provider = self.provider.as_ref()?;
-        let mut cache = self.cached.lock().ok()?;
+    async fn token(&self) -> Result<OAuthToken> {
+        let provider = self
+            .provider
+            .as_ref()
+            .ok_or_else(|| anyhow!("missing Kafka token provider"))?;
+        let mut cache = self.cached.lock().await;
         let now = chrono::Utc::now().timestamp_millis();
-        if cache.as_ref().is_none_or(|(_, _, refresh)| now >= *refresh) {
-            let provider = provider.clone();
-            let (token, expires) = std::thread::spawn(move || {
-                let rt = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .ok()?;
-                rt.block_on(async {
-                    tokio::time::timeout(Duration::from_secs(10), provider.fetch())
-                        .await
-                        .ok()?
-                        .ok()
-                })
-            })
-            .join()
-            .ok()??;
-            if expires <= chrono::Utc::now().timestamp_millis() || token.is_empty() {
-                return None;
-            }
-            *cache = Some((token, expires, now + (expires - now) / 4 * 3));
+        if let Some((token, expires, _)) = cache.as_ref().filter(|(_, _, refresh)| *refresh > now) {
+            // The cache expires before the actual token. The broker receives the full lifetime.
+            return Ok(OAuthToken {
+                token: token.clone(),
+                principal_name: "evento".into(),
+                lifetime_ms: *expires,
+            });
         }
-        let (token, expires, _) = cache.as_ref()?;
-        Some(OAuthToken {
-            token: token.clone(),
+        let (token, expires) = tokio::time::timeout(Duration::from_secs(10), provider.fetch())
+            .await
+            .map_err(|_| anyhow!("Kafka token request timed out"))??;
+        ensure!(
+            expires > chrono::Utc::now().timestamp_millis() && !token.is_empty(),
+            "Kafka token is empty or expired"
+        );
+        *cache = Some((token.clone(), expires, now + (expires - now) / 4 * 3));
+        Ok(OAuthToken {
+            token,
             principal_name: "evento".into(),
-            lifetime_ms: *expires,
+            lifetime_ms: expires,
         })
+    }
+    // librdkafka calls this on a native producer thread or a blocking consumer worker.
+    fn refresh(&self) -> Result<OAuthToken> {
+        let runtime = self
+            .runtime
+            .clone()
+            .unwrap_or_else(super::manager::multi_thread_runtime_handle);
+        tokio::task::block_in_place(|| runtime.block_on(self.token()))
     }
 }
 impl ClientContext for Identity {
@@ -188,8 +76,9 @@ impl ClientContext for Identity {
         _: Option<&str>,
     ) -> Result<OAuthToken, Box<dyn std::error::Error>> {
         let token = self.refresh();
-        self.failed.store(token.is_none(), Ordering::Release);
-        token.ok_or_else(|| "Kafka token refresh failed".into())
+        *self.failure.lock().unwrap_or_else(|e| e.into_inner()) =
+            token.as_ref().err().map(ToString::to_string);
+        token.map_err(|e| e.to_string().into())
     }
     fn log(&self, _: rdkafka::config::RDKafkaLogLevel, _: &str, _: &str) {}
     fn error(&self, err: rdkafka::error::KafkaError, _: &str) {
@@ -199,7 +88,7 @@ impl ClientContext for Identity {
 impl ConsumerContext for Identity {}
 
 pub(crate) struct KafkaClient {
-    pub cache_key: String,
+    pub cache_key: PoolKey,
     config: ClientConfig,
     identity: Identity,
     producer: OnceLock<FutureProducer<Identity>>,
@@ -234,11 +123,23 @@ impl KafkaClient {
         Ok(reader)
     }
     pub fn check_token(&self) -> Result<()> {
-        ensure!(
-            !self.identity.failed.load(Ordering::Acquire),
-            "Kafka token refresh failed"
-        );
+        if let Some(error) = self
+            .identity
+            .failure
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            bail!("Kafka token refresh failed: {error}");
+        }
         Ok(())
+    }
+    pub fn shutdown(&self) {
+        if let Some(p) = self.producer.get()
+            && p.flush(Duration::from_secs(1)).is_err()
+        {
+            p.purge(PurgeConfig::default().queue().inflight());
+        }
     }
     pub async fn produce(&self, topic: &str, body: &str) -> ConnectorResult<()> {
         if self.producer.get().is_none() {
@@ -258,19 +159,30 @@ impl KafkaClient {
             });
         }
         let record = FutureRecord::<(), _>::to(topic)
-            .partition(0)
             .headers(headers)
             .payload(body);
-        self.producer
+        let delivery = self
+            .producer
             .get()
             .ok_or_else(|| ConnectorError::transport("kafka", "Kafka producer unavailable", None))?
-            .send(record, Duration::from_secs(5))
-            .await
-            .map_err(|(e, _)| {
-                let msg = format!("Kafka delivery failed ({:?})", e.rdkafka_error_code());
-                classify_rdkafka_error(e, msg)
-            })?;
-        Ok(())
+            .send(record, Duration::from_secs(5));
+        tokio::pin!(delivery);
+        loop {
+            tokio::select! {
+                result = &mut delivery => {
+                    result.map_err(|(e, _)| {
+                        let msg = format!("Kafka delivery failed ({:?})", e.rdkafka_error_code());
+                        classify_rdkafka_error(e, msg)
+                    })?;
+                    return Ok(());
+                }
+                _ = tokio::time::sleep(Duration::from_millis(100)), if self.identity.provider.is_some() => {
+                    if let Err(err) = self.check_token() {
+                        return Err(ConnectorError::auth("kafka", false, err.to_string()));
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -320,6 +232,21 @@ pub(crate) async fn resolve(
                 .take()
                 .ok_or_else(|| anyhow!("missing azure_entra"))?;
             provider.kind = "azure_entra".into();
+            if provider.credential.as_deref() == Some("workload_identity") {
+                for (field, name) in [
+                    (&mut provider.client_id, "AZURE_CLIENT_ID"),
+                    (&mut provider.tenant_id, "AZURE_TENANT_ID"),
+                    (&mut provider.token_file_path, "AZURE_FEDERATED_TOKEN_FILE"),
+                ] {
+                    if field.is_none() {
+                        *field = std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+                    }
+                    ensure!(
+                        field.as_ref().is_some_and(|v| !v.trim().is_empty()),
+                        "workload identity requires {name} or the matching profile field"
+                    );
+                }
+            }
             Sasl {
                 mechanism: "OAUTHBEARER".into(),
                 token_provider: Some(provider),
@@ -409,27 +336,207 @@ pub(crate) async fn resolve(
                     cfg.set("sasl.kerberos.min.time.before.relogin", "0");
                 }
             }
-            "OAUTHBEARER" => identity.provider = sasl.token_provider.map(Arc::new),
+            "OAUTHBEARER" => {
+                identity.provider = Some(Arc::new(
+                    sasl.token_provider
+                        .ok_or_else(|| anyhow!("missing Kafka token provider"))?,
+                ));
+                identity.runtime = Some(super::manager::multi_thread_runtime_handle());
+            }
             _ => {
                 cfg.set("sasl.username", required(&sasl.username)?)
                     .set("sasl.password", required(&sasl.password)?);
             }
         }
     }
-    let cache_key = hex::encode(Sha256::digest(serde_json::to_vec(&(
+    let cache_key = PoolKey::Kafka(fingerprint((
         cfg.config_map(),
         identity.provider.as_deref(),
-    ))?));
+    )));
     let client = KafkaClient {
         config: cfg,
         identity,
         cache_key,
         producer: OnceLock::new(),
     };
-    let client = if let Some(pm) = pm {
-        pm.kafka_client(client).await
-    } else {
-        Arc::new(client)
-    };
+    let client = ctx.pools().kafka_client(client).await?;
+    if client.identity.provider.is_some() {
+        client.identity.token().await?;
+    }
     Ok((client, profile.and_then(|p| p.topic.clone())))
+}
+
+#[cfg(test)]
+mod workload_tests {
+    use super::*;
+    use crate::profiles::oauth::make_workload_credential;
+    use azure_core::credentials::TokenCredential;
+    use azure_core::http::{
+        AsyncRawResponse, Body, ClientOptions, HttpClient, Request, StatusCode, Transport,
+        headers::Headers,
+    };
+    use azure_identity::ClientAssertionCredentialOptions;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Debug)]
+    struct FakeIssuer {
+        calls: Arc<AtomicUsize>,
+    }
+    #[async_trait::async_trait]
+    impl HttpClient for FakeIssuer {
+        async fn execute_request(&self, request: &Request) -> azure_core::Result<AsyncRawResponse> {
+            assert!(request.url().path().ends_with("/tenant/oauth2/v2.0/token"));
+            let Body::Bytes(body) = request.body() else {
+                panic!("expected form body")
+            };
+            let data: std::collections::HashMap<String, String> =
+                url::form_urlencoded::parse(body).into_owned().collect();
+            assert_eq!(data["client_id"], "client");
+            assert_eq!(data["client_assertion"], "federated-secret");
+            assert_eq!(data["scope"], "https://eventhubs.azure.net/.default");
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(AsyncRawResponse::from_bytes(
+                StatusCode::Ok,
+                Headers::new(),
+                r#"{"access_token":"fake-token","expires_in":3600,"token_type":"Bearer"}"#,
+            ))
+        }
+    }
+    #[tokio::test]
+    async fn workload_identity_exchanges_the_projected_token_and_caches_the_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("token");
+        std::fs::write(&path, "federated-secret").unwrap();
+        let p = TokenProvider {
+            kind: "azure_entra".into(),
+            credential: Some("workload_identity".into()),
+            client_id: Some("client".into()),
+            tenant_id: Some("tenant".into()),
+            token_file_path: Some(path.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let options = ClientAssertionCredentialOptions {
+            client_options: ClientOptions {
+                transport: Some(Transport::new(Arc::new(FakeIssuer {
+                    calls: calls.clone(),
+                }))),
+                ..Default::default()
+            },
+        };
+        let credential = make_workload_credential(&p, options).unwrap();
+        for _ in 0..2 {
+            let token = credential
+                .get_token(&["https://eventhubs.azure.net/.default"], None)
+                .await
+                .unwrap();
+            assert_eq!(token.token.secret(), "fake-token");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn token_callback_caches_valid_tokens_and_reports_expired_tokens() {
+        let identity = Identity {
+            provider: Some(Arc::new(TokenProvider {
+                kind: "static".into(),
+                token: Some("secret-token".into()),
+                expires_at_ms: Some(chrono::Utc::now().timestamp_millis() + 60_000),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let first = identity.generate_oauth_token(None).unwrap();
+        let second = identity.generate_oauth_token(None).unwrap();
+        assert_eq!(first.token, second.token);
+        assert_eq!(first.lifetime_ms, second.lifetime_ms);
+        let invalid = Identity {
+            provider: Some(Arc::new(TokenProvider {
+                kind: "static".into(),
+                token: Some("secret-token".into()),
+                expires_at_ms: Some(0),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let error = invalid
+            .generate_oauth_token(None)
+            .err()
+            .expect("expected expired token")
+            .to_string();
+        assert!(error.contains("expired"));
+        assert!(!error.contains("secret-token"));
+        assert!(
+            invalid
+                .failure
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .contains("expired")
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn oidc_callback_reports_http_failure_without_leaking_credentials() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let issuer = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 2048];
+            let n = socket.read(&mut request).await.unwrap();
+            assert!(request[..n].starts_with(b"POST /token"));
+            socket.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 11\r\nConnection: close\r\n\r\nsecret-body").await.unwrap();
+        });
+        let identity = Identity {
+            provider: Some(Arc::new(TokenProvider {
+                kind: "oidc_client_credentials".into(),
+                token_url: Some(format!("http://{addr}/token")),
+                client_id: Some("client".into()),
+                client_secret: Some("private-password".into()),
+                ..Default::default()
+            })),
+            runtime: Some(tokio::runtime::Handle::current()),
+            ..Default::default()
+        };
+        let callback = identity.clone();
+        let error = tokio::task::spawn_blocking(move || {
+            callback
+                .generate_oauth_token(None)
+                .err()
+                .unwrap()
+                .to_string()
+        })
+        .await
+        .unwrap();
+        assert!(error.contains("HTTP 401"), "{error}");
+        assert!(!error.contains("secret-body") && !error.contains("private-password"));
+        assert_eq!(
+            identity.failure.lock().unwrap().as_deref(),
+            Some(error.as_str())
+        );
+        issuer.await.unwrap();
+    }
+
+    #[test]
+    fn invalid_projected_token_path_fails_without_disclosing_secrets() {
+        let p = TokenProvider {
+            kind: "azure_entra".into(),
+            credential: Some("workload_identity".into()),
+            client_id: Some("client".into()),
+            tenant_id: Some("tenant".into()),
+            token_file_path: Some("/missing/federated-token".into()),
+            ..Default::default()
+        };
+        let result = make_workload_credential(&p, Default::default());
+        assert!(result.is_err());
+        assert!(
+            !result
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("/missing/federated-token")
+        );
+    }
 }

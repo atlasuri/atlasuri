@@ -212,7 +212,7 @@ export function DashboardPage({
     status?.storage_backend ??
     (status?.postgres_store === 'Green' ? 'postgres' : 'sqlite');
   const storageLabel =
-    storageBackendRaw.toLowerCase() === 'postgres' ? 'PostgreSQL' : 'SQLite';
+    storageBackendRaw.toLowerCase().includes('postgres') ? 'PostgreSQL' : 'SQLite';
   const storageStatus =
     status?.storage_status ?? status?.sled_store ?? 'Loading';
   const clusterMode = status?.cluster_mode ?? 'standalone';

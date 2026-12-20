@@ -1,0 +1,33 @@
+test: cookbook.load.run_metadata_and_think_time
+description: "Correlate requests with VU and run metadata while pacing each VU"
+config:
+  env: staging
+  virtual_users: 2
+  iterations: 2
+  strict_variables: true
+  mock_strategy: required
+  think_time: 20ms
+scenario:
+  - name: submit_order
+    protocol: http
+    method: POST
+    endpoint: https://example.invalid/orders
+    headers:
+      X-Run-Id: "${$run.id}"
+      X-VU-Id: "${$vu.id}"
+    body:
+      vu_id: "${$vu.id}"
+      iteration: "${$vu.iteration}"
+      environment: "${$env}"
+    mock:
+      response:
+        status: 201
+    validate:
+      - response.status == 201
+  - name: check_metadata
+    protocol: script
+    think_time: 0ms
+    script: |
+      if env != "staging" || run.id == "" || vu.id < 0 || vu.iteration < 0 {
+        throw "invalid run metadata";
+      }

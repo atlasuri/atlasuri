@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RunDetail, RunSummary } from '@/api/types';
@@ -224,6 +224,55 @@ describe('RunInspector & RunsPage Live Telemetry (#27) & Transition Refresh (#30
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it('shows a warning when load tests skip an observe step', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => jsonResponse([])));
+    const run: RunDetail = {
+      ...activeRunBase,
+      plan: {
+        ...activeRunBase.plan!,
+        warnings: [{ code: 'observe_skipped_in_load_test', step: 'watch', message: 'Observe step watch is skipped.' }],
+      },
+    };
+    render(
+      <TooltipProvider>
+        <RunInspector run={run} allRuns={[run]} defaultLiveInterval="1m" onClose={vi.fn()}
+          onRunCancelled={vi.fn()} onRefreshRuns={vi.fn()} onSelectRun={vi.fn()}
+          onQuickReplay={vi.fn()} onOpenReplayOverrides={vi.fn()} />
+      </TooltipProvider>,
+    );
+    expect(screen.getByText('Observe step watch is skipped.')).toBeInTheDocument();
+    await act(async () => {});
+  });
+
+  it('keeps recorded failure details together in a row', async () => {
+    const user = userEvent.setup();
+    const summary: RunSummary = {
+      ...finalCompletedSummary,
+      failures: [{
+        step_name: 'submit', task_id: 'task-1', vu_id: 0, retry_attempt: 1,
+        reason: 'Connection failed', failure_class: 'system', error_kind: 'transport',
+        context_before: {}, context_after: {},
+      }],
+    };
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) =>
+      jsonResponse(input.toString().includes('/summary') ? summary : []),
+    ));
+    const run: RunDetail = { ...activeRunBase, state: 'Completed' };
+    render(
+      <TooltipProvider>
+        <RunInspector run={run} allRuns={[run]} defaultLiveInterval="1m" onClose={vi.fn()}
+          onRunCancelled={vi.fn()} onRefreshRuns={vi.fn()} onSelectRun={vi.fn()}
+          onQuickReplay={vi.fn()} onOpenReplayOverrides={vi.fn()} />
+      </TooltipProvider>,
+    );
+    await user.click(screen.getByRole('tab', { name: /Business Rules & Metrics/ }));
+    const row = (await screen.findByText('Connection failed')).closest('tr')!;
+    expect(within(row).getByText('VU 0')).toHaveClass('whitespace-nowrap');
+    const badges = within(row).getByText('system').parentElement!;
+    expect(badges).toHaveClass('flex-nowrap', 'justify-start');
+    expect(within(badges).getByText('transport')).toBeInTheDocument();
   });
 
   it('streams live telemetry via SSE, switches intervals, updates in place, and falls back to polling on error', async () => {

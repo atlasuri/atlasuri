@@ -103,6 +103,10 @@
 - Validated test execution plan (DAG - Directed Acyclic Graph with cycles for loops)
 - Compilation errors/warnings
 
+The compiler records a structured warning for each observe step skipped in a load test.
+The execution plan stores these warnings for API clients and the Admin UI.
+Validation and run submission return the warnings. CLI runs print them to standard error.
+
 **Technology:**
 - Rust: `serde_yaml` for parsing
 - Custom validation engine
@@ -153,6 +157,7 @@
 **Key Functions:**
 - Receive work assignments from manager (`config.duration`, `config.iterations: N | until_eof`, and `data_sources[].repeat`)
 - Execute test steps (protocol requests, `loop.continue_on_failure`, and `do`-block sibling `on_failure`/`on_success` recovery)
+- Expose read-only run metadata to templates and Rhai scripts. Pace steps without adding latency samples or step results.
 - Generate test data (faker, database sampling, headerless/headered zero-copy feeds)
 - Collect step-level metrics (`failure_class` and typed `error_kind`) and enforce moving-window **System vs Business Failure Circuit Breaker** (`SystemFailureCircuitBreaker`, classifying HTTP/Kafka/EventHub `5xx`, gRPC/LDAP server errors, and `transport`/`timeout`/`rate_limited` errors as `system`, reporting `evento_circuit_breaker_trips_total` on outage trips)
 - Enforce centralized secret redaction (`src/profiles/secret_value.rs`): `SecretString` (zeroized on drop, redacting `Debug`/`Display`/`Serialize`), `EnforceSecret` policy, canonical `SENSITIVE_KEY_FRAGMENTS`, and unconditional `sanitize_trace_and_status` scrubbing across URLs, headers, JSON/form/XML/SQL bodies, `validations`, `poll_diagnostics`, logs, panic messages, `failure_groups`, and stored replay YAML
@@ -595,7 +600,9 @@ Because mocks can be stateful (e.g. sequences of responses, failure injection tr
 Shipped as Kustomize manifests under `k8s/base/` and `k8s/overlays/kind-local/`:
 - **Stateless `Deployment/evento-manager`** (`replicas: 2+`, `--manager-only --grpc-port 50051`): reads `DATABASE_URL`, `EVENTO_MASTER_KEY`, and `EVENTO_WORKER_TOKEN` from `Secret/evento-secrets`.
 - **Auto-scalable `Deployment/evento-worker`** (`replicas: 3+`, `worker --manager http://evento-manager:50051`): mounts ONLY `EVENTO_WORKER_TOKEN` (never `DATABASE_URL` or `EVENTO_MASTER_KEY`), reports CPU/RAM/VU capacity every 5s, runs resource-aware VU shards, and stops active runs if all Managers become unreachable for >30s (dead-man's switch).
-- **Observability:** Admin UI **Cluster** tab displays Manager cards (`Leader` badge, cluster capacity KPIs) with color-coded Worker availability pills (`Available` green, `Busy` amber, `Saturated` slate/blue, `Offline` red).
+- **Admin navigation:** The sidebar groups Test Runs, Test Cases, and Compare under Test. Data Sources and Profiles appear under Profile. Cluster and Dashboard appear under Operations.
+- **Storage status:** The Dashboard recognizes both PostgreSQL and postgres storage backend values.
+- **Observability:** Admin UI **Cluster** tab displays Manager cards (`Leader` badge, cluster capacity KPIs) with color-coded Worker availability pills (`Available` green, `Busy` amber, `Saturated` slate/blue, `Offline` red). Manager and Worker telemetry use distinct labels and higher-contrast values. The UI orders online managers first, with the online scheduler leader at the top. Stale managers follow online managers. Offline managers appear last. Within each liveness group, the most recent heartbeat appears first, with node IDs breaking ties. Associated and unassigned worker lists use the same liveness and heartbeat ordering. Sorting is applied to display copies and runs again after each topology refresh.
 
 ---
 
@@ -613,7 +620,7 @@ Shipped as Kustomize manifests under `k8s/base/` and `k8s/overlays/kind-local/`:
 
 ### Networking & Protocols
 - **HTTP/HTTPS Client:** `reqwest`
-- **Kafka / EventHub:** `rskafka`
+- **Kafka and Event Hubs** use `rdkafka` and librdkafka.
 - **PostgreSQL:** `sqlx`
 - **Cassandra:** `scylla`
 - **LDAP / LDAPS:** `simple-ldap` + `deadpool`
@@ -621,7 +628,7 @@ Shipped as Kustomize manifests under `k8s/base/` and `k8s/overlays/kind-local/`:
 
 ### APIs & Interfaces
 - **REST API & Admin UI:** Actix-web (`:8080`) + Simulator HTTP server (`:8081`) + gRPC ClusterService (`:50051`)
-- **AI Agent Interface:** MCP Server (SSE `:8090` and `stdio`, including `get_cluster_status`)
+- **AI agent interface** uses MCP Streamable HTTP on port 8090, legacy SSE, or stdio.
 - **CLI:** `clap` (`evento` with `server`/`worker`, and `evento-client`)
 
 ### Observability
@@ -1048,3 +1055,62 @@ pub extern "C" fn evento_plugin_register() -> Box<dyn ProtocolPlugin> {
 3. **Plugin sandboxing?** (WASM? Linux namespaces? Trust model?)
 4. **Multi-tenancy in cloud service?** (Database per tenant? Shared with isolation?)
 5. **LLM integration for insight engine?** (Self-hosted? API-based? Privacy concerns?)
+
+### Cassandra TLS
+
+Cassandra connections use the Scylla driver's OpenSSL transport when a TLS profile is present.
+The pool key includes the nodes, keyspace, credentials, and resolved TLS material.
+The driver uses one certificate name for all nodes in a session.
+Set `tls_profile.domain_name` for multiple nodes.
+The vendored Scylla 0.14 driver sends the certificate name as server name indication.
+The local patch adds the TLS server name to the session builder.
+
+
+### Event Hubs workload identity and LDAP TLS
+
+Event Hubs workload identity uses the Azure SDK and the projected service account token.
+Evento acquires a token before it connects to Kafka.
+The Kafka client caches tokens and reports token acquisition failures.
+
+LDAP resolves a TLS profile before it creates a connection.
+The LDAP client adds custom CA certificates to its local trust store for LDAPS and STARTTLS.
+Search, ping, and filter lookups reuse the service account pool.
+User authentication opens an isolated connection with the same TLS settings.
+
+### Live connection probes
+
+CLI validation, REST validation, and MCP `validate_dsl` share `compile_for_validation` and `engine::probe::validate_plan`.
+Static validation returns before any connector check unless the caller enables probes.
+The validator passes the compiled plan and resolved variables directly to the probe engine.
+
+`ProtocolProbe` checks real targets in nested steps and PostgreSQL feeds.
+It groups repeated configurations and preserves authentication overrides.
+Up to four checks run concurrently. Each check has its own deadline.
+The engine uses a temporary `PoolManager` and closes it after collecting the reports.
+It creates no run, starts no virtual users, and stores no traces.
+Remote MCP forwards the options to REST. The server performs the checks.
+
+`ProbeReport` contains `step`, `protocol`, `target`, `ok`, `latency_ms`, and `detail`.
+The validator classifies errors without returning raw driver errors or server response bodies.
+See [the probe operations](./DSL_SPECIFICATION.md#310-live-connection-probes).
+
+### Connector identity and shutdown
+
+`src/engine/connector_common.rs` defines `PoolKey`, `TlsFingerprint`, and the shared rustls builder for LDAP and gRPC.
+Typed keys separate endpoints, credential fingerprints, TLS settings, and protocol limits.
+PostgreSQL includes the resolved credentials and auth profile version.
+Standalone executors use a local pool manager when no run manager exists.
+
+The gRPC connector negotiates HTTP/2 with TLS and preserves the HTTPS origin.
+Descriptor reads use asynchronous I/O. Proto compilation runs on a blocking worker.
+Reflection v1 and v1alpha share one decoder and send the same metadata as the RPC.
+An unauthenticated call can refresh a dynamic token once before it returns any messages.
+
+Kafka and HTTP use the same OAuth client credentials request code in `src/profiles/oauth.rs`.
+Kafka caches tokens per broker identity. The callback uses a shared Tokio runtime.
+The producer delegates unkeyed partition selection to librdkafka.
+
+Shutdown closes HTTP semaphores, LDAP pools, and PostgreSQL pools. It clears the token cache.
+Kafka producers get one second to flush before the client purges pending records.
+The manager drops HTTP clients, gRPC channels, and Cassandra sessions. Outstanding clones release sockets on last drop.
+The manager limits asynchronous cleanup to five seconds and rejects new pool acquisitions.

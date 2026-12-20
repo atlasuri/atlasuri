@@ -84,6 +84,7 @@ export interface ExecutionPlan {
   data_sources?: DataSource[];
   initial_variables?: Record<string, string>;
   tasks?: ExecutionTask[];
+  warnings?: { code: string; step: string; message: string }[];
   validation?: Record<string, unknown> | null;
   metadata?: PlanMetadata;
 }

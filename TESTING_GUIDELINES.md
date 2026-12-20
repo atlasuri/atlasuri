@@ -60,6 +60,21 @@ Before merging a feature or cutting a release:
 4. **Real Wire Verification**: Protocol or HTTP client changes include a `mock_strategy: disabled` live-transport test.
 5. **Clean Verification Gate**: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all-targets`, and release binary smoke checks (`evento --version`, `evento run`) all pass after the final edit.
 
+### Live connector regression tests
+
+CAUTION — Live probes contact configured services. Use test accounts and isolated endpoints.
+
+1. Run `cargo test --test connector_pool_test --test ldap_custom_ca_test --test probe_test`.
+2. Run `cargo test --test kafka_observe_container_test` with a Docker-compatible socket.
+3. Run `cargo test --test cookbook_test` to check the recipes and their index.
+4. Run `cargo test --all-targets --no-fail-fast` for the full regression suite.
+
+The PostgreSQL and Kafka tests start temporary containers.
+The gRPC and LDAP tests generate temporary certificates with OpenSSL.
+[Recipe 10.8](./COOKBOOK.md#check-live-connections-before-a-run) covers a live preflight followed by a normal run.
+The probe uses HEAD. The run uses GET.
+MCP `validate_dsl` defaults to static validation. Set `probe: true` to check configured services before a run.
+
 ## 4. Agent development and verification loop
 
 Use managed Evento test cases as the review record for application behavior. A test case preserves the scenario and its versions. A test run records one execution of a test case version.

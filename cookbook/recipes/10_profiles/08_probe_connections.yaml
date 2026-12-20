@@ -1,0 +1,21 @@
+test: cookbook.profiles.probe-connections
+description: Check an OAuth service and an API key service before a live run.
+config:
+  env: dev
+  mock_strategy: disabled
+  strict_variables: true
+scenario:
+  - name: orders
+    protocol: https
+    connection: orders_api
+    path: /v1/orders
+    method: GET
+    validate:
+      - response.status == 200
+  - name: audit_admin
+    protocol: https
+    connection: shared_audit
+    path: /v1/admin
+    method: GET
+    validate:
+      - response.status == 200

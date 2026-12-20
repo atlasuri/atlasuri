@@ -1,6 +1,6 @@
 [package]
 name = "evento"
-version = "0.4.8"
+version = "0.4.9"
 edition = "2024"
 description = "AI-first, multi-protocol integration, chaos, and load testing platform with an embedded MCP server"
 license = "Apache-2.0"
@@ -56,10 +56,14 @@ azure_core = "1.0"
 aws-msk-iam-sasl-signer = "1"
 aws-types = "1"
 sha2 = "0.10"
-scylla = "0.14"
+scylla = { version = "0.14", features = ["ssl"] }
+openssl = "0.10"
 rhai = "1.25.1"
 tonic = { version = "0.12", features = ["tls-roots"] }
 tonic-reflection = "0.12"
+tokio-rustls = "0.26"
+hyper-util = { version = "0.1", features = ["tokio"] }
+tower = { version = "0.5", features = ["util"] }
 prost = "0.13"
 prost-reflect = { version = "0.14", features = ["serde"] }
 protox = "0.7"
@@ -69,6 +73,7 @@ url = "2"
 regex = "1"
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std"] }
 rustls-pemfile = "2"
+rustls-native-certs = "0.8"
 x509-parser = "0.16"
 aes-gcm = "0.10"
 base64 = "0.22"
@@ -115,3 +120,6 @@ harness = false
 [[bench]]
 name = "elias_fano_index_bench"
 harness = false
+
+[patch.crates-io]
+scylla = { path = "vendor/scylla" }

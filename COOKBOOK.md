@@ -1,7 +1,7 @@
 # <img src="./evento-asset-library/assets/icons/adaptive/yaml-dsl.svg" width="26" height="26" alt="eDSL Cookbook" /> evento eDSL Cookbook
 
 > **Audience:** Autonomous AI Agents (via MCP / CLI / REST) and Software / QA / SRE Engineers.  
-> **Status:** Complete Verified Library — **12 Chapters** (`92` Runnable Recipes + `1` Module Schema Fixture + `9` Negative Compile/Schema/Guardrail Fixtures + `2` Profiles References across Chapters 1–12).  
+> **Status:** Complete Verified Library — **12 Chapters** (`101` Runnable Recipes + `1` Module Schema Fixture + `9` Negative Compile/Schema/Guardrail Fixtures + `2` Profiles References across Chapters 1–12).
 > **Companion Reference:** [DSL_SPECIFICATION.md](./DSL_SPECIFICATION.md)  
 > **Automated Harness:** [`tests/cookbook_test.rs`](./tests/cookbook_test.rs)
 
@@ -77,6 +77,9 @@ Before authoring or modifying any eDSL plan, verify these high-impact rules:
 | `1.15` | Multi-VU Step Ramp-Up, Load & Cookie Isolation | `virtual_users: 6`, `ramp_up` (`step`), `duration`, cookie isolation, `business_rules` | [`13_http_multi_vu_load_ramp_up_and_isolation.yaml`](./cookbook/recipes/01_http/13_http_multi_vu_load_ramp_up_and_isolation.yaml) | `Verified` |
 | `1.16` | Step-Level Timeout Cancellation & Fallback | Step `timeout: 150ms`, slow HTTP abort, `on_failure` fallback | [`14_http_step_timeout_and_recovery.yaml`](./cookbook/recipes/01_http/14_http_step_timeout_and_recovery.yaml) | `Verified` |
 
+Recipe 1.16 sets the default with `config.step_timeout: 5s` and overrides it with step `timeout: 150ms`.
+Use `timeout`, not `step_timeout`, on a step. Validation suggests the correct key for this mistake.
+
 ### [Chapter 2 — Embedded Rhai Scripting & Typed Context](./docs/cookbook/02_rhai_scripting.md) *(10/10 Verified)*
 
 | ID | Recipe | Features Combined | YAML Fixture | Status |
@@ -101,7 +104,7 @@ Before authoring or modifying any eDSL plan, verify these high-impact rules:
 | `3.3` | Nested Loops Cartesian Matrix | Nested `loop.over`/`loop.from`, deterministic pair ordering | [`03_nested_loops_matrix_cartesian.yaml`](./cookbook/recipes/03_control_flow/03_nested_loops_matrix_cartesian.yaml) | `Verified` |
 | `3.4` | 3-Branch Parallel Fan-Out & Merge | `parallel` concurrent fan-out, disjoint context merge | [`04_parallel_fanout_and_context_merge.yaml`](./cookbook/recipes/03_control_flow/04_parallel_fanout_and_context_merge.yaml) | `Verified` |
 | `3.5` | Nested `parallel` × `loop` Permutations | `parallel` inside `loop`, `loop` inside `parallel` | [`05_nested_parallel_and_loop_permutations.yaml`](./cookbook/recipes/03_control_flow/05_nested_parallel_and_loop_permutations.yaml) | `Verified` |
-| `3.6` | Fixed, Interpolated & Jittered `delay` | `delay` string, `${var}`, `{ duration, jitter }`, `{ min, max, jitter }` | [`06_delay_fixed_interpolated_and_jittered.yaml`](./cookbook/recipes/03_control_flow/06_delay_fixed_interpolated_and_jittered.yaml) | `Verified` |
+| `3.6` | Fixed, Interpolated, Zero & Jittered `delay` | `delay` string, `${var}`, `0ms`, `0s`, `{ duration, jitter }`, `{ min, max, jitter }` | [`06_delay_fixed_interpolated_and_jittered.yaml`](./cookbook/recipes/03_control_flow/06_delay_fixed_interpolated_and_jittered.yaml) | `Verified` |
 | `3.7` | Bounded `poll` / `until` with Backoff | Exponential `poll`, `max_interval`, `jitter`, transient `503` tolerance | [`07_poll_until_exponential_backoff_and_jitter.yaml`](./cookbook/recipes/03_control_flow/07_poll_until_exponential_backoff_and_jitter.yaml) | `Verified` |
 | `3.8` | Poll Exhaustion & `on_failure` Recovery | `poll` (`max_attempts: 2`) failure routing to cancellation | [`08_poll_exhaustion_and_on_failure_recovery.yaml`](./cookbook/recipes/03_control_flow/08_poll_exhaustion_and_on_failure_recovery.yaml) | `Verified` |
 | `3.9` | Async Fire-and-Forget & `wait_for` Barrier | `async: true` concurrent tasks + `wait_for` barrier | [`09_async_fire_and_forget_with_wait_for.yaml`](./cookbook/recipes/03_control_flow/09_async_fire_and_forget_with_wait_for.yaml) | `Verified` |
@@ -134,10 +137,24 @@ Before authoring or modifying any eDSL plan, verify these high-impact rules:
 | `5.5` | Multi-Source Wrap-Around Under Duration Load | `sequential` CSV + `shuffle` JSON > EOF cycles, `mock_strategy: required`, SLA | [`05_multi_source_wraparound_duration.yaml`](./cookbook/recipes/05_data_sources/05_multi_source_wraparound_duration.yaml) | `Verified` |
 | `5.6` | Full Dataset Access (`data_source_rows` & `$data_sources`) | Rhai `data_source_len`/`data_source_rows`, `loop.from: "${$data_sources.events}"` | [`06_data_source_full_dataset_rhai_and_direct.yaml`](./cookbook/recipes/05_data_sources/06_data_source_full_dataset_rhai_and_direct.yaml) | `Verified` |
 | `5.7` | Chained `faker -> faker` & Whole-Row Binding | Two-hop `from_source(...)`, `${events}` whole JSON row embedding | [`07_full_row_object_and_chained_faker.yaml`](./cookbook/recipes/05_data_sources/07_full_row_object_and_chained_faker.yaml) | `Verified` |
-| `5.8` | Postgres `database` Seeding & `JSONB` Join | SQL seeding (`shuffle`), `JSONB` `from_source(pg_customers.metadata.region)`, redaction | [`08_postgres_database_data_source.yaml`](./cookbook/recipes/05_data_sources/08_postgres_database_data_source.yaml) | `Verified` |
+| `5.8` | Postgres Data Source Seeding & `JSONB` Join | SQL seeding (`shuffle`), `JSONB` `from_source(pg_customers.metadata.region)`, redaction | [`08_postgres_database_data_source.yaml`](./cookbook/recipes/05_data_sources/08_postgres_database_data_source.yaml) | `Verified` |
 | `5.9` | Memory-Mapped Sampling, `max_uses` & `dataset://` | `sample_size`, `max_uses`, `lease_batch_size`, `on_exhausted: stop_vu`, MCP discovery | [`09_mmap_sampling_max_uses_and_dataset_uri.yaml`](./cookbook/recipes/05_data_sources/09_mmap_sampling_max_uses_and_dataset_uri.yaml) | `Verified` |
 | `5.10` | Headerless CSV Columns & Positional Keys | `has_header: false`, ordered `columns`, `name -> index` map, positional `col_0..` | [`10_headerless_csv_columns_and_positional_keys.yaml`](./cookbook/recipes/05_data_sources/10_headerless_csv_columns_and_positional_keys.yaml) | `Verified` |
 | `5.11` | Multi-VU `iterations: until_eof` & `repeat: forever` | `iterations: until_eof`, `index -> name` columns, `repeat: forever` lookup + SLA | [`11_iterations_until_eof_and_repeat_once.yaml`](./cookbook/recipes/05_data_sources/11_iterations_until_eof_and_repeat_once.yaml) | `Verified` |
+
+#### PostgreSQL data source
+
+Recipe 5.8 uses `source: postgres` to load rows before a test starts.
+You can also use `source: database` for the same behavior.
+Set `connection` to a PostgreSQL URI or a named PostgreSQL connection profile.
+
+```yaml
+data_sources:
+  - name: customers
+    source: postgres
+    connection: analytics_pg
+    query: SELECT customer_id, email FROM customers
+```
 
 ### [Chapter 6 — Multi-Protocol Orchestration](./docs/cookbook/06_multi_protocol_orchestration.md) *(8/8 Verified)*
 
@@ -145,14 +162,142 @@ Before authoring or modifying any eDSL plan, verify these high-impact rules:
 |----|--------|-------------------|--------------|--------|
 | `6.1` | HTTP Intake → PostgreSQL CRUD Pipeline | `http`, `postgres` `INSERT RETURNING`/`SELECT`/`UPDATE`, `json.rows.0.*` | [`01_http_to_postgres_crud_pipeline.yaml`](./cookbook/recipes/06_multi_protocol/01_http_to_postgres_crud_pipeline.yaml) | `Verified` |
 | `6.2` | HTTP → PostgreSQL → Kafka Event Pipeline | `http`, `postgres`, `kafka` produce (`cookbook.orders.events`), W3C traceparent | [`02_http_postgres_kafka_event_pipeline.yaml`](./cookbook/recipes/06_multi_protocol/02_http_postgres_kafka_event_pipeline.yaml) | `Verified` |
-| `6.3` | gRPC Unary, Metadata Merging & `expected_status` | `config.grpc`, `.proto`, `authorization` redaction, `expected_status: [5]` | [`03_grpc_unary_metadata_and_expected_errors.yaml`](./cookbook/recipes/06_multi_protocol/03_grpc_unary_metadata_and_expected_errors.yaml) | `Verified` |
+| `6.3` | gRPC Unary, Metadata Merging & `expected_status` | `config.grpc`, `.proto`, `authorization` redaction, `expected_status: [5]`, `response.ok`, `expect_response` | [`03_grpc_unary_metadata_and_expected_errors.yaml`](./cookbook/recipes/06_multi_protocol/03_grpc_unary_metadata_and_expected_errors.yaml) | `Verified` |
 | `6.4` | gRPC Server-Streaming & `DescriptorPool` Cache | `grpc.server_streaming`, `loop`, `json.messages[0]`, `protox` cache reuse | [`04_grpc_server_streaming_and_descriptor_cache.yaml`](./cookbook/recipes/06_multi_protocol/04_grpc_server_streaming_and_descriptor_cache.yaml) | `Verified` |
 | `6.5` | Pooled LDAP Search, Isolated Bind & Error `49` | `config.ldap`, `search`, `authenticate`, `expected_status: [49]`, password redaction | [`05_ldap_search_authenticate_and_error_codes.yaml`](./cookbook/recipes/06_multi_protocol/05_ldap_search_authenticate_and_error_codes.yaml) | `Verified` |
 | `6.6` | Offline `ldap://noop` → HTTP Enrichment | `ldap://noop` (`ping`/`search`/`authenticate`), downstream `http` POST | [`06_ldap_noop_and_http_identity_enrichment.yaml`](./cookbook/recipes/06_multi_protocol/06_ldap_noop_and_http_identity_enrichment.yaml) | `Verified` |
 | `6.7` | HTTP → Cassandra Eventual Consistency (`poll`/`within`) | `http`, `cassandra` CQL write/read, bounded `poll.until`, `within` SLA | [`07_http_to_cassandra_eventual_consistency.yaml`](./cookbook/recipes/06_multi_protocol/07_http_to_cassandra_eventual_consistency.yaml) | `Verified` |
 | `6.8` | 6-Protocol Enterprise Orchestration Capstone | `ldap` → `http` → `postgres` → `parallel` (`kafka` + `cassandra`) → `grpc` → SLA | [`08_five_protocol_enterprise_orchestration.yaml`](./cookbook/recipes/06_multi_protocol/08_five_protocol_enterprise_orchestration.yaml) | `Verified` |
 
-### [Chapter 7 — Load Pacing, Custom Metrics & Business SLA Gates](./docs/cookbook/07_load_metrics_and_sla.md) *(9/9 Verified)*
+#### gRPC request payload
+
+Use `message` for a gRPC request payload. Recipe 6.3 sends this request.
+
+```yaml
+- name: call_dummy_unary
+  protocol: grpc
+  service: grpcbin.GRPCBin/DummyUnary
+  message:
+    f_string: order-check-42
+    f_int32: 42
+```
+
+If a gRPC step uses `body`, including `body: null`, validation fails with `Did you mean 'message'?`.
+A mock response can still use `mock.response.body`.
+
+For example, this step fails validation even though its body is null.
+
+```yaml
+- name: invalid_grpc_request
+  protocol: grpc
+  service: grpcbin.GRPCBin/DummyUnary
+  body: null
+```
+
+Remove `body` to send an empty Protobuf request.
+Use `message: {}` when you want to show the empty request explicitly.
+
+#### Optional and required response payloads
+
+Recipe 6.3 demonstrates both forms of `expect_response`.
+
+```yaml
+# An empty HTTP 204 response passes when expect_response is omitted.
+- name: accept_empty_response
+  protocol: http
+  endpoint: https://example.test/no-content
+  mock:
+    response:
+      status: 204
+  validate:
+    - response.ok
+
+# The gRPC step fails if it receives no response payload.
+- name: require_grpc_response
+  protocol: grpc
+  service: grpcbin.GRPCBin/DummyUnary
+  expect_response: true
+  message:
+    f_string: order-check-42
+  validate:
+    - response.ok
+```
+
+The gRPC step uses the `config.grpc` settings in recipe 6.3.
+When its required payload is absent, `response.ok` is false and the step fails.
+A successful response with an empty JSON object counts as a payload.
+
+This complete scenario demonstrates a missing required payload.
+Save it as `missing-response.yaml` and run it with `evento run --plan missing-response.yaml`.
+
+```yaml
+test: cookbook.response.required-payload
+description: A successful HTTP response without a required payload fails the step.
+config:
+  mock_strategy: required
+  trace_mode: full
+scenario:
+  - name: require_payload
+    protocol: http
+    endpoint: https://example.test/no-content
+    expect_response: true
+    mock:
+      response:
+        status: 204
+    track_metric:
+      name: reply_ok
+      value: response.ok
+```
+
+The run fails with `Expected a response payload, but none was received`.
+The response status is `204` and the `reply_ok` metric records `0.0`.
+
+Use `on_failure` to route a missing response to a recovery step.
+This example records the outcome in context for later steps.
+
+```yaml
+test: cookbook.response.required-payload-recovery
+description: Record a missing required response and continue through recovery.
+config:
+  mock_strategy: required
+  trace_mode: full
+scenario:
+  - name: require_payload
+    protocol: http
+    endpoint: https://example.test/no-content
+    expect_response: true
+    mock:
+      response:
+        status: 204
+    track_metric:
+      name: reply_ok
+      value: response.ok
+    on_failure: record_missing_response
+
+  - name: record_missing_response
+    protocol: script
+    script: |
+      context.response_outcome = "missing";
+```
+
+The `require_payload` step records the missing response error and `reply_ok` as `0.0`.
+The `record_missing_response` step runs and sets `response_outcome` to `missing`.
+The run completes because the recovery step succeeds.
+
+#### Review the cluster topology
+
+1. Open **Cluster** in the Admin UI.
+2. Find the online scheduler leader at the top of the manager cards.
+3. Review the other online managers and workers before the stale and offline nodes.
+4. Compare offline nodes by their last heartbeat. The most recent heartbeat appears first.
+5. Select a worker to inspect its capacity and heartbeat.
+6. Select **Refresh Topology** to update the ordering.
+
+Worker availability, such as busy or saturated, describes capacity.
+The ordering uses node liveness and heartbeat time.
+The same ordering applies to associated and unassigned workers.
+
+### [Chapter 7 — Load Pacing, Custom Metrics & Business SLA Gates](./docs/cookbook/07_load_metrics_and_sla.md) *(10/10 Verified)*
 
 | ID | Recipe | Features Combined | YAML Fixture | Status |
 |----|--------|-------------------|--------------|--------|
@@ -165,6 +310,7 @@ Before authoring or modifying any eDSL plan, verify these high-impact rules:
 | `7.7` | Recovered Failures vs `unrecovered_failures` | `mock.responses` `[503, 200]` + `retry`, `failures_only` trace retention contrast | [`07_recovered_failure_vs_unrecovered_sla_budget.yaml`](./cookbook/recipes/07_load_metrics_sla/07_recovered_failure_vs_unrecovered_sla_budget.yaml) | `Verified` |
 | `7.8` | Production Load Profile & Multi-SLA Gate | 6 VUs `step`, `shuffle` JSON + `csv`, chaos retries, 6 concurrent SLA gates | [`08_production_load_profile_with_multi_sla_gate.yaml`](./cookbook/recipes/07_load_metrics_sla/08_production_load_profile_with_multi_sla_gate.yaml) | `Verified` |
 | `7.9` | Fixed `iterations` & System `circuit_breaker` | `config.iterations: 3`, `circuit_breaker`, expected `404` tolerance, SLA | [`09_fixed_iterations_and_system_circuit_breaker.yaml`](./cookbook/recipes/07_load_metrics_sla/09_fixed_iterations_and_system_circuit_breaker.yaml) | `Verified` |
+| `7.10` | Run Metadata & Think Time | VU and run metadata, typed JSON, per-step pacing override | [`10_run_metadata_and_think_time.yaml`](./cookbook/recipes/07_load_metrics_sla/10_run_metadata_and_think_time.yaml) | `Verified` |
 
 ### [Chapter 8 — Modularity & Composition](./docs/cookbook/08_modularity_and_composition.md) *(5/5 Verified + 1 Module Fixture)*
 
@@ -178,6 +324,9 @@ Before authoring or modifying any eDSL plan, verify these high-impact rules:
 | `8.M` | Standalone `ModuleDefinition` Schema Contract | `module`, `inputs`, `outputs`, `scenario` (`use_module` runtime planned) | [`auth_flow.yaml`](./cookbook/modules/auth_flow.yaml) | `Schema-Verified` |
 
 ### [Chapter 9 — Negative & Guardrail Recipes (What Fails & Why)](./docs/cookbook/09_negative_and_guardrails.md) *(6/6 Guardrails + 5/5 Negative Fixtures Verified)*
+
+Validation reports missing profiles, unknown keys, and warnings for unimplemented DSL fields.
+See Chapter 9 for startup environment checks and validation examples.
 
 | ID | Recipe / Fixture | Failure Mode & Guardrail Verified | YAML Fixture | Status |
 |----|------------------|-----------------------------------|--------------|--------|
@@ -193,7 +342,7 @@ Before authoring or modifying any eDSL plan, verify these high-impact rules:
 | `9.A4` | Invalid Regex Syntax in `validate` | Compile-time regex check | [`04_invalid_validate_regex.yaml`](./cookbook/negative_fixtures/04_invalid_validate_regex.yaml) | `Verified-Reject` |
 | `9.A5` | Dangling `on_failure` Graph Target | Missing target step error | [`05_dangling_on_failure_target.yaml`](./cookbook/negative_fixtures/05_dangling_on_failure_target.yaml) | `Verified-Reject` |
 
-### [Chapter 10 — Environment-Namespaced Auth, TLS & Connection Profiles](./docs/cookbook/10_profiles_auth_and_tls.md) *(7/7 Verified + 1 Reference)*
+### [Chapter 10 — Environment-Namespaced Auth, TLS & Connection Profiles](./docs/cookbook/10_profiles_auth_and_tls.md) *(8/8 Verified + 1 Reference)*
 
 | ID | Recipe | Features Combined | YAML Fixture | Status |
 |----|--------|-------------------|--------------|--------|
@@ -204,7 +353,64 @@ Before authoring or modifying any eDSL plan, verify these high-impact rules:
 | `10.5` | HTTP Semaphore Pool Cap & Per-VU Cookie Isolation | `pool.max_connections: 2`, `cookie_mode: per_vu`, 6-VU session isolation | [`05_http_pool_cap_and_cookie_isolation.yaml`](./cookbook/recipes/10_profiles/05_http_pool_cap_and_cookie_isolation.yaml) | `Verified` |
 | `10.6` | PostgreSQL Connection Profile (`credentials` + Capped `PgPool`) | `protocol: postgres`, `connection: analytics_pg`, deterministic offline mock fallback | [`06_profile_driven_postgres_and_data_source.yaml`](./cookbook/recipes/10_profiles/06_profile_driven_postgres_and_data_source.yaml) | `Verified` |
 | `10.7` | Centralized Secret Redaction (URLs, Forms, XML & Validations) | Automatic `[REDACTED]` masking of query `api_key`, `Bearer` headers, form `client_secret`, and XML `<password>` tags | [`07_secret_redaction_urls_forms_and_validations.yaml`](./cookbook/recipes/10_profiles/07_secret_redaction_urls_forms_and_validations.yaml) | `Verified` |
+| `10.8` | Live connection probes | OAuth, API key, HEAD, profile fallback | [`08_probe_connections.yaml`](./cookbook/recipes/10_profiles/08_probe_connections.yaml) | `Verified` |
 | `10.P` | Enterprise Multi-Environment `profiles.yaml` Reference | `environments.{default,dev,stage}`, all 6 auth types, `tls_profiles`, all 6 protocols | [`profiles.sample.yml`](./cookbook/data/profiles.sample.yml) | `Reference` |
+
+#### Check live connections before a run
+
+Recipe 10.8 checks two HTTP services. The `dev` environment supplies `orders_api`.
+The `default` environment supplies `shared_audit`.
+
+CAUTION — The probe requests a token and sends authenticated HEAD requests to both services.
+
+1. Configure the endpoints and credentials in a local copy of [the sample profiles](./cookbook/data/profiles.sample.yml).
+2. Set `DEV_OAUTH_SECRET` and `EVENTO_ADMIN_API_KEY` in the process environment.
+3. Set the certificate paths to match your services.
+4. Run the following command from the repository root.
+
+```sh
+evento validate --plan cookbook/recipes/10_profiles/08_probe_connections.yaml \
+  --profiles profiles.yaml --probe --probe-timeout 3s
+```
+
+5. Check that `orders` and `audit_admin` each report `ok: true`.
+6. Check the credentials for HTTP 401 or 403.
+7. Check HEAD support for HTTP 405.
+
+MCP `validate_dsl` accepts the same plan in `yaml_content` with `probe: true` and `probe_timeout: "3s"`.
+[The DSL specification](./DSL_SPECIFICATION.md#310-live-connection-probes) lists all six connector checks.
+Omit both options for static validation.
+
+#### Mutual TLS and credential isolation
+
+1. Copy [the sample profiles](./cookbook/data/profiles.sample.yml) to a local profiles file.
+2. Set the CA, client certificate, and private key paths in `internal_mtls`.
+3. Set the endpoints for `orders_grpc` and `corp_ldap`.
+4. Use `tls_profile: internal_mtls` on both connections.
+5. Set the LDAP service account credentials in `db_directory_creds`.
+
+The gRPC example opens two channels with a three-second connection timeout.
+LDAP uses the certificate for service lookups and isolated user binds.
+For STARTTLS, use `ldap://` with a separate TLS profile containing `starttls: true`.
+
+PostgreSQL steps can use one connection with different `auth_profile` values.
+Each user gets a separate pool. Each pool enforces its own `max_connections` limit.
+The [wire tests](./tests/connector_pool_test.rs) check the SQL user and a concurrent gRPC token refresh.
+
+#### HTTPS connection profile
+
+A connection profile accepts `protocol: https` as an alias for `http`.
+Evento stores the canonical name `http`.
+The `base_url` scheme determines whether the client uses HTTPS.
+
+```yaml
+environments:
+  dev:
+    connections:
+      orders_api:
+        protocol: https
+        base_url: https://api.dev.local
+```
 
 ### [Chapter 11 — Namespaced Scoped Global Variables (`ProfileKind::Variables`)](./docs/cookbook/11_global_variables.md) *(5/5 Recipes + 4/4 Negative Guardrails + 1 Reference)*
 
@@ -226,6 +432,7 @@ Before authoring or modifying any eDSL plan, verify these high-impact rules:
 ### [Chapter 12 — Verify that an API call publishes a Kafka event](./docs/cookbook/12_kafka_observe.md)
 
 [01_order_created.yaml](./cookbook/recipes/12_kafka_observe/01_order_created.yaml) checks one event after an HTTP POST.
+Run it as a functional test. Load tests skip observe steps and return a warning for each skipped step.
 The recipe uses a mock by default. The chapter also gives live test instructions.
 
 ## How to Validate & Execute Recipes
@@ -247,9 +454,51 @@ evento validate --profiles cookbook/data/profiles.sample.yml --env dev --plan co
 evento run --profiles cookbook/data/profiles.sample.yml --env stage --plan cookbook/recipes/10_profiles/03_multi_env_dev_stage_switching.yaml
 ```
 
+### Connect an MCP client
+
+1. Start Evento with `evento server --host 127.0.0.1 --port 8080 --mcp-port 8090`.
+2. Set the client URL to `http://127.0.0.1:8090/mcp` for Streamable HTTP.
+3. For stdio, set the client command to the absolute path of `evento`.
+4. Set its arguments to `mcp`, `--transport`, `stdio`, `--server`, and `http://127.0.0.1:8080`.
+5. Omit `--server` to use embedded storage instead of the running Admin server.
+6. Use `/sse` only for clients that require the older HTTP/SSE transport.
+
 ### AI Agent MCP Workflow
 1. Optionally inspect or configure target profiles via `list_profiles`, `create_profile`, and `validate_tls_profile`.
 2. Call `validate_dsl` with the generated YAML (and optional `env`).
 3. If `unknown_keys`, profile, or compiler errors are returned, fix them using the structured diagnostics.
 4. Call `run_test` (with `strict_variables: true` recommended and optional `env` override).
 5. Call `get_run_results` and inspect `status`, `context_before`, `context_after`, `custom_metrics`, and `business_rules`.
+
+### Cassandra and Cosmos DB TLS
+
+Create a Cassandra connection and TLS profile in your profiles file.
+
+```yaml
+environments:
+  default:
+    tls_profiles:
+      cassandra_tls:
+        domain_name: example.cassandra.cosmos.azure.com
+    auth_profiles:
+      cassandra_auth:
+        type: credentials
+        username: env://CASSANDRA_USER
+        password: env://CASSANDRA_PASSWORD
+    connections:
+      cosmos:
+        protocol: cassandra
+        nodes: ["example.cassandra.cosmos.azure.com:10350"]
+        auth_profile: cassandra_auth
+        tls_profile: cassandra_tls
+```
+
+Use `connection: cosmos` on a Cassandra step.
+The system trust store verifies the server certificate.
+Set `ca_cert_path` when the server uses a private CA.
+
+
+### LDAP private CA and Event Hubs workload identity
+
+See [the multi-protocol chapter](./docs/cookbook/06_multi_protocol_orchestration.md#ldap-with-a-private-ca) for LDAP CA setup.
+See [workload identity](./docs/cookbook/06_multi_protocol_orchestration.md#event-hubs-workload-identity) for Event Hubs setup.

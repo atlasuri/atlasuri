@@ -1,5 +1,5 @@
 test: cookbook.cfg.delay_variants
-description: "Layer 6: Non-blocking delay variants — fixed string, context-interpolated, fixed + jitter, and uniform min/max + jitter"
+description: Run fixed, interpolated, zero, and jittered delays before an HTTP request.
 config:
   mode: realtime
   virtual_users: 1
@@ -13,6 +13,7 @@ scenario:
     protocol: script
     script: |
       context.custom_pause = "25ms";
+      context.optional_pause = "0s";
 
   - name: delay_fixed
     description: Fixed duration string delay
@@ -34,6 +35,24 @@ scenario:
       min: 20ms
       max: 40ms
       jitter: 0.1
+
+  - name: delay_zero_ms
+    description: Continue without waiting when the fixed delay is 0ms
+    delay: 0ms
+
+  - name: delay_zero_seconds
+    description: Continue without waiting when the fixed delay is 0s
+    delay: 0s
+
+  - name: delay_zero_interpolated
+    description: Disable an optional delay with a context value
+    delay: "${optional_pause}"
+
+  - name: delay_zero_with_jitter
+    description: Keep a structured zero delay at zero when jitter is set
+    delay:
+      duration: 0ms
+      jitter: 0.2
 
   - name: post_delay_http
     description: Proceed cleanly after all non-blocking delays complete
