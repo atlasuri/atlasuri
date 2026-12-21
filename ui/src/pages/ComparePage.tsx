@@ -1,3 +1,4 @@
+import { isBoolean, isText, oneOf, usePreference } from '@/lib/preferences';
 import * as React from 'react';
 import {
   AlertTriangle,
@@ -149,16 +150,12 @@ function downloadFile(filename: string, content: string, mime: string) {
 }
 
 export function ComparePage({ runs, preset = null }: ComparePageProps) {
-  const [kind, setKind] = React.useState<ComparisonKind>(preset?.kind ?? 'run');
-  const [leftId, setLeftId] = React.useState<string>(preset?.leftId ?? '');
-  const [rightId, setRightId] = React.useState<string>(preset?.rightId ?? '');
-  const [leftVersion, setLeftVersion] = React.useState<string>(
-    preset?.leftVersion ? String(preset.leftVersion) : '',
-  );
-  const [rightVersion, setRightVersion] = React.useState<string>(
-    preset?.rightVersion ? String(preset.rightVersion) : '',
-  );
-  const [includeAi, setIncludeAi] = React.useState(true);
+  const [kind, setKind] = usePreference<ComparisonKind>('evento-compare-kind', 'run', oneOf('run', 'test_case', 'suite'));
+  const [leftId, setLeftId] = usePreference('evento-compare-left', '', isText);
+  const [rightId, setRightId] = usePreference('evento-compare-right', '', isText);
+  const [leftVersion, setLeftVersion] = usePreference('evento-compare-left-version', '', isText);
+  const [rightVersion, setRightVersion] = usePreference('evento-compare-right-version', '', isText);
+  const [includeAi, setIncludeAi] = usePreference('evento-compare-ai-summary', true, isBoolean);
 
   const [testCases, setTestCases] = React.useState<TestCaseRecord[]>([]);
   const [suiteRuns, setSuiteRuns] = React.useState<SuiteRunRecord[]>([]);
@@ -349,7 +346,7 @@ export function ComparePage({ runs, preset = null }: ComparePageProps) {
             <CardContent className="p-3.5 space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-muted-foreground">{m.label}</span>
-                <Badge variant={classificationBadgeVariant(m.classification)} className="text-[10px]">
+                <Badge variant={classificationBadgeVariant(m.classification)} className="text-ui-10">
                   {m.percent_change !== null && m.percent_change !== undefined
                     ? `${m.percent_change >= 0 ? '+' : ''}${m.percent_change.toFixed(1)}%`
                     : m.classification}
@@ -767,7 +764,7 @@ export function ComparePage({ runs, preset = null }: ComparePageProps) {
                   <Sparkles className="size-4 text-primary" />
                   AI Summary &amp; Bottleneck Inferences
                 </CardTitle>
-                <Badge variant="outline" className="text-[11px] font-mono">
+                <Badge variant="outline" className="text-ui-11 font-mono">
                   {report.ai_summary.status}
                   {report.ai_summary.model ? ` · ${report.ai_summary.model}` : ''}
                 </Badge>
@@ -803,7 +800,7 @@ export function ComparePage({ runs, preset = null }: ComparePageProps) {
                                 ? 'success'
                                 : 'secondary'
                         }
-                        className="text-[10px]"
+                        className="text-ui-10"
                       >
                         {inf.severity}
                       </Badge>
@@ -965,7 +962,7 @@ export function ComparePage({ runs, preset = null }: ComparePageProps) {
                         <TableCell>
                           <Badge
                             variant={classificationBadgeVariant(m.status)}
-                            className="text-[10px]"
+                            className="text-ui-10"
                           >
                             {m.status}
                           </Badge>

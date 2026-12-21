@@ -77,6 +77,427 @@ fn create_mock_state(
 }
 
 #[actix_web::test]
+async fn replay_replaces_only_the_selected_http_body_on_the_wire() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let target = tokio::spawn(async move {
+        let mut observed = Vec::new();
+        for _ in 0..8 {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut header = Vec::new();
+            while !header.ends_with(b"\r\n\r\n") {
+                header.push(socket.read_u8().await.unwrap());
+            }
+            let header = String::from_utf8(header).unwrap();
+            let size: usize = header
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length: "))
+                .unwrap()
+                .parse()
+                .unwrap();
+            let mut body = vec![0; size];
+            socket.read_exact(&mut body).await.unwrap();
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK")
+                .await
+                .unwrap();
+            observed.push((header, String::from_utf8(body).unwrap()));
+        }
+        observed
+    });
+    let (state, _temp) = create_mock_state(12, 500);
+    let app = test::init_service(
+        App::new()
+            .app_data(state.clone())
+            .configure(configure_admin_routes),
+    )
+    .await;
+    let yaml = format!(
+        "test: workflow.replaybody\nconfig: {{mock_strategy: disabled}}\nscenario:\n  - name: first\n    protocol: http\n    endpoint: http://127.0.0.1:{port}/first\n    method: POST\n    body: original\n  - name: second\n    protocol: http\n    endpoint: http://127.0.0.1:{port}/second\n    method: POST\n    body: unchanged\n"
+    );
+    let source: Value = test::call_and_read_body_json(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/v1/tests/run")
+            .set_json(serde_json::json!({"yaml_content":yaml}))
+            .to_request(),
+    )
+    .await;
+    let id = source["run_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{source}"));
+    let wait_for_run = |id: String| {
+        let state = state.clone();
+        async move {
+            tokio::time::timeout(Duration::from_secs(8), async {
+                loop {
+                    if state.store.get_run_state(&id).unwrap().as_deref() == Some("\"Completed\"") {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+    };
+    wait_for_run(id.to_owned()).await;
+    let uri = format!("/api/v1/tests/runs/{id}/replay");
+    for body in [
+        serde_json::json!({"format":"json","value":{"item":"A123"}}),
+        serde_json::json!({"format":"raw","value":"raw=payload"}),
+        serde_json::json!({"format":"json","value":null}),
+    ] {
+        let replay: Value = test::call_and_read_body_json(
+            &app,
+            test::TestRequest::post()
+                .uri(&uri)
+                .set_json(serde_json::json!({"request_bodies":{"first":body}}))
+                .to_request(),
+        )
+        .await;
+        assert_eq!(replay["replayed_from_run_id"], id);
+        wait_for_run(replay["run_id"].as_str().unwrap().to_owned()).await;
+    }
+    let records = target.await.unwrap();
+    assert_eq!(
+        records
+            .iter()
+            .map(|(_, body)| body.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "original",
+            "unchanged",
+            r#"{"item":"A123"}"#,
+            "unchanged",
+            "raw=payload",
+            "unchanged",
+            "null",
+            "unchanged"
+        ]
+    );
+    assert!(records[2].0.contains("content-type: application/json"));
+    let rejected = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .uri(&uri)
+            .set_json(
+                serde_json::json!({"request_bodies":{"missing":{"format":"raw","value":"test"}}}),
+            )
+            .to_request(),
+    )
+    .await;
+    assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+}
+
+#[actix_web::test]
+async fn replay_per_step_requests_overrides_reach_http_server_and_redact_secrets() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let target = tokio::spawn(async move {
+        let mut records = Vec::new();
+        for _ in 0..4 {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = Vec::new();
+            let mut chunk = [0_u8; 2048];
+            let header_end = loop {
+                let n = socket.read(&mut chunk).await.unwrap();
+                if n == 0 {
+                    break buf.len();
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos + 4;
+                }
+            };
+            let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+            let content_len = head
+                .lines()
+                .find_map(|line| {
+                    let (k, v) = line.split_once(':')?;
+                    k.eq_ignore_ascii_case("content-length")
+                        .then(|| v.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .unwrap_or(0);
+            while buf.len() < header_end + content_len {
+                let n = socket.read(&mut chunk).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            let body = String::from_utf8_lossy(&buf[header_end..header_end + content_len])
+                .into_owned();
+            records.push((head.to_ascii_lowercase(), body));
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await
+                .unwrap();
+        }
+        records
+    });
+
+    let (state, _dir) = create_mock_state(12, 500);
+    let app = test::init_service(
+        App::new()
+            .app_data(state.clone())
+            .configure(configure_admin_routes),
+    )
+    .await;
+
+    let yaml = format!(
+        r#"
+test: replay.per_step_overrides
+config:
+  virtual_users: 1
+  iterations: 1
+  mock_strategy: disabled
+scenario:
+  - name: first
+    protocol: http
+    method: POST
+    endpoint: http://127.0.0.1:{port}/first
+    params:
+      keep: "1"
+      drop_me: "old"
+    headers:
+      accept: text/html
+      x-drop: bye
+    body: orig-1
+  - name: second
+    protocol: http
+    method: POST
+    endpoint: http://127.0.0.1:{port}/second
+    headers:
+      x-second: stay
+    body: orig-2
+"#
+    );
+
+    let submit: Value = test::call_and_read_body_json(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/v1/tests/run")
+            .set_json(serde_json::json!({ "yaml_content": yaml }))
+            .to_request(),
+    )
+    .await;
+    let source_id = submit["run_id"].as_str().unwrap().to_owned();
+
+    let wait_for_run = |id: String| {
+        let state = state.clone();
+        async move {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    if state.store.get_run_state(&id).unwrap().as_deref() == Some("\"Completed\"") {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+    };
+    wait_for_run(source_id.clone()).await;
+
+    let replay_uri = format!("/api/v1/tests/runs/{source_id}/replay");
+    let replay: Value = test::call_and_read_body_json(
+        &app,
+        test::TestRequest::post()
+            .uri(&replay_uri)
+            .set_json(serde_json::json!({
+                "requests": {
+                    "first": {
+                        "params": { "keep": "2", "added": "yes" },
+                        "remove_params": ["drop_me"],
+                        "headers": {
+                            "accept": "application/json",
+                            "authorization": "Bearer super-secret-replay-token"
+                        },
+                        "remove_headers": ["x-drop"],
+                        "body": { "format": "json", "value": { "ok": true } }
+                    }
+                }
+            }))
+            .to_request(),
+    )
+    .await;
+    let replay_id = replay["run_id"].as_str().unwrap().to_owned();
+    wait_for_run(replay_id.clone()).await;
+
+    let records = target.await.unwrap();
+    assert_eq!(records.len(), 4);
+
+    // Replayed "first" step (records[2]) reflects all per-step overrides on the wire
+    let (replayed_first_head, replayed_first_body) = &records[2];
+    assert!(replayed_first_head.contains("keep=2"), "{replayed_first_head}");
+    assert!(replayed_first_head.contains("added=yes"), "{replayed_first_head}");
+    assert!(!replayed_first_head.contains("drop_me="), "{replayed_first_head}");
+    assert!(
+        replayed_first_head.contains("accept: application/json"),
+        "{replayed_first_head}"
+    );
+    assert!(
+        replayed_first_head.contains("authorization: bearer super-secret-replay-token"),
+        "{replayed_first_head}"
+    );
+    assert!(!replayed_first_head.contains("x-drop:"), "{replayed_first_head}");
+    assert_eq!(replayed_first_body, r#"{"ok":true}"#);
+
+    // Untouched "second" step (records[3]) remains completely unchanged
+    let (replayed_second_head, replayed_second_body) = &records[3];
+    assert!(replayed_second_head.contains("x-second: stay"), "{replayed_second_head}");
+    assert_eq!(replayed_second_body, "orig-2");
+
+    // Stored replay plan must redact the secret authorization header
+    let stored_run: Value = test::call_and_read_body_json(
+        &app,
+        test::TestRequest::get()
+            .uri(&format!("/api/v1/tests/runs/{replay_id}"))
+            .to_request(),
+    )
+    .await;
+    let stored_json = stored_run.to_string();
+    assert!(
+        !stored_json.contains("super-secret-replay-token"),
+        "secret token leaked in stored replay plan: {stored_json}"
+    );
+
+    // Negative conflict checks fail loudly with 400 Bad Request
+    for bad_payload in [
+        serde_json::json!({
+            "requests": { "first": { "clear_body": true, "body": { "format": "raw", "value": "x" } } }
+        }),
+        serde_json::json!({
+            "requests": { "first": { "clear_auth_profile": true, "auth_profile": "some-auth" } }
+        }),
+    ] {
+        let resp = test::call_service(
+            &app,
+            test::TestRequest::post()
+                .uri(&replay_uri)
+                .set_json(bad_payload)
+                .to_request(),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+}
+
+#[actix_web::test]
+async fn managed_case_request_parameters_reach_http_server() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let capture = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buffer = Vec::new();
+        while !buffer.ends_with(b"\r\n\r\n") {
+            buffer.push(socket.read_u8().await.unwrap());
+        }
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK")
+            .await
+            .unwrap();
+        String::from_utf8(buffer).unwrap()
+    });
+    let (state, _temp) = create_mock_state(10, 500);
+    let app =
+        test::init_service(App::new().app_data(state).configure(configure_admin_routes)).await;
+    let yaml = format!(
+        "test: workflow.parameters\nconfig: {{mock_strategy: disabled, strict_variables: true}}\nscenario:\n  - name: lookup\n    protocol: http\n    endpoint: 'http://127.0.0.1:{port}/items/{{{{item}}}}'\n    params: {{size: small}}\n    headers: {{X-Test: initial}}\n"
+    );
+    let created: Value = test::call_and_read_body_json(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/v1/testcases")
+            .set_json(serde_json::json!({"name":"Inputs","status":"active","yaml_content":yaml}))
+            .to_request(),
+    )
+    .await;
+    let id = created["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{created}"));
+    let response = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .uri(&format!("/api/v1/testcases/{id}/run"))
+            .set_json(
+                serde_json::json!({"version":1,"variables":{"item":"A123"},"requests":{"lookup":{
+                    "params":{"size":"L & XL"},"headers":{"x-test":"override"}
+                }}}),
+            )
+            .to_request(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let request = tokio::time::timeout(Duration::from_secs(8), capture)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        request.starts_with("GET /items/A123?size=L+%26+XL HTTP/1.1"),
+        "{request}"
+    );
+    assert!(request.contains("x-test: override"), "{request}");
+}
+
+#[actix_web::test]
+async fn delete_environment_protects_default_and_scoped_profiles() {
+    let (state, _temp) = create_mock_state(10, 500);
+    let app =
+        test::init_service(App::new().app_data(state).configure(configure_admin_routes)).await;
+    let uri = "/api/v1/environments/temporary";
+    let variables = format!("{uri}/variables");
+    let response = test::call_service(&app, test::TestRequest::post().uri(&variables)
+        .set_json(serde_json::json!({"name":"region","scope":"orders","value":{"type":"string","value":"local"}})).to_request()).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let response =
+        test::call_service(&app, test::TestRequest::delete().uri(uri).to_request()).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let report: Value = test::read_body_json(response).await;
+    assert_eq!(report["code"], "environment_not_empty");
+    assert_eq!(report["environment"]["variable_count"], 1);
+    let response = test::call_service(
+        &app,
+        test::TestRequest::delete()
+            .uri(&format!("{variables}/region?scope=orders"))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    for (url, status) in [
+        (uri, StatusCode::NO_CONTENT),
+        ("/api/v1/environments/default", StatusCode::CONFLICT),
+    ] {
+        assert_eq!(
+            test::call_service(&app, test::TestRequest::delete().uri(url).to_request())
+                .await
+                .status(),
+            status
+        );
+    }
+    let report: Value = test::call_and_read_body_json(
+        &app,
+        test::TestRequest::get()
+            .uri("/api/v1/environments")
+            .to_request(),
+    )
+    .await;
+    assert!(
+        report
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|env| env["name"] != "temporary")
+    );
+}
+
+#[actix_web::test]
 async fn validation_diagnostics_match_mcp_and_rest() {
     let (state, _temp) = create_mock_state(10, 500);
     let backend = evento::mcp::server::McpBackend::Embedded {

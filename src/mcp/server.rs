@@ -2304,7 +2304,7 @@ impl McpServer {
                     },
                     "probe": {
                         "type": "boolean", "default": false,
-                        "description": "Check real targets after static validation. Sends HEAD, health, reflection, SELECT 1, session, metadata or bind requests."
+                        "description": "Check real targets after static validation. Sends HEAD, Cosmos DB database list, health, reflection, SELECT 1, session, metadata or bind requests."
                     },
                     "probe_timeout": {
                         "type": "string", "description": "Per-target timeout such as 5s or 500ms. Requires probe=true."

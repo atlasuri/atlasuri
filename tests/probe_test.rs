@@ -278,3 +278,110 @@ async fn grpc_health_unimplemented_falls_back_to_v1alpha_reflection() {
     assert_eq!(report["valid"], false, "{report}");
     server.abort();
 }
+
+#[path = "support/cert.rs"]
+mod cert;
+
+#[tokio::test]
+async fn cosmos_nosql_probe_signs_read_only_request_and_redacts_failures() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use openssl::pkey::PKey;
+    use std::io::Cursor;
+
+    evento::telemetry::ensure_rustls_crypto_provider();
+    let dir = cert::identity();
+    let ca = dir.path().join("ca.pem");
+    let certs = rustls_pemfile::certs(&mut Cursor::new(std::fs::read(&ca).unwrap()))
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let key = rustls_pemfile::private_key(&mut Cursor::new(
+        std::fs::read(dir.path().join("key.pem")).unwrap(),
+    ))
+    .unwrap()
+    .unwrap();
+    let config = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        for _ in 0..2 {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = acceptor.accept(socket).await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(socket.read_u8().await.unwrap());
+            }
+            let request = String::from_utf8(request).unwrap();
+            assert!(request.starts_with("GET /dbs HTTP/1.1\r\n"));
+            assert!(request.contains("x-ms-version: 2018-12-31\r\n"));
+            let date = request
+                .lines()
+                .find_map(|l| l.strip_prefix("x-ms-date: "))
+                .unwrap();
+            let header = request
+                .lines()
+                .find_map(|l| l.strip_prefix("authorization: "))
+                .unwrap();
+            let decoded = url::form_urlencoded::parse(header.as_bytes())
+                .next()
+                .unwrap()
+                .0;
+            let sig = STANDARD
+                .decode(decoded.strip_prefix("type=master&ver=1.0&sig=").unwrap())
+                .unwrap();
+            let key = PKey::hmac(b"fixture-account-key").unwrap();
+            // OpenSSL uses the signing interface to compare HMAC output.
+            let mut mac =
+                openssl::sign::Signer::new(openssl::hash::MessageDigest::sha256(), &key).unwrap();
+            mac.update(format!("get\ndbs\n\n{}\n\n", date.to_lowercase()).as_bytes())
+                .unwrap();
+            let status = if mac.sign_to_vec().unwrap() == sig {
+                "200 OK"
+            } else {
+                "401 Unauthorized"
+            };
+            socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 12\r\nConnection: close\r\n\r\nprivate-body").as_bytes()).await.unwrap();
+        }
+    });
+    let yaml = format!(
+        "test: nosql.probe\nconfig: {{mock_strategy: disabled}}\nscenario:\n  - name: account\n    protocol: cosmosdb.nosql\n    endpoint: https://localhost:{port}\n    auth_profile: account\n    tls_profile: ca\n"
+    );
+    for (key, ok, status) in [
+        ("fixture-account-key", true, 200),
+        ("wrong-account-key", false, 401),
+    ] {
+        let encoded = STANDARD.encode(key);
+        let profile = format!(
+            "environments:\n  default:\n    auth_profiles:\n      account: {{type: bearer, token: '{encoded}'}}\n    tls_profiles:\n      ca: {{ca_cert_path: '{}'}}\n",
+            ca.display()
+        );
+        let registry = ProfileRegistry::new(
+            None,
+            Some(Arc::new(
+                FileProfileLoader::from_yaml_str(&profile).unwrap(),
+            )),
+        );
+        let report = validate_plan(&yaml, None, &registry, None, true, Some("3s")).await;
+        assert_eq!(report["valid"], ok, "{report}");
+        assert_eq!(
+            report["probes"][0]["detail"],
+            format!("Cosmos DB NoSQL database list returned HTTP {status}")
+        );
+        let report = report.to_string();
+        assert!(!report.contains(&encoded) && !report.contains("private-body"));
+        let plaintext = validate_plan(
+            &yaml.replace("https://", "http://"),
+            None,
+            &registry,
+            None,
+            true,
+            Some("3s"),
+        )
+        .await;
+        assert_eq!(plaintext["valid"], false);
+    }
+    server.await.unwrap();
+}

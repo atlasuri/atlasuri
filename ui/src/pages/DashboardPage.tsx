@@ -55,6 +55,7 @@ interface DashboardPageProps {
   onViewAllRuns: () => void;
   onOpenCluster?: () => void;
   theme?: 'dark' | 'light';
+  fontScale?: number;
 }
 
 function healthDotColor(tone: HealthTone, info?: boolean): string {
@@ -92,6 +93,7 @@ export function DashboardPage({
   onViewAllRuns,
   onOpenCluster,
   theme,
+  fontScale = 1,
 }: DashboardPageProps) {
   const [editingLimits, setEditingLimits] = React.useState(false);
   const [runsInput, setRunsInput] = React.useState('');
@@ -244,7 +246,7 @@ export function DashboardPage({
     <div id="dashboard" className="space-y-6">
       <section aria-labelledby="health-heading" className="space-y-3">
         <div className="flex items-center justify-between">
-          <h2 id="health-heading" className="text-[13px] font-semibold text-[var(--text-secondary)]">
+          <h2 id="health-heading" className="text-ui-13 font-semibold text-[var(--text-secondary)]">
             System health
           </h2>
         </div>
@@ -258,7 +260,7 @@ export function DashboardPage({
               </CardTitle>
               <span
                 id="badge-evento"
-                className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[var(--text-secondary)]"
+                className="inline-flex items-center gap-1.5 text-ui-12 font-medium text-[var(--text-secondary)]"
               >
                 <span
                   className="size-[6px] shrink-0 rounded-full"
@@ -286,7 +288,7 @@ export function DashboardPage({
               </CardTitle>
               <span
                 id="badge-storage"
-                className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[var(--text-secondary)]"
+                className="inline-flex items-center gap-1.5 text-ui-12 font-medium text-[var(--text-secondary)]"
               >
                 <span
                   className="size-[6px] shrink-0 rounded-full"
@@ -329,7 +331,7 @@ export function DashboardPage({
               </CardTitle>
               <span
                 id="badge-cluster"
-                className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[var(--text-secondary)]"
+                className="inline-flex items-center gap-1.5 text-ui-12 font-medium text-[var(--text-secondary)]"
               >
                 <span
                   className="size-[6px] shrink-0 rounded-full"
@@ -357,7 +359,7 @@ export function DashboardPage({
               </CardTitle>
               <span
                 id="badge-mcp"
-                className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[var(--text-secondary)]"
+                className="inline-flex items-center gap-1.5 text-ui-12 font-medium text-[var(--text-secondary)]"
               >
                 <span
                   className="size-[6px] shrink-0 rounded-full"
@@ -385,12 +387,12 @@ export function DashboardPage({
                 <div className="flex flex-wrap items-center gap-2.5">
                   <h2
                     id="concurrency-limits-heading"
-                    className="text-[13px] font-semibold text-[var(--text-secondary)] flex items-center gap-2"
+                    className="text-ui-13 font-semibold text-[var(--text-secondary)] flex items-center gap-2"
                   >
                     <SlidersHorizontal className="size-4 text-primary" />
                     Server concurrency limits
                   </h2>
-                  <span className="text-[12px] font-normal text-[var(--text-muted)]">
+                  <span className="text-ui-12 font-normal text-[var(--text-muted)]">
                     source: {concurrencySettings.source}
                   </span>
                   {concurrencySettings.over_limit && (
@@ -420,14 +422,14 @@ export function DashboardPage({
               <div className="relative grid grid-cols-1 md:grid-cols-2 gap-8">
                 <div className="space-y-2.5">
                   <div className="flex items-baseline justify-between gap-3">
-                    <span className="text-[11px] font-medium uppercase tracking-[0.05em] text-[var(--text-secondary)]">
+                    <span className="text-ui-11 font-medium uppercase tracking-[0.05em] text-[var(--text-secondary)]">
                       Concurrent Runs
                     </span>
                     <div id="concurrency-runs-ratio" className="flex items-baseline gap-1 tabular-nums">
-                      <span className="text-[24px] leading-none font-bold text-foreground tabular-nums">
+                      <span className="text-ui-24 leading-none font-bold text-foreground tabular-nums">
                         {concurrencySettings.active_runs}
                       </span>
-                      <span className="text-[14px] font-normal text-[var(--text-muted)] tabular-nums">
+                      <span className="text-ui-14 font-normal text-[var(--text-muted)] tabular-nums">
                         {' '}
                         / {concurrencySettings.max_concurrent_runs}
                       </span>
@@ -454,14 +456,14 @@ export function DashboardPage({
 
                 <div className="space-y-2.5">
                   <div className="flex items-baseline justify-between gap-3">
-                    <span className="text-[11px] font-medium uppercase tracking-[0.05em] text-[var(--text-secondary)]">
+                    <span className="text-ui-11 font-medium uppercase tracking-[0.05em] text-[var(--text-secondary)]">
                       Active Virtual Users
                     </span>
                     <div id="concurrency-vus-ratio" className="flex items-baseline gap-1 tabular-nums">
-                      <span className="text-[24px] leading-none font-bold text-foreground tabular-nums">
+                      <span className="text-ui-24 leading-none font-bold text-foreground tabular-nums">
                         {concurrencySettings.active_vus}
                       </span>
-                      <span className="text-[14px] font-normal text-[var(--text-muted)] tabular-nums">
+                      <span className="text-ui-14 font-normal text-[var(--text-muted)] tabular-nums">
                         {' '}
                         / {concurrencySettings.max_active_vus}
                       </span>
@@ -561,12 +563,12 @@ export function DashboardPage({
                 <div className="flex flex-wrap items-center gap-2.5">
                   <h2
                     id="storage-pool-heading"
-                    className="text-[13px] font-semibold text-[var(--text-secondary)] flex items-center gap-2"
+                    className="text-ui-13 font-semibold text-[var(--text-secondary)] flex items-center gap-2"
                   >
                     <Database className="size-4 text-primary" />
                     Database connection pool
                   </h2>
-                  <span className="text-[12px] font-normal text-[var(--text-muted)]">
+                  <span className="text-ui-12 font-normal text-[var(--text-muted)]">
                     {storageSettings.backend} · source: {storageSettings.source}
                   </span>
                   {storageSettings.restart_required && (
@@ -598,14 +600,14 @@ export function DashboardPage({
             <CardContent className="space-y-4">
               <div className="flex flex-wrap items-baseline justify-between gap-4">
                 <div className="space-y-1">
-                  <span className="text-[11px] font-medium uppercase tracking-[0.05em] text-[var(--text-secondary)]">
+                  <span className="text-ui-11 font-medium uppercase tracking-[0.05em] text-[var(--text-secondary)]">
                     Active Pool Connections
                   </span>
                   <div id="storage-pool-ratio" className="flex items-baseline gap-1.5 tabular-nums">
-                    <span className="text-[24px] leading-none font-bold text-foreground tabular-nums">
+                    <span className="text-ui-24 leading-none font-bold text-foreground tabular-nums">
                       {storageSettings.pool_size}
                     </span>
-                    <span className="text-[14px] font-normal text-[var(--text-muted)] tabular-nums">
+                    <span className="text-ui-14 font-normal text-[var(--text-muted)] tabular-nums">
                       {' '}
                       / {storageSettings.active_max_connections} max ({storageSettings.pool_idle} idle)
                     </span>
@@ -673,12 +675,12 @@ export function DashboardPage({
 
       <section aria-labelledby="metrics-heading" className="space-y-3">
         <div className="flex items-center justify-between">
-          <h2 id="metrics-heading" className="text-[13px] font-semibold text-[var(--text-secondary)]">
+          <h2 id="metrics-heading" className="text-ui-13 font-semibold text-[var(--text-secondary)]">
             System metrics
           </h2>
-          <span className="text-[12px] text-[var(--text-muted)]">Past 2 hours</span>
+          <span className="text-ui-12 text-[var(--text-muted)]">Past 2 hours</span>
         </div>
-        <MetricsCharts history={metricsHistory} theme={theme} />
+        <MetricsCharts history={metricsHistory} theme={theme} fontScale={fontScale} />
       </section>
 
       <section aria-labelledby="recent-runs-heading" className="space-y-3">

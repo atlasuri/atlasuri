@@ -15,3 +15,15 @@ The Evento Admin UI (`ui/`) is built with React 19, TypeScript, Vite, Tailwind C
 - <img src="https://raw.githubusercontent.com/gratluri/evento/master/evento-asset-library/assets/icons/adaptive/context-diff.svg" width="18" height="18" alt="Context Diff" /> **VU Step Timeline, Failure Classification & Context Diffs:** Inspect per-VU step latency, `failure_class` (`system` vs `business`) and `error_kind` (`transport`, `timeout`, `rate_limited`, `auth`, `tls`, `config`, `protocol`, `business`, `cancelled`) badges, the `Class / Kind` column in Recorded Failures, assertions (with scrubbed secret values), added/modified/removed context variables, and redacted request/response traces (URL credentials/query params, `Bearer`/`Basic` tokens, headers, JSON/form/XML/SQL bodies). `trace_mode: off` omits context snapshots while keeping scrubbed summary and `failure_groups` metrics.
 - **Managed Test Cases, Suites & Schedules:** Create and edit versioned YAML test cases (`draft|active|archived`), filter by tag or `story_ref`, inspect immutable `v1`/`v2` snapshots, run suites with aggregate pass/fail gates, manage cron and one-time schedules (`timezone`, trigger history), and trace lineage back from `RunInspector`.
 - **Collapsible Sidebar & Product Version:** Collapse the left menu to icon-only mode; the current `Evento v<version>` badge is pinned at bottom-left.
+
+
+## Display and run inputs
+
+Open **Settings** in the sidebar to preview theme, fonts, text size, and table density.
+The browser remembers display settings and page selections. Open **General** to reset display settings.
+Profiles & Connections can remove an empty environment. The active selection returns to `default`.
+
+Run a managed test case to enter template variables, path values, query parameters, and headers.
+Use **Replay with Overrides** to review original variables and replace a named HTTP request body.
+Choose JSON or raw text for the body. These edits apply to the selected execution.
+See [the cookbook](https://github.com/gratluri/evento/blob/master/COOKBOOK.md#supply-test-case-inputs).

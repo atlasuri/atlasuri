@@ -20,6 +20,7 @@ import {
 } from '@/lib/format';
 
 interface MetricsChartsProps {
+  fontScale?: number;
   history: SystemMetricSnapshot[];
   theme?: 'dark' | 'light';
 }
@@ -92,11 +93,10 @@ const tooltipStyle = {
   backgroundColor: 'var(--popover)',
   borderColor: 'var(--border-subtle)',
   borderRadius: '8px',
-  fontSize: '12px',
   color: 'var(--popover-foreground)',
 };
 
-export function MetricsCharts({ history, theme }: MetricsChartsProps) {
+export function MetricsCharts({ history, theme, fontScale = 1 }: MetricsChartsProps) {
   const colors = useChartThemeColors(theme);
   const series = computeMetricsChartSeries(history);
   const latest = history.length > 0 ? history[history.length - 1] : null;
@@ -106,14 +106,14 @@ export function MetricsCharts({ history, theme }: MetricsChartsProps) {
   );
   const totalMemGb = latest ? latest.memory_total / (1024 * 1024 * 1024) : 0;
   const xTickProps = {
-    fontSize: 12,
+    fontSize: 12 * fontScale,
     fill: colors.axisMuted,
-    style: { fontVariantNumeric: 'tabular-nums' },
+    style: { fontVariantNumeric: 'var(--ui-numeric-variant)' },
   };
   const yTickProps = {
-    fontSize: 11,
+    fontSize: 11 * fontScale,
     fill: colors.axisMuted,
-    style: { fontVariantNumeric: 'tabular-nums' },
+    style: { fontVariantNumeric: 'var(--ui-numeric-variant)' },
   };
 
   return (
@@ -166,9 +166,9 @@ export function MetricsCharts({ history, theme }: MetricsChartsProps) {
                     tick={yTickProps}
                     tickLine={false}
                     axisLine={false}
-                    width={38}
+                    width={Math.ceil(38 * fontScale)}
                   />
-                  <Tooltip contentStyle={tooltipStyle} />
+                  <Tooltip contentStyle={{ ...tooltipStyle, fontSize: 12 * fontScale }} />
                   <Area
                     type="monotone"
                     dataKey="cpuPct"
@@ -238,10 +238,10 @@ export function MetricsCharts({ history, theme }: MetricsChartsProps) {
                     tickFormatter={(value: number) => `${Number(value).toFixed(1)} GB`}
                     tickLine={false}
                     axisLine={false}
-                    width={54}
+                    width={Math.ceil(54 * fontScale)}
                   />
                   <Tooltip
-                    contentStyle={tooltipStyle}
+                    contentStyle={{ ...tooltipStyle, fontSize: 12 * fontScale }}
                     formatter={(value: unknown) => [`${Number(value).toFixed(2)} GB`, 'Memory (GB)']}
                   />
                   <Area
@@ -288,10 +288,10 @@ export function MetricsCharts({ history, theme }: MetricsChartsProps) {
                     tick={yTickProps}
                     tickLine={false}
                     axisLine={false}
-                    width={46}
+                    width={Math.ceil(46 * fontScale)}
                   />
-                  <Tooltip contentStyle={tooltipStyle} />
-                  <Legend wrapperStyle={{ fontSize: '12px' }} />
+                  <Tooltip contentStyle={{ ...tooltipStyle, fontSize: 12 * fontScale }} />
+                  <Legend wrapperStyle={{ fontSize: 12 * fontScale }} />
                   <Line
                     type="monotone"
                     dataKey="netRxKbps"
@@ -346,10 +346,10 @@ export function MetricsCharts({ history, theme }: MetricsChartsProps) {
                     tick={yTickProps}
                     tickLine={false}
                     axisLine={false}
-                    width={36}
+                    width={Math.ceil(36 * fontScale)}
                   />
-                  <Tooltip contentStyle={tooltipStyle} />
-                  <Legend wrapperStyle={{ fontSize: '12px' }} />
+                  <Tooltip contentStyle={{ ...tooltipStyle, fontSize: 12 * fontScale }} />
+                  <Legend wrapperStyle={{ fontSize: 12 * fontScale }} />
                   <Line
                     type="monotone"
                     dataKey="tasksCreated"

@@ -356,6 +356,59 @@ See Chapter 9 for startup environment checks and validation examples.
 | `10.8` | Live connection probes | OAuth, API key, HEAD, profile fallback | [`08_probe_connections.yaml`](./cookbook/recipes/10_profiles/08_probe_connections.yaml) | `Verified` |
 | `10.P` | Enterprise Multi-Environment `profiles.yaml` Reference | `environments.{default,dev,stage}`, all 6 auth types, `tls_profiles`, all 6 protocols | [`profiles.sample.yml`](./cookbook/data/profiles.sample.yml) | `Reference` |
 
+#### Remove an environment
+
+1. Open **Profiles & Connections** in the Admin UI.
+2. Select the environment.
+3. Remove its connections, auth profiles, TLS profiles, and variables.
+4. Select **Delete Environment**.
+5. Confirm deletion.
+
+Evento selects `default` after deletion. The `default` environment is protected.
+`DELETE /api/v1/environments/{env}` returns HTTP 409 while the environment holds any profiles or variables.
+An empty environment has no stored profile rows. The API returns HTTP 204 for an empty namespace.
+
+#### Restore Admin UI selections
+
+The browser remembers the last environment and profile tab.
+It restores filters in Test Runs and Test Cases, and the selected items and options in Compare.
+A missing environment resets the selection to `default`. A Compare link supplies its own selections.
+
+#### Supply test case inputs
+
+1. Save an active test case with an HTTP step and a templated endpoint such as `https://api.example.test/items/{{item}}`.
+2. Add default values under `config.variables` if the test case needs them.
+3. Select **Run** in Test Cases.
+4. Enter the template values and edit the HTTP path, query parameters, or headers.
+5. Select **Run test case**.
+
+The prompt remembers non-sensitive variables, query values, relative paths without queries, and common non-sensitive headers.
+Authorization and unrecognized header values stay out of browser storage. A blank secret input keeps the configured value.
+The overrides apply to the selected version for this run. The saved test case stays intact.
+
+#### Replay with a replacement request body
+
+1. Open a run in **Test Runs**.
+2. Select **Replay with Overrides**.
+3. Review the listed variable names and edit the values you want to change.
+4. Under **Request body override**, select the HTTP step.
+5. Choose **JSON** or **Raw text**.
+6. Enter the body and submit the replay.
+
+The body override applies to one named HTTP step in a single replay.
+Use the existing variable overrides when replaying a batch.
+
+#### Adjust display settings
+
+1. Open **Settings** at the bottom of the Admin UI sidebar.
+2. Open **General**.
+3. Choose Light, Dark, or System.
+4. Choose a text size and a separate size for code and payloads.
+5. Choose a font, number alignment, and table density.
+
+Changes preview on the current page and persist in this browser.
+**Reset to Defaults** restores the dark theme and normal text sizes.
+
 #### Check live connections before a run
 
 Recipe 10.8 checks two HTTP services. The `dev` environment supplies `orders_api`.
@@ -380,6 +433,51 @@ evento validate --plan cookbook/recipes/10_profiles/08_probe_connections.yaml \
 MCP `validate_dsl` accepts the same plan in `yaml_content` with `probe: true` and `probe_timeout: "3s"`.
 [The DSL specification](./DSL_SPECIFICATION.md#310-live-connection-probes) lists all six connector checks.
 Omit both options for static validation.
+
+#### Live Cosmos DB TLS validation
+
+Both accounts are in Azure resource group `cptest`. Use the check that matches the account API.
+
+| Account | Check | Observed result |
+|---|---|---|
+| `evento` (Cassandra API) | Run `evento validate --probe` with a Cassandra connection, credentials, and TLS profile. | Certificate verification and authentication passed. The Cassandra session opened in 1,669 ms. |
+| `evento1` (NoSQL API) | Run the #64 HTTP probe against `https://evento1.documents.azure.com:443/` without credentials. | HTTPS certificate verification passed. HEAD returned 401, so Evento reported a failed probe. |
+| `evento1` (NoSQL API) | Run the authenticated #64 probe with `protocol: cosmosdb.nosql`. | The certificate-verified database list request returned HTTP 200. An invalid key returned HTTP 401. |
+
+The Cassandra probe opens a native session on port 10350.
+The NoSQL probe sends an account-key signed `GET /dbs` over HTTPS on port 443.
+An empty database list passes. Evento reports the HTTP status without returning database names.
+
+1. Save this validation plan as `cosmos-nosql.yaml`.
+
+```yaml
+test: azure.cosmos.nosql
+config: {mock_strategy: disabled}
+scenario:
+  - name: cosmos_account
+    protocol: cosmosdb.nosql
+    endpoint: https://evento1.documents.azure.com/
+    auth_profile: cosmos_account_key
+```
+
+2. Save this profile as `cosmos-profiles.yaml`.
+
+```yaml
+environments:
+  default:
+    auth_profiles:
+      cosmos_account_key:
+        type: bearer
+        token: env://EVENTO_COSMOS_ACCOUNT_KEY
+```
+
+3. Set `EVENTO_COSMOS_ACCOUNT_KEY` from your secret store.
+4. Run `evento validate --probe --plan cosmos-nosql.yaml --profiles cosmos-profiles.yaml`.
+5. Check for `valid: true` and HTTP 200.
+
+The bearer profile supplies the key for request signing. Evento sends the signature in the authorization header.
+Use `cosmosdb.nosql` in validation plans. Scenario execution does not support this protocol.
+See [Cosmos DB request signing](https://learn.microsoft.com/en-us/rest/api/cosmos-db/access-control-on-cosmosdb-resources) and [List Databases](https://learn.microsoft.com/en-us/rest/api/cosmos-db/list-databases).
 
 #### Mutual TLS and credential isolation
 

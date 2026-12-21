@@ -273,6 +273,12 @@ export function fetchEnvironments(signal?: AbortSignal): Promise<EnvironmentSumm
   return fetchProfileJson<EnvironmentSummary[]>('/api/v1/environments', { signal });
 }
 
+export async function deleteEnvironment(env: string): Promise<void> {
+  await fetchProfileJson<unknown>(`/api/v1/environments/${encodeURIComponent(env)}`, {
+    method: 'DELETE',
+  });
+}
+
 export function fetchProfiles<
   T = AuthProfileView | TlsProfileView | ConnectionProfileView | import('./types').VariableProfileView,
 >(
@@ -444,7 +450,7 @@ export function fetchTestCaseVersions(
 
 export function runTestCase(
   id: string,
-  payload?: { version?: number; env?: string },
+  payload?: { version?: number; env?: string; variables?: Record<string, string>; requests?: Record<string, import('./types').HttpRequestOverride> },
 ): Promise<{
   run_id: string;
   namespace: string;

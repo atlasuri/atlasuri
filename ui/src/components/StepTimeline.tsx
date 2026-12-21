@@ -79,12 +79,12 @@ function PollDiagnosticsBlock({ diag }: { diag: PollTimeoutDiagnostic }) {
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="font-semibold text-foreground">Poll Timeout Diagnostics</span>
-        <Badge variant="outline" className="h-5 text-[10px] font-mono">
+        <Badge variant="outline" className="min-h-5 text-ui-10 font-mono">
           {diag.attempts}/{diag.max_attempts} attempts · {diag.elapsed_ms} ms ·{' '}
           {formatPollLimitLabel(diag)}
         </Badge>
       </div>
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5 font-mono text-[11px]">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5 font-mono text-ui-11">
         <div>
           <span className="text-muted-foreground">Failed assertion: </span>
           <span className="text-rose-600 dark:text-rose-400 break-all">
@@ -266,26 +266,26 @@ function StepCard({
               <div className="rounded-md border border-border bg-muted/30 p-3 space-y-2 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-semibold">Request</span>
-                  <code className="font-mono text-[11px] text-sky-600 dark:text-sky-400 truncate">
+                  <code className="font-mono text-ui-11 text-sky-600 dark:text-sky-400 truncate">
                     {reqLine || result.request.protocol}
                   </code>
                 </div>
                 {result.request.headers && Object.keys(result.request.headers).length > 0 && (
                   <div>
-                    <div className="text-[11px] font-medium text-muted-foreground mb-1">
+                    <div className="text-ui-11 font-medium text-muted-foreground mb-1">
                       Request Headers
                     </div>
-                    <pre className="rounded bg-background/80 p-2 font-mono text-[11px] overflow-x-auto max-h-40 border border-border">
+                    <pre className="rounded bg-background/80 p-2 font-mono text-code-11 overflow-x-auto max-h-40 border border-border">
                       {JSON.stringify(result.request.headers, null, 2)}
                     </pre>
                   </div>
                 )}
                 {result.request.body !== undefined && result.request.body !== null && (
                   <div>
-                    <div className="text-[11px] font-medium text-muted-foreground mb-1">
+                    <div className="text-ui-11 font-medium text-muted-foreground mb-1">
                       Request Body
                     </div>
-                    <pre className="rounded bg-background/80 p-2 font-mono text-[11px] overflow-x-auto max-h-52 whitespace-pre-wrap break-words border border-border">
+                    <pre className="rounded bg-background/80 p-2 font-mono text-code-11 overflow-x-auto max-h-52 whitespace-pre-wrap break-words border border-border">
                       {formatJsonOrText(result.request.body)}
                     </pre>
                   </div>
@@ -309,20 +309,20 @@ function StepCard({
                 </div>
                 {result.response.headers && Object.keys(result.response.headers).length > 0 && (
                   <div>
-                    <div className="text-[11px] font-medium text-muted-foreground mb-1">
+                    <div className="text-ui-11 font-medium text-muted-foreground mb-1">
                       Response Headers
                     </div>
-                    <pre className="rounded bg-background/80 p-2 font-mono text-[11px] overflow-x-auto max-h-40 border border-border">
+                    <pre className="rounded bg-background/80 p-2 font-mono text-code-11 overflow-x-auto max-h-40 border border-border">
                       {JSON.stringify(result.response.headers, null, 2)}
                     </pre>
                   </div>
                 )}
                 {result.response.body !== undefined && result.response.body !== null && (
                   <div>
-                    <div className="text-[11px] font-medium text-muted-foreground mb-1">
+                    <div className="text-ui-11 font-medium text-muted-foreground mb-1">
                       Response Body
                     </div>
-                    <pre className="rounded bg-background/80 p-2 font-mono text-[11px] overflow-x-auto max-h-52 whitespace-pre-wrap break-words border border-border">
+                    <pre className="rounded bg-background/80 p-2 font-mono text-code-11 overflow-x-auto max-h-52 whitespace-pre-wrap break-words border border-border">
                       {formatJsonOrText(result.response.body)}
                     </pre>
                   </div>
@@ -340,13 +340,13 @@ function StepCard({
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-2.5 pt-1">
             <div className="rounded-md border border-border bg-muted/20 p-3 text-xs space-y-1">
               <div className="font-semibold">Full Context Before</div>
-              <pre className="rounded bg-background/80 p-2 font-mono text-[11px] overflow-x-auto max-h-52 border border-border">
+              <pre className="rounded bg-background/80 p-2 font-mono text-code-11 overflow-x-auto max-h-52 border border-border">
                 {JSON.stringify(result.context_before || {}, null, 2)}
               </pre>
             </div>
             <div className="rounded-md border border-border bg-muted/20 p-3 text-xs space-y-1">
               <div className="font-semibold">Full Context After</div>
-              <pre className="rounded bg-background/80 p-2 font-mono text-[11px] overflow-x-auto max-h-52 border border-border">
+              <pre className="rounded bg-background/80 p-2 font-mono text-code-11 overflow-x-auto max-h-52 border border-border">
                 {JSON.stringify(result.context_after || {}, null, 2)}
               </pre>
             </div>
@@ -416,7 +416,7 @@ export function StepTimeline({
         {dataSources.length > 0 && (
           <div>
             <div className="font-semibold mb-1">Data Sources</div>
-            <pre className="rounded bg-background/80 p-2 font-mono text-[11px] overflow-x-auto max-h-40 border border-border">
+            <pre className="rounded bg-background/80 p-2 font-mono text-code-11 overflow-x-auto max-h-40 border border-border">
               {JSON.stringify(dataSources, null, 2)}
             </pre>
           </div>
@@ -425,7 +425,7 @@ export function StepTimeline({
         {hasInitialVars ? (
           <div>
             <div className="font-semibold mb-1">Initial VU Variables</div>
-            <pre className="rounded bg-background/80 p-2 font-mono text-[11px] overflow-x-auto max-h-48 border border-border">
+            <pre className="rounded bg-background/80 p-2 font-mono text-code-11 overflow-x-auto max-h-48 border border-border">
               {JSON.stringify(initialVars, null, 2)}
             </pre>
           </div>

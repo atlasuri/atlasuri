@@ -1088,6 +1088,8 @@ It groups repeated configurations and preserves authentication overrides.
 Up to four checks run concurrently. Each check has its own deadline.
 The engine uses a temporary `PoolManager` and closes it after collecting the reports.
 It creates no run, starts no virtual users, and stores no traces.
+The NoSQL probe signs an HTTPS database list request using the resolved account key.
+It reports the HTTP status and discards the database list.
 Remote MCP forwards the options to REST. The server performs the checks.
 
 `ProbeReport` contains `step`, `protocol`, `target`, `ok`, `latency_ms`, and `detail`.
@@ -1114,3 +1116,14 @@ Shutdown closes HTTP semaphores, LDAP pools, and PostgreSQL pools. It clears the
 Kafka producers get one second to flush before the client purges pending records.
 The manager drops HTTP clients, gRPC channels, and Cassandra sessions. Outstanding clones release sockets on last drop.
 The manager limits asynchronous cleanup to five seconds and rejects new pool acquisitions.
+
+
+### Admin UI settings and request overrides
+
+The browser stores display preferences and selected filters in local storage.
+Environment deletion checks stored profiles and variables before returning success.
+The default environment remains available.
+
+Managed test case launches apply request overrides to uniquely named HTTP steps before compilation.
+Replay applies JSON or raw request bodies at the same point.
+The original test case and source run YAML stay intact.

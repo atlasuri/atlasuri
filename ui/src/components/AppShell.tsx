@@ -1,3 +1,5 @@
+import { SettingsDialog } from '@/components/SettingsDialog';
+import type { UiSettings } from '@/lib/uiSettings';
 import * as React from 'react';
 import {
   AlertTriangle,
@@ -7,11 +9,10 @@ import {
   FileCode2,
   GitCompare,
   Menu,
-  Moon,
   Network,
   RefreshCw,
   ShieldCheck,
-  Sun,
+  Settings,
   X,
 } from 'lucide-react';
 import {
@@ -39,8 +40,8 @@ export type ActiveTab =
 interface AppShellProps {
   activeTab: ActiveTab;
   onSelectTab: (tab: ActiveTab) => void;
-  theme: 'dark' | 'light';
-  onToggleTheme: () => void;
+  settings: UiSettings;
+  onSettingsChange: (value: UiSettings) => void;
   autoRefresh: boolean;
   onToggleAutoRefresh: (checked: boolean) => void;
   onManualRefresh: () => void;
@@ -54,8 +55,8 @@ interface AppShellProps {
 export function AppShell({
   activeTab,
   onSelectTab,
-  theme,
-  onToggleTheme,
+  settings,
+  onSettingsChange,
   autoRefresh,
   onToggleAutoRefresh,
   onManualRefresh,
@@ -65,6 +66,7 @@ export function AppShell({
   version,
   children,
 }: AppShellProps) {
+  const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState<boolean>(() => {
     try {
@@ -148,7 +150,7 @@ export function AppShell({
             {!sidebarCollapsed && (
               <div className="truncate">
                 <span className="text-base font-bold tracking-tight">Evento</span>
-                <span className="ml-1.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+                <span className="ml-1.5 text-ui-10 font-medium uppercase tracking-wider text-muted-foreground">
                   Admin
                 </span>
               </div>
@@ -188,7 +190,7 @@ export function AppShell({
           {navGroups.map((group) => (
             <section key={group.label} aria-label={group.label}>
               <h2 className={cn(
-                'px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground',
+                'px-3 pb-1 text-ui-11 font-semibold uppercase tracking-wider text-muted-foreground',
                 sidebarCollapsed && 'sr-only',
               )}>{group.label}</h2>
               <div className="space-y-1">
@@ -248,26 +250,6 @@ export function AppShell({
                 </TooltipContent>
               </Tooltip>
 
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    variant="outline"
-                    size="icon"
-                    onClick={onToggleTheme}
-                    aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
-                    className="size-8"
-                  >
-                    {theme === 'dark' ? (
-                      <Sun className="size-3.5" />
-                    ) : (
-                      <Moon className="size-3.5" />
-                    )}
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent side="right">
-                  Switch to {theme === 'dark' ? 'light' : 'dark'} theme
-                </TooltipContent>
-              </Tooltip>
             </div>
           ) : (
             <>
@@ -283,37 +265,26 @@ export function AppShell({
                   {backendReachable ? 'Connected' : 'Unreachable'}
                 </Badge>
               </div>
-              <Separator />
-              <div className="flex items-center justify-between px-1">
-                <span className="text-xs text-muted-foreground">Appearance</span>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={onToggleTheme}
-                  aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
-                  className="h-7 px-2.5 text-xs"
-                >
-                  {theme === 'dark' ? (
-                    <>
-                      <Sun className="size-3.5" />
-                      Light
-                    </>
-                  ) : (
-                    <>
-                      <Moon className="size-3.5" />
-                      Dark
-                    </>
-                  )}
-                </Button>
-              </div>
             </>
           )}
 
           <Separator />
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button variant="ghost" aria-label="Settings"
+                className={cn('min-h-8', sidebarCollapsed ? 'w-8 mx-auto p-0' : 'w-full justify-start')}
+                onClick={() => { setMobileMenuOpen(false); setSettingsOpen(true); }}>
+                <Settings className="size-4" />
+                {!sidebarCollapsed && 'Settings'}
+              </Button>
+            </TooltipTrigger>
+            {sidebarCollapsed && <TooltipContent side="right">Settings</TooltipContent>}
+          </Tooltip>
+          <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} settings={settings} onChange={onSettingsChange} />
           <div
             data-testid="evento-version"
             className={cn(
-              'text-[11px] font-mono text-muted-foreground tabular-nums px-1',
+              'text-ui-11 font-mono text-muted-foreground tabular-nums px-1',
               sidebarCollapsed ? 'text-center' : 'flex items-center justify-between',
             )}
             title={`Evento v${version}`}

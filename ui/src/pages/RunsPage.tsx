@@ -1,3 +1,4 @@
+import { isText, oneOf, usePreference } from '@/lib/preferences';
 import * as React from 'react';
 import {
   Check,
@@ -72,9 +73,9 @@ export function RunsPage({
   onNavigateTab,
   onCompareRuns,
 }: RunsPageProps) {
-  const [searchQuery, setSearchQuery] = React.useState('');
-  const [namespaceFilter, setNamespaceFilter] = React.useState('all');
-  const [statusFilter, setStatusFilter] = React.useState('all');
+  const [searchQuery, setSearchQuery] = usePreference('evento-runs-search', '', isText);
+  const [namespaceFilter, setNamespaceFilter] = usePreference('evento-runs-namespace', 'all', isText);
+  const [statusFilter, setStatusFilter] = usePreference<string>('evento-runs-status', 'all', oneOf('all', 'active', 'completed', 'failed', 'cancelled'));
   const [currentPage, setCurrentPage] = React.useState(1);
   const [copiedRunId, setCopiedRunId] = React.useState<string | null>(null);
   const [selectedIds, setSelectedIds] = React.useState<Set<string>>(new Set());
@@ -471,7 +472,7 @@ export function RunsPage({
                         <div className="flex items-center gap-1.5 truncate">
                           <span className="truncate">{run.plan?.namespace ?? 'unknown'}</span>
                           {replayedFrom && (
-                            <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
+                            <Badge variant="outline" className="px-1.5 py-0 text-ui-10">
                               Replayed
                             </Badge>
                           )}
@@ -499,7 +500,7 @@ export function RunsPage({
                           <RunStatusBadge run={run} />
                           {run.progress && parseRunState(run.state).isActive && (
                             <div className="min-w-[100px] space-y-0.5">
-                              <div className="flex items-center justify-between gap-1.5 text-[10px] text-muted-foreground tabular-nums">
+                              <div className="flex items-center justify-between gap-1.5 text-ui-10 text-muted-foreground tabular-nums">
                                 <span>
                                   {run.progress.overall_percent !== null &&
                                   run.progress.overall_percent !== undefined

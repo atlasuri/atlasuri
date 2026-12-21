@@ -64,7 +64,8 @@ export function DataSourcesPage({ refreshSignal }: DataSourcesPageProps = {}) {
 
   const [uploadOpen, setUploadOpen] = React.useState(false);
   const [uploadName, setUploadName] = React.useState('');
-  const [uploadNamespace, setUploadNamespace] = React.useState('default');
+  const [uploadNamespace, setUploadNamespace] = React.useState('');
+  const [uploadNamespaces, setUploadNamespaces] = React.useState<string[]>([]);
   const [uploadFormat, setUploadFormat] = React.useState('auto');
   const [uploadTags, setUploadTags] = React.useState('');
   const [uploadFile, setUploadFile] = React.useState<File | null>(null);
@@ -104,6 +105,23 @@ export function DataSourcesPage({ refreshSignal }: DataSourcesPageProps = {}) {
     }
   }, [refreshSignal, load]);
 
+  React.useEffect(() => {
+    if (!uploadOpen) return;
+
+    const controller = new AbortController();
+    setUploadNamespaces([]);
+    void fetchDataSources(undefined, controller.signal)
+      .then(({ data_sources }) => {
+        if (controller.signal.aborted) return;
+        const namespaces = data_sources.map((item) => item.namespace).filter(Boolean);
+        setUploadNamespaces([...new Set(namespaces)].sort());
+      })
+      .catch(() => {
+        // Users can still enter a namespace if the list is unavailable.
+      });
+    return () => controller.abort();
+  }, [uploadOpen]);
+
   const handleUploadSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!uploadFile) {
@@ -115,6 +133,11 @@ export function DataSourcesPage({ refreshSignal }: DataSourcesPageProps = {}) {
       setUploadError('Dataset name is required.');
       return;
     }
+    const cleanNamespace = uploadNamespace.trim();
+    if (!cleanNamespace) {
+      setUploadError('Namespace is required.');
+      return;
+    }
 
     setUploading(true);
     setUploadError(null);
@@ -122,12 +145,13 @@ export function DataSourcesPage({ refreshSignal }: DataSourcesPageProps = {}) {
       await uploadDataSource({
         file: uploadFile,
         name: cleanName,
-        namespace: uploadNamespace.trim() || 'default',
+        namespace: cleanNamespace,
         format: uploadFormat === 'auto' ? undefined : uploadFormat,
         tags: uploadTags.trim() || undefined,
       });
       setUploadOpen(false);
       setUploadName('');
+      setUploadNamespace('');
       setUploadTags('');
       setUploadFile(null);
       await load();
@@ -259,7 +283,7 @@ export function DataSourcesPage({ refreshSignal }: DataSourcesPageProps = {}) {
                     </TableCell>
                     <TableCell className="text-xs">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <Badge variant="outline" className="font-mono text-[11px]">
+                        <Badge variant="outline" className="font-mono text-ui-11">
                           {item.index_format ?? 'elias_fano'}
                         </Badge>
                         {item.index_byte_size && item.index_byte_size > 0 ? (
@@ -390,11 +414,31 @@ export function DataSourcesPage({ refreshSignal }: DataSourcesPageProps = {}) {
                 <label className="text-xs font-medium" htmlFor="ds-ns-input">
                   Namespace
                 </label>
-                <Input
-                  id="ds-ns-input"
-                  value={uploadNamespace}
-                  onChange={(e) => setUploadNamespace(e.target.value)}
-                />
+                <div className="flex gap-2">
+                  <Input
+                    id="ds-ns-input"
+                    value={uploadNamespace}
+                    onChange={(e) => setUploadNamespace(e.target.value)}
+                    placeholder="Enter name"
+                    className="min-w-0"
+                    required
+                  />
+                  {uploadNamespaces.length > 0 && (
+                    <Select
+                      value={uploadNamespaces.includes(uploadNamespace) ? uploadNamespace : ''}
+                      onValueChange={setUploadNamespace}
+                    >
+                      <SelectTrigger aria-label="Select existing namespace" className="w-auto shrink-0 px-2">
+                        Existing
+                      </SelectTrigger>
+                      <SelectContent>
+                        {uploadNamespaces.map((namespace) => (
+                          <SelectItem key={namespace} value={namespace}>{namespace}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  )}
+                </div>
               </div>
               <div className="space-y-1.5">
                 <label className="text-xs font-medium">Format</label>

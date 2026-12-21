@@ -285,6 +285,7 @@ impl Target {
                     format!("HTTP HEAD returned {status}"),
                 ));
             }
+            "cosmosdb.nosql" => return super::cosmos_probe::check(step, ctx).await,
             "grpc" => grpc_check(step, ctx).await?,
             "postgres" => {
                 let pool = postgres_pool(step, ctx).await?;

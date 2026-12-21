@@ -55,6 +55,7 @@ pub struct RunTestCaseOptions {
     pub strict_variables: Option<bool>,
     pub variables: Option<HashMap<String, String>>,
     pub overrides: Option<ReplayConfigOverrides>,
+    pub requests: HashMap<String, crate::engine::request_overrides::HttpRequestOverride>,
     pub suite_run_id: Option<String>,
     pub schedule_id: Option<String>,
 }
@@ -210,9 +211,11 @@ pub async fn launch_test_case_run(
         .await
         .map_err(|e| LaunchError::Validation(format!("Global variable error: {e}")))?;
 
-    let test_plan =
+    let mut test_plan =
         TestPlan::from_yaml_str_with_globals(&yaml_content, &resolved_vars, strict_override)
             .map_err(|e| LaunchError::Validation(e.to_string()))?;
+    crate::engine::request_overrides::apply_http_overrides(&mut test_plan.scenario, &opts.requests)
+        .map_err(LaunchError::Validation)?;
     let mut exec_plan =
         Compiler::compile(&test_plan).map_err(|e| LaunchError::Validation(e.to_string()))?;
     exec_plan.config.env = effective_env;

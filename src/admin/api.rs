@@ -77,6 +77,10 @@ pub struct ReplayRequest {
     pub config: Option<ReplayConfigOverrides>,
     #[serde(default)]
     pub variables: Option<HashMap<String, String>>,
+    #[serde(default)]
+    pub request_bodies: HashMap<String, crate::engine::request_overrides::RequestBodyOverride>,
+    #[serde(default)]
+    pub requests: HashMap<String, crate::engine::request_overrides::HttpRequestOverride>,
 }
 
 /// Response payload returned when a single run replay is accepted.
@@ -1402,7 +1406,7 @@ async fn execute_replay_one(
             )
         })?;
 
-    let test_plan =
+    let mut test_plan =
         TestPlan::from_yaml_str_with_globals(&yaml_content, &resolved_vars, strict_override)
             .map_err(|e| {
                 ReplayError::new(
@@ -1411,6 +1415,25 @@ async fn execute_replay_one(
                     format!("Invalid YAML: {}", e),
                 )
             })?;
+    let mut merged_overrides = req.requests.clone();
+    for (name, body) in &req.request_bodies {
+        let entry = merged_overrides.entry(name.clone()).or_default();
+        if entry.body.is_some() || entry.clear_body {
+            return Err(ReplayError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_override",
+                format!(
+                    "Step '{name}' cannot specify body overrides in both 'requests' and 'request_bodies'."
+                ),
+            ));
+        }
+        entry.body = Some(body.clone());
+    }
+    crate::engine::request_overrides::apply_http_overrides(
+        &mut test_plan.scenario,
+        &merged_overrides,
+    )
+    .map_err(|error| ReplayError::new(StatusCode::BAD_REQUEST, "invalid_override", error))?;
     let mut exec_plan = Compiler::compile(&test_plan).map_err(|e| {
         ReplayError::new(
             StatusCode::BAD_REQUEST,
@@ -1621,6 +1644,8 @@ async fn handle_batch_replay(
     let shared_req = ReplayRequest {
         config: req.config,
         variables: req.variables,
+        request_bodies: HashMap::new(),
+        requests: HashMap::new(),
     };
 
     let mut results = Vec::with_capacity(req.run_ids.len());
@@ -1828,6 +1853,33 @@ async fn list_environments(data: web::Data<AppState>) -> impl Responder {
     match data.profiles.list_environments() {
         Ok(envs) => HttpResponse::Ok().json(envs),
         Err(e) => profile_error_response(e),
+    }
+}
+
+/// Environments are derived from their stored profile rows. An empty namespace
+/// has no row to remove. A non-empty namespace must be cleared explicitly.
+#[delete("/api/v1/environments/{env}")]
+async fn delete_environment(data: web::Data<AppState>, path: web::Path<String>) -> HttpResponse {
+    let env = match crate::profiles::validate_profile_identifier("env", &path) {
+        Ok(env) => env,
+        Err(error) => return profile_error_response(error),
+    };
+    if env == crate::profiles::DEFAULT_ENV {
+        return HttpResponse::Conflict().json(serde_json::json!({
+            "code": "environment_protected",
+            "error": "The default environment cannot be deleted."
+        }));
+    }
+    match data.profiles.list_environments() {
+        Ok(envs) => match envs.into_iter().find(|item| item.name == env) {
+            Some(counts) => HttpResponse::Conflict().json(serde_json::json!({
+                "code": "environment_not_empty",
+                "error": format!("Remove all profiles and variables from '{env}' before deleting it."),
+                "environment": counts
+            })),
+            None => HttpResponse::NoContent().finish(),
+        },
+        Err(error) => profile_error_response(error),
     }
 }
 
@@ -2108,6 +2160,7 @@ pub fn configure_api_routes(cfg: &mut web::ServiceConfig) {
         .service(get_compare_tests)
         .service(get_metrics_history)
         .service(list_environments)
+        .service(delete_environment)
         .service(list_profiles_in_env)
         .service(create_profile_in_env)
         .service(get_profile_in_env)

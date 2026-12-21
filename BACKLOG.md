@@ -84,6 +84,12 @@
 - [64. Live Pre-Flight Connectivity & Auth Probe (`evento validate --probe` / `validate_dsl`) (PR 5)](#64-live-pre-flight-connectivity-auth-probe-evento-validate---probe-validate_dsl-pr-5)
 - [65. Admin UI Minor Polish: Recorded Failures Layout & Search Input Accessibility](#65-admin-ui-minor-polish-recorded-failures-layout-search-input-accessibility)
 - [39b. Left-Hand Navigation Menu Reorganization](#39b-left-hand-navigation-menu-reorganization)
+- [71. Admin UI Tabbed Settings Modal (Theme, Relative Font Scale & Typography)](#71-admin-ui-tabbed-settings-modal-theme-relative-font-scale-typography)
+- [72. Retain Last Selected UI Options & Environment State](#72-retain-last-selected-ui-options-environment-state)
+- [73. Delete / Remove Environment in Profiles & Connections](#73-delete-remove-environment-in-profiles-connections)
+- [74. Test Case Run Parameter Prompt (Path, Query, Header & Remembered Values)](#74-test-case-run-parameter-prompt-path-query-header-remembered-values)
+- [75. Replay Dialog: Pre-Listed Variables, Auto-Fit Sizing & Body Override](#75-replay-dialog-pre-listed-variables-auto-fit-sizing-body-override)
+- [76. Replay Dialog: HTTPie-Style Live Request Editor (`Params`, `Headers`, `Auth`, `Body`, `Variables`) & Visible Current Config — COMPLETED](#76-replay-dialog-httpie-style-live-request-editor-params-headers-auth-body-variables-visible-current-config-completed)
 
 ## Open
 
@@ -530,6 +536,9 @@ Update the Evento Admin UI page titles, refresh controls, tabs, tables, health c
 - Added CLI, REST, and MCP options for live probes and per-target timeouts.
 - Added regression tests for connectivity, authentication, TLS, topic metadata, and safe diagnostics.
 - Documented the checks in DSL section 3.10 and cookbook recipe 10.8.
+- Live Azure validation in `cptest` passed for `evento` (Cassandra API). The #64 probe authenticated and established a certificate-verified TLS session in 1,669 ms.
+- Added the authenticated `cosmosdb.nosql` probe. It sends a signed database list request over certificate-verified HTTPS. Live validation against `evento1` returned HTTP 200 with the current key and HTTP 401 with an invalid key.
+- See [the cookbook](./COOKBOOK.md#live-cosmos-db-tls-validation) for Cassandra and NoSQL validation plans.
 
 ### 65. Admin UI Minor Polish: Recorded Failures Layout & Search Input Accessibility
 - **Completed:** Failure VU labels stay on one line. Class and kind badges stay together. The search input has an ID and name.
@@ -606,3 +615,44 @@ Update the Evento Admin UI page titles, refresh controls, tabs, tables, health c
   - Stream `RecordBatch` partitions with bounded row-group buffering, CSV-equivalent VU/worker row sharding and cursor behavior, and `config.iterations: until_eof` support.
 - **Resilience & Tooling:**
   - Track `rows_read`, `rows_written`, and `bytes_transferred`; classify `UNAVAILABLE` / `DEADLINE_EXCEEDED` as `system` (identically for reads and writes) and SQL/schema errors as `business`; add `--probe` (`GetSqlInfo` / `GetFlightInfo`), `noop` mode, and `trace_mode` redaction.
+
+### 71. Admin UI Tabbed Settings Modal (Theme, Relative Font Scale & Typography)
+- Added browser-local General settings for theme, text size, code size, font stacks, number alignment, and table density. Verified live preview, reload, and reset in the browser.
+- **Goal:** Add a **Settings** entry at the bottom of the left navigation sidebar (`ui/src/components/AppShell.tsx`) opening a tabbed Settings dialog (`Dialog` + `Tabs`) with live preview, combining **Theme + Typography** controls under **General** without altering routing, state, or functional behavior.
+- **Sidebar & Tabbed Dialog (`ui/src/components/AppShell.tsx`):**
+  - Place a **Settings** icon/button in the bottom sidebar footer (above the version row, with tooltip in collapsed `w-16` mode) that opens a tabbed Settings modal (`General`, extensible for future tabs such as `Telemetry` / `Shortcuts`).
+  - Keep existing routing (`App.tsx` tabs) and active page state intact so users preview font and theme changes live without losing scroll position or filters.
+- **Theme + Font Controls (`General` Tab):**
+  - **Theme:** Consolidate `Light`, `Dark`, and `System` (`prefers-color-scheme`) alongside optional contrast/palette presets in `ui/src/index.css`.
+  - **Relative Font Scale:** Provide bounded presets (`90%`, `100%`, `108%`, `115%` or slider with reset-to-default) rather than unbounded CSS `zoom` (which breaks Recharts hit-testing and fixed popovers).
+  - **Code / Trace Payload Font Scale:** Include a separate font-size slider (`--code-font-scale`) for `<pre>` / monospace code and trace payload blocks (`StepTimeline.tsx`, YAML/JSON viewers).
+  - **Font Attributes:** Allow selecting `--font-sans` (System UI / Humanist / Geometric local stacks — no external CDN dependency for air-gapped environments), `--font-mono` (code/payload stack), `tabular-nums` toggle (default on), and compact/comfortable table density.
+- **Adaptability & Zero-Side-Effect Hardening:**
+  - Migrate the ~108 hardcoded `text-[10px]`–`text-[24px]` classes across `RunInspector.tsx` (43), `DashboardPage.tsx` (20), `StepTimeline.tsx` (15), etc. to `rem` or `calc(... * var(--ui-font-scale))` tokens (and update `DashboardPage.test.tsx` class assertions) so dense telemetry text scales uniformly without widening sidebar chrome or clipping `h-5` badges.
+  - Pass `--ui-font-scale` into `MetricsCharts.tsx` Recharts tick/legend `fontSize` props so SVG charts scale cleanly with DOM text.
+  - Persist settings in browser-local `localStorage` (`evento-ui-settings`) with schema validation, safe fallback to current theme (`dark`) and default font on corrupt JSON or blocked storage, and a `Reset to Defaults` button.
+
+### 72. Retain Last Selected UI Options & Environment State
+- The browser restores environment selections, run and case filters, and comparison inputs. A deleted or unavailable environment falls back to default. Verified navigation and reload in the browser.
+- **Goal:** Remember the user's last selected options across Admin UI views instead of resetting to `"default"` on every page load or tab switch.
+- **Scope:** Persist the last selected `environment` in **Profiles & Connections** (`ProfilesPage.tsx`), plus active filters/selections across **Test Runs**, **Test Cases**, and **Compare**, in browser-local `localStorage` with safe fallback to `"default"` if the stored environment no longer exists.
+
+### 73. Delete / Remove Environment in Profiles & Connections
+- Added confirmation and an environment deletion route. The API protects default and returns HTTP 409 for non-empty environments. Verified 409 and 204 against a live local server.
+- **Goal:** Allow users to delete an environment from **Profiles & Connections** (`ProfilesPage.tsx` + backend API).
+- **Scope:** Add a delete action with confirmation dialog; handle or warn on referential dependencies (profiles/connections/variables scoped to that environment, returning `409 Conflict` or offering cascade/cleanup) and clear the stored selection if the active environment is deleted.
+
+### 74. Test Case Run Parameter Prompt (Path, Query, Header & Remembered Values)
+- Added the managed test case input prompt and launch overrides. Verified template substitution, query encoding, and header replacement against a live HTTP target.
+- **Goal:** When running a test case that defines input parameters or `{{...}}` placeholders (e.g., `GET https://somehost/caliber/{{gun}}`), open a parameter prompt dialog before execution.
+- **Scope:** Parse and display key-value pairs for **path**, **query**, **header**, and template variables with their defaults, allow editing/adding values, and persist the last entered values per test case in `localStorage` for repeated runs.
+
+### 75. Replay Dialog: Pre-Listed Variables, Auto-Fit Sizing & Body Override
+- Replay lists variables from the original run and can override a named HTTP request body in JSON or raw text. Verified both body formats against a live HTTP target.
+- **Goal:** Improve **Replay with Overrides** (`ReplayDialog.tsx`) in **Test Executions** for fast, scroll-free editing.
+- **Scope:** Pre-populate all variables used in the original run as editable rows (with ability to add new variables), auto-fit/expand the dialog height and width to content (within viewport bounds), and add a dedicated **Request Body** override editor (e.g., JSON/raw POST body).
+
+### 76. Replay Dialog: HTTPie-Style Live Request Editor (`Params`, `Headers`, `Auth`, `Body`, `Variables`) & Visible Current Config — COMPLETED
+- Implemented per-step `requests` overrides (`params`, `remove_params`, `headers`, `remove_headers`, `auth_profile`, `clear_auth_profile`, `body`, `clear_body`, `endpoint`, `path`) in `src/engine/request_overrides.rs` and `POST /api/v1/tests/runs/{id}/replay` (`src/admin/api.rs`) with conflict validation and secret redaction.
+- Redesigned `ui/src/components/ReplayDialog.tsx` with active step selector, HTTPie-style `Params` / `Headers` / `Auth` / `Body` / `Variables` tabs, toggleable key-value rows (`Original` / `Modified` / `Removed` / `Added` + blank add row), visible original execution config values, `Reset Overrides`, and non-clipping sticky footer.
+- Verified via `cargo test --test admin_ui_test replay_` (6 live wire tests), `npm --prefix ui test` (14 test files, 49 tests), live browser verification against a local Evento server + HTTP echo target, and updated `DSL_SPECIFICATION.md`.

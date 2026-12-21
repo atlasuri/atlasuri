@@ -1,3 +1,4 @@
+import { isText, oneOf, usePreference } from '@/lib/preferences';
 import * as React from 'react';
 import {
   AlertTriangle,
@@ -15,6 +16,7 @@ import {
 import {
   ApiError,
   createProfile,
+  deleteEnvironment,
   deleteProfile,
   fetchEnvironments,
   fetchProfiles,
@@ -80,8 +82,8 @@ export function ProfilesPage() {
   const [environments, setEnvironments] = React.useState<EnvironmentSummary[]>([
     { name: 'default', auth_count: 0, tls_count: 0, connection_count: 0 },
   ]);
-  const [selectedEnv, setSelectedEnv] = React.useState<string>('default');
-  const [activeKind, setActiveKind] = React.useState<ProfileKind>('connections');
+  const [selectedEnv, setSelectedEnv] = usePreference('evento-profiles-environment', 'default', isText);
+  const [activeKind, setActiveKind] = usePreference<ProfileKind>('evento-profiles-kind', 'connections', oneOf('connections', 'auth', 'tls', 'variables'));
 
   const [connections, setConnections] = React.useState<ConnectionProfileView[]>([]);
   const [authProfiles, setAuthProfiles] = React.useState<AuthProfileView[]>([]);
@@ -97,6 +99,27 @@ export function ProfilesPage() {
   // New environment modal
   const [newEnvOpen, setNewEnvOpen] = React.useState(false);
   const [newEnvName, setNewEnvName] = React.useState('');
+
+  const [removeEnv, setRemoveEnv] = React.useState<string | null>(null);
+  const [removeEnvError, setRemoveEnvError] = React.useState<string | null>(null);
+  const [removingEnv, setRemovingEnv] = React.useState(false);
+
+  const handleRemoveEnvironment = async () => {
+    if (!removeEnv) return;
+    setRemovingEnv(true);
+    setRemoveEnvError(null);
+    try {
+      await deleteEnvironment(removeEnv);
+      if (draftEnv.current === removeEnv) draftEnv.current = null;
+      setEnvironments((items) => items.filter((env) => env.name !== removeEnv));
+      setSelectedEnv((selection) => selection === removeEnv ? 'default' : selection);
+      setRemoveEnv(null);
+    } catch (error) {
+      setRemoveEnvError(error instanceof Error ? error.message : 'Failed to delete environment');
+    } finally {
+      setRemovingEnv(false);
+    }
+  };
 
   // Connection modal state
   const [connDialogOpen, setConnDialogOpen] = React.useState(false);
@@ -188,7 +211,10 @@ export function ProfilesPage() {
   const [deleteError, setDeleteError] = React.useState<string | null>(null);
   const [deleting, setDeleting] = React.useState(false);
 
+  const draftEnv = React.useRef<string | null>(null);
+  const loadSequence = React.useRef(0);
   const loadAll = React.useCallback(async () => {
+    const sequence = ++loadSequence.current;
     setLoading(true);
     setLoadError(null);
     try {
@@ -206,6 +232,15 @@ export function ProfilesPage() {
           : fetchProfiles<TlsProfileView>('default', 'tls'),
       ]);
 
+      if (loadSequence.current !== sequence) return;
+      if (selectedEnv !== 'default' && !envs.some((env) => env.name === selectedEnv) &&
+          draftEnv.current !== selectedEnv) {
+        setSelectedEnv('default');
+        return;
+      }
+      if (draftEnv.current && envs.some((env) => env.name === draftEnv.current)) {
+        draftEnv.current = null;
+      }
       setEnvironments((prev) => {
         const merged = [...envs];
         if (!merged.some((e) => e.name === selectedEnv)) {
@@ -240,11 +275,11 @@ export function ProfilesPage() {
         ).sort(),
       );
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : 'Failed to load profiles');
+      if (loadSequence.current === sequence) setLoadError(err instanceof Error ? err.message : 'Failed to load profiles');
     } finally {
-      setLoading(false);
+      if (loadSequence.current === sequence) setLoading(false);
     }
-  }, [selectedEnv]);
+  }, [selectedEnv, setSelectedEnv]);
 
   React.useEffect(() => {
     void loadAll();
@@ -253,8 +288,9 @@ export function ProfilesPage() {
   const handleAddEnvironment = (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = newEnvName.trim();
-    if (!cleaned) return;
+    if (!cleaned || !/^[A-Za-z0-9._-]{1,128}$/.test(cleaned)) return;
     if (!environments.some((env) => env.name === cleaned)) {
+      draftEnv.current = cleaned;
       setEnvironments((prev) => [
         ...prev,
         { name: cleaned, auth_count: 0, tls_count: 0, connection_count: 0 },
@@ -788,6 +824,20 @@ export function ProfilesPage() {
             <Plus className="size-3.5" />
             New Environment
           </Button>
+          {selectedEnv !== 'default' && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={loading}
+              onClick={() => {
+                setRemoveEnvError(null);
+                setRemoveEnv(selectedEnv);
+              }}
+            >
+              <Trash2 className="size-3.5" />
+              Delete Environment
+            </Button>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -989,7 +1039,7 @@ export function ProfilesPage() {
                         </TableCell>
                         <TableCell>
                           {auth.has_secret ? (
-                            <Badge variant="secondary" className="gap-1 font-mono text-[11px]">
+                            <Badge variant="secondary" className="gap-1 font-mono text-ui-11">
                               <Lock className="size-3" />
                               [REDACTED]
                             </Badge>
@@ -1157,7 +1207,7 @@ export function ProfilesPage() {
                         <TableCell>
                           <Badge
                             variant={item.scope === '*' ? 'secondary' : 'outline'}
-                            className="font-mono text-[11px]"
+                            className="font-mono text-ui-11"
                           >
                             {item.scope}
                           </Badge>
@@ -1167,7 +1217,7 @@ export function ProfilesPage() {
                         </TableCell>
                         <TableCell className="font-mono text-xs max-w-[260px] truncate">
                           {item.secret ? (
-                            <Badge variant="secondary" className="gap-1 font-mono text-[11px]">
+                            <Badge variant="secondary" className="gap-1 font-mono text-ui-11">
                               <Lock className="size-3" />
                               [REDACTED]
                             </Badge>
@@ -1217,6 +1267,26 @@ export function ProfilesPage() {
         </TabsContent>
       </Tabs>
 
+      <Dialog open={removeEnv !== null} onOpenChange={(open) => {
+        if (!open && !removingEnv) setRemoveEnv(null);
+      }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Delete environment {removeEnv}?</DialogTitle>
+            <DialogDescription>
+              Remove its connections, auth profiles, TLS profiles, and variables first.
+            </DialogDescription>
+          </DialogHeader>
+          {removeEnvError && <p role="alert" className="text-sm text-destructive">{removeEnvError}</p>}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRemoveEnv(null)} disabled={removingEnv}>Cancel</Button>
+            <Button variant="destructive" onClick={() => void handleRemoveEnvironment()} disabled={removingEnv}>
+              {removingEnv ? 'Deleting…' : 'Delete environment'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       {/* New Environment Dialog */}
       <Dialog open={newEnvOpen} onOpenChange={setNewEnvOpen}>
         <DialogContent className="max-w-sm">
@@ -1230,6 +1300,8 @@ export function ProfilesPage() {
             <Input
               aria-label="Environment name"
               placeholder="e.g. stage"
+              pattern="[A-Za-z0-9._\-]+"
+              maxLength={128}
               value={newEnvName}
               onChange={(e) => setNewEnvName(e.target.value)}
               required

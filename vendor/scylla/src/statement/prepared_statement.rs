@@ -224,7 +224,7 @@ impl PreparedStatement {
     pub(crate) fn extract_partition_key<'ps>(
         &'ps self,
         bound_values: &'ps SerializedValues,
-    ) -> Result<PartitionKey, PartitionKeyExtractionError> {
+    ) -> Result<PartitionKey<'ps>, PartitionKeyExtractionError> {
         PartitionKey::new(self.get_prepared_metadata(), bound_values)
     }
 
@@ -277,7 +277,7 @@ impl PreparedStatement {
     }
 
     /// Return keyspace name and table name this statement is operating on.
-    pub fn get_table_spec(&self) -> Option<&TableSpec> {
+    pub fn get_table_spec(&self) -> Option<&TableSpec<'_>> {
         self.get_prepared_metadata()
             .col_specs
             .first()

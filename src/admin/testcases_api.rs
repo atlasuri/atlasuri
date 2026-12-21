@@ -131,6 +131,8 @@ struct RunTestCaseHttpBody {
     variables: Option<HashMap<String, String>>,
     #[serde(default)]
     overrides: Option<ReplayConfigOverrides>,
+    #[serde(default)]
+    requests: HashMap<String, crate::engine::request_overrides::HttpRequestOverride>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -308,6 +310,7 @@ async fn run_testcase_endpoint(
         strict_variables: req.strict_variables,
         variables: req.variables,
         overrides: req.overrides,
+        requests: req.requests,
         suite_run_id: None,
         schedule_id: None,
     };

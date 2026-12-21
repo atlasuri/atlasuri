@@ -33,6 +33,8 @@ The evento Domain-Specific Language (eDSL) provides a declarative, extensible, a
   - [3.7 LDAP Defaults (`config.ldap`)](#37-ldap-defaults-configldap) *(Implemented)*
   - [3.8 Environment-Namespaced Auth, TLS & Connection Profiles](#38-environment-namespaced-auth-tls--connection-profiles) *(Implemented)*
   - [3.9 Namespaced Scoped Global Variables](#39-namespaced-scoped-global-variables) *(Implemented)*
+    - [Managed test case inputs](#managed-test-case-inputs)
+    - [Replay request bodies](#replay-request-bodies)
   - [3.10 Live connection probes](#310-live-connection-probes)
 - [4. Data Sources and Generation](#4-data-sources-and-generation) *(Implemented)*
   - [4.1 The Faker Integration (`$faker.*`)](#41-the-faker-integration-faker)
@@ -358,6 +360,9 @@ Reusable credentials, TLS/mTLS certificates, and protocol connection pools MAY b
 
 CAUTION — `insecure_skip_verify: true` disables server certificate verification. Use it only in isolated development tests.
 
+The Admin UI can remove an empty environment. Delete its profiles and variables first.
+The default environment remains available. Existing plans retain their configured environment names.
+
 *   **Strict Pre-Run Validation:** Unknown `connection`, `auth_profile`, or `tls_profile` references fail loudly before launching VUs.
 
 ```yaml
@@ -394,6 +399,27 @@ Global variables MAY be stored per environment and dotted test namespace scope (
     *   Type mismatches (for example supplying a string variable to `config.virtual_users`) fail compilation with field diagnostics.
     *   `RunOperationalStats` and `RunSummary` record non-secret `resolved_global_variables` alongside `secret_variable_names` (never secret values), while `run:<id>:yaml` keeps raw `{{var}}` placeholders intact for cross-environment Replay.
 
+#### Managed test case inputs
+
+The Admin UI prompts for HTTP template values and configured request parameters.
+During launch, `variables` seed the VU context and override values from `config.variables`.
+The launch API accepts `requests` keyed by unique HTTP step name.
+Use `endpoint` or `path` to replace the target. Use `params` and `headers` to merge fields.
+Header names match case-insensitively.
+The overrides apply to the current run and do not change the test case version.
+
+#### Replay per-step request overrides
+
+A single run replay (`POST /api/v1/tests/runs/{run_id}/replay`) accepts `requests` keyed by unique HTTP step name, in addition to `request_bodies`.
+Each step entry in `requests` supports:
+- `endpoint` or `path`: replace the step target URL or path (mutually exclusive).
+- `params` and `remove_params`: merge query parameters or remove existing keys before merging.
+- `headers` and `remove_headers`: merge HTTP headers or remove existing headers case-insensitively before merging.
+- `auth_profile` or `clear_auth_profile`: override or clear the step's named authentication profile (mutually exclusive).
+- `body` or `clear_body`: override (`format: json` or `format: raw`) or remove the step's request body (mutually exclusive).
+JSON bodies set `Content-Type: application/json`. Raw bodies keep the configured headers.
+Replay applies all overrides before compilation and scrubs sensitive headers before storing the replayed run plan. The original run and its YAML stay intact.
+
 ### 3.10 Live connection probes
 
 Validation defaults to static checks. A live probe requires a CLI flag or API argument.
@@ -427,6 +453,7 @@ A successful probe does not guarantee access from every distributed worker.
 | gRPC | Health `Check` for the service, then reflection if health returns `UNIMPLEMENTED` | `SERVING` or the requested method exists in reflection v1 or v1alpha |
 | PostgreSQL and database feeds | `SELECT 1` | The server returns 1 |
 | Cassandra and Cosmos DB Cassandra API | Open a session with the configured keyspace | The driver establishes the session |
+| Cosmos DB NoSQL (`cosmosdb.nosql`) | Account-key signed HTTPS `GET /dbs` | HTTP 200, including an empty list |
 | Kafka and Event Hubs | Read topic metadata with automatic topic creation disabled | The topic and selected partitions exist |
 | LDAP and LDAPS | Acquire a connection with the service account | The bind succeeds |
 
@@ -435,6 +462,10 @@ It skips mocked steps, scripts, and local LDAP no-op steps.
 It does not run scenario SQL, CQL, business RPCs, user binds, or Kafka writes.
 A target that requires a value from a script, feed row, or earlier response can fail resolution.
 Provide a fixed target or a profile variable for that check.
+
+For NoSQL, use a validation-only step with an HTTPS account root URL and a bearer profile containing the Base64 account key.
+Use an environment secret reference for the key. The probe requires certificate verification and does not follow redirects.
+See [the NoSQL cookbook example](./COOKBOOK.md#live-cosmos-db-tls-validation).
 
 Static errors prevent network checks. A failed probe sets `valid` to `false` and the CLI exits with code 1.
 Successful static validation with probes enabled returns an empty `probes` array when no live targets exist.

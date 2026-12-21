@@ -76,9 +76,9 @@ describe('DashboardPage Server Concurrency Limits (#31)', () => {
     expect(document.querySelector('#concurrency-runs-ratio')).toHaveTextContent('2 / 10');
     expect(document.querySelector('#concurrency-vus-ratio')).toHaveTextContent('50 / 500');
     expect(screen.getByText('source: default')).toBeInTheDocument();
-    expect(screen.getByText('System health')).toHaveClass('text-[13px]', 'font-semibold');
-    expect(screen.getByText('Server concurrency limits')).toHaveClass('text-[13px]', 'font-semibold');
-    expect(screen.getByText('System metrics')).toHaveClass('text-[13px]', 'font-semibold');
+    expect(screen.getByText('System health')).toHaveClass('text-ui-13', 'font-semibold');
+    expect(screen.getByText('Server concurrency limits')).toHaveClass('text-ui-13', 'font-semibold');
+    expect(screen.getByText('System metrics')).toHaveClass('text-ui-13', 'font-semibold');
     expect(document.querySelector('#card-evento')).toHaveClass('py-4', 'px-5', 'rounded-[8px]', 'shadow-none');
     expect(document.querySelector('#badge-evento [aria-hidden="true"]')).toHaveClass('size-[6px]', 'rounded-full');
     expect(screen.getByTestId('concurrency-grid-divider')).toBeInTheDocument();

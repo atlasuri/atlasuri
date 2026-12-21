@@ -1,3 +1,4 @@
+import { useUiSettings } from '@/lib/uiSettings';
 import * as React from 'react';
 import {
   fetchAllRuns,
@@ -72,13 +73,7 @@ export function App() {
   const [selectedRunId, setSelectedRunId] = React.useState<string | null>(
     initialRoute.runId,
   );
-  const [theme, setTheme] = React.useState<'dark' | 'light'>(() => {
-    try {
-      return localStorage.getItem('evento-theme') === 'light' ? 'light' : 'dark';
-    } catch {
-      return 'dark';
-    }
-  });
+  const { settings, setSettings, theme } = useUiSettings();
   const [autoRefresh, setAutoRefresh] = React.useState(true);
 
   const [status, setStatus] = React.useState<SystemStatus | null>(null);
@@ -98,18 +93,6 @@ export function App() {
   const [comparePreset, setComparePreset] = React.useState<ComparePreset | null>(
     null,
   );
-
-  // Sync theme class and data-theme attribute with document root
-  React.useEffect(() => {
-    const root = document.documentElement;
-    root.classList.toggle('dark', theme === 'dark');
-    root.setAttribute('data-theme', theme);
-    try {
-      localStorage.setItem('evento-theme', theme);
-    } catch {
-      // Ignore storage failures
-    }
-  }, [theme]);
 
   // Listen to browser back/forward navigation
   React.useEffect(() => {
@@ -286,8 +269,8 @@ export function App() {
     <AppShell
       activeTab={activeTab}
       onSelectTab={handleSelectTab}
-      theme={theme}
-      onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+      settings={settings}
+      onSettingsChange={setSettings}
       autoRefresh={autoRefresh}
       onToggleAutoRefresh={setAutoRefresh}
       onManualRefresh={() => void handleManualRefresh()}
@@ -309,6 +292,7 @@ export function App() {
           onViewAllRuns={() => handleSelectTab('runs')}
           onOpenCluster={() => handleSelectTab('cluster')}
           theme={theme}
+          fontScale={settings.uiScale / 100}
         />
       ) : activeTab === 'cluster' ? (
         <ClusterPage

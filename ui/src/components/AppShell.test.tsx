@@ -1,3 +1,4 @@
+import { DEFAULT_SETTINGS } from '@/lib/uiSettings';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
@@ -10,8 +11,8 @@ describe('Primary navigation', () => {
     const user = userEvent.setup();
     render(
       <TooltipProvider>
-        <AppShell activeTab="runs" onSelectTab={onSelectTab} theme="light"
-          onToggleTheme={vi.fn()} autoRefresh={false} onToggleAutoRefresh={vi.fn()}
+        <AppShell activeTab="runs" onSelectTab={onSelectTab} settings={DEFAULT_SETTINGS}
+          onSettingsChange={vi.fn()} autoRefresh={false} onToggleAutoRefresh={vi.fn()}
           onManualRefresh={vi.fn()} isRefreshing={false} backendReachable
           statusError={null} version="test">
           <div>Content</div>
@@ -30,5 +31,8 @@ describe('Primary navigation', () => {
     await user.click(within(nav).getByRole('button', { name: 'Compare' }));
     expect(onSelectTab).toHaveBeenCalledWith('compare');
     expect(within(nav).getByRole('button', { name: 'Dashboard' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    expect(screen.getByRole('dialog', { name: 'Settings' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'General' })).toHaveAttribute('aria-selected', 'true');
   });
 });

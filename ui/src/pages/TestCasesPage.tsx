@@ -1,3 +1,6 @@
+import { TestCaseParametersDialog } from '@/components/TestCaseParametersDialog';
+import { collectParameters, requestParameters, type ParameterRow } from '@/lib/requestParameters';
+import { isText, oneOf, usePreference } from '@/lib/preferences';
 import * as React from 'react';
 import {
   AlertTriangle,
@@ -132,9 +135,7 @@ function runStateVariant(
 }
 
 export function TestCasesPage({ onInspectRun, onOpenCompare, refreshSignal }: TestCasesPageProps) {
-  const [subTab, setSubTab] = React.useState<'cases' | 'suites' | 'schedules'>(
-    'cases',
-  );
+  const [subTab, setSubTab] = usePreference('evento-testcases-tab', 'cases', oneOf('cases', 'suites', 'schedules'));
   const [cases, setCases] = React.useState<TestCaseRecord[]>([]);
   const [suites, setSuites] = React.useState<SuiteRecord[]>([]);
   const [suiteRuns, setSuiteRuns] = React.useState<SuiteRunRecord[]>([]);
@@ -143,10 +144,10 @@ export function TestCasesPage({ onInspectRun, onOpenCompare, refreshSignal }: Te
   const [actionMsg, setActionMsg] = React.useState<string | null>(null);
 
   // Filters
-  const [searchFilter, setSearchFilter] = React.useState('');
-  const [tagFilter, setTagFilter] = React.useState('');
-  const [storyFilter, setStoryFilter] = React.useState('');
-  const [statusFilter, setStatusFilter] = React.useState<string>('all');
+  const [searchFilter, setSearchFilter] = usePreference('evento-testcases-search', '', isText);
+  const [tagFilter, setTagFilter] = usePreference('evento-testcases-tag', '', isText);
+  const [storyFilter, setStoryFilter] = usePreference('evento-testcases-story', '', isText);
+  const [statusFilter, setStatusFilter] = usePreference<string>('evento-testcases-status', 'all', oneOf('all', 'active', 'draft', 'archived'));
 
   // Test case create/edit dialog
   const [tcDialogOpen, setTcDialogOpen] = React.useState(false);
@@ -352,20 +353,31 @@ export function TestCasesPage({ onInspectRun, onOpenCompare, refreshSignal }: Te
     }
   };
 
-  const handleRunTcNow = async (tc: TestCaseRecord, version?: number) => {
+  const [prompt, setPrompt] = React.useState<{ tc: TestCaseRecord; version?: number; rows: ParameterRow[] } | null>(null);
+  const launchTestCase = async (tc: TestCaseRecord, version?: number, inputs?: ReturnType<typeof requestParameters>) => {
     try {
-      const launched = await runTestCase(
-        tc.id,
-        version !== undefined ? { version } : undefined,
-      );
+      const launched = await runTestCase(tc.id, version !== undefined || inputs ? { version, ...inputs } : undefined);
       setActionMsg(
         `Started run ${launched.run_id.substring(0, 8)} for ${launched.namespace} v${launched.test_case_version}`,
       );
       onInspectRun(launched.run_id);
+      return true;
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Failed to start test case run',
-      );
+      setError(err instanceof Error ? err.message : 'Failed to start test case run');
+      return false;
+    }
+  };
+
+  const handleRunTcNow = async (tc: TestCaseRecord, version?: number, yaml = tc.yaml_content) => {
+    try {
+      const rows = collectParameters(yaml);
+      if (rows.length) {
+        setPrompt({ tc, version, rows });
+        return;
+      }
+      await launchTestCase(tc, version);
+    } catch {
+      setError('Could not read parameters from the test case YAML.');
     }
   };
 
@@ -674,19 +686,19 @@ export function TestCasesPage({ onInspectRun, onOpenCompare, refreshSignal }: Te
                         <div className="text-xs text-muted-foreground">{tc.name}</div>
                       </TableCell>
                       <TableCell>
-                        <Badge variant={tcStatusVariant(tc.status)} className="text-[11px]">
+                        <Badge variant={tcStatusVariant(tc.status)} className="text-ui-11">
                           {tc.status}
                         </Badge>
                       </TableCell>
                       <TableCell>
                         <div className="flex flex-wrap gap-1">
                           {tc.tags.map((t) => (
-                            <Badge key={t} variant="outline" className="text-[10px]">
+                            <Badge key={t} variant="outline" className="text-ui-10">
                               {t}
                             </Badge>
                           ))}
                           {tc.story_ref && (
-                            <Badge variant="secondary" className="text-[10px] font-mono">
+                            <Badge variant="secondary" className="text-ui-10 font-mono">
                               {tc.story_ref}
                             </Badge>
                           )}
@@ -696,7 +708,7 @@ export function TestCasesPage({ onInspectRun, onOpenCompare, refreshSignal }: Te
                       <TableCell>
                         {tc.last_run_id ? (
                           <div className="flex items-center gap-2">
-                            <Badge variant={runStateVariant(tc.last_run_state)} className="text-[10px]">
+                            <Badge variant={runStateVariant(tc.last_run_state)} className="text-ui-10">
                               {tc.last_run_state ?? 'Unknown'}
                             </Badge>
                             <Button
@@ -818,7 +830,7 @@ export function TestCasesPage({ onInspectRun, onOpenCompare, refreshSignal }: Te
                         {s.tag_filter && s.tag_filter.length > 0 && (
                           <div className="flex flex-wrap gap-1 mt-1">
                             {s.tag_filter.map((t) => (
-                              <Badge key={t} variant="outline" className="text-[10px]">
+                              <Badge key={t} variant="outline" className="text-ui-10">
                                 tag:{t}
                               </Badge>
                             ))}
@@ -939,7 +951,7 @@ export function TestCasesPage({ onInspectRun, onOpenCompare, refreshSignal }: Te
                                 v{m.test_case_version}
                               </TableCell>
                               <TableCell>
-                                <Badge variant={runStateVariant(m.state)} className="text-[10px]">
+                                <Badge variant={runStateVariant(m.state)} className="text-ui-10">
                                   {m.state}
                                 </Badge>
                               </TableCell>
@@ -1020,7 +1032,7 @@ export function TestCasesPage({ onInspectRun, onOpenCompare, refreshSignal }: Te
                       <TableCell>
                         {sc.last_outcome ? (
                           <div className="flex items-center gap-2">
-                            <Badge variant="outline" className="text-[10px]">
+                            <Badge variant="outline" className="text-ui-10">
                               {sc.last_outcome}
                             </Badge>
                             {sc.last_run_id && (
@@ -1083,6 +1095,13 @@ export function TestCasesPage({ onInspectRun, onOpenCompare, refreshSignal }: Te
       </Tabs>
 
       {/* Create / Edit Test Case Dialog */}
+      {prompt && <TestCaseParametersDialog
+        caseId={prompt.tc.id}
+        parameters={prompt.rows}
+        onClose={() => setPrompt(null)}
+        onRun={(inputs) => launchTestCase(prompt.tc, prompt.version, inputs)}
+      />}
+
       <Dialog open={tcDialogOpen} onOpenChange={setTcDialogOpen}>
         <DialogContent className="max-w-2xl">
           <DialogHeader>
@@ -1141,7 +1160,7 @@ export function TestCasesPage({ onInspectRun, onOpenCompare, refreshSignal }: Te
               />
             </div>
             <textarea
-              className="w-full h-64 rounded-md border bg-background p-3 font-mono text-xs"
+              className="w-full h-64 rounded-md border bg-background p-3 font-mono text-code-xs"
               value={tcYaml}
               onChange={(e) => setTcYaml(e.target.value)}
             />
@@ -1180,7 +1199,7 @@ export function TestCasesPage({ onInspectRun, onOpenCompare, refreshSignal }: Te
                     onClick={() => {
                       if (versionsTarget) {
                         setVersionsOpen(false);
-                        void handleRunTcNow(versionsTarget, v.version);
+                        void handleRunTcNow(versionsTarget, v.version, v.yaml_content);
                       }
                     }}
                   >

@@ -275,7 +275,7 @@ export function ClusterPage({ autoRefresh, onInspectRun }: ClusterPageProps) {
         aria-label="Worker availability legend"
         className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-muted/30 px-3.5 py-2.5 text-xs"
       >
-        <span className="font-semibold text-muted-foreground uppercase tracking-wider text-[11px]">
+        <span className="font-semibold text-muted-foreground uppercase tracking-wider text-ui-11">
           Worker Availability:
         </span>
         {(['available', 'busy', 'saturated', 'offline'] as WorkerAvailabilityState[]).map(
@@ -285,7 +285,7 @@ export function ClusterPage({ autoRefresh, onInspectRun }: ClusterPageProps) {
               <span
                 key={stateKey}
                 className={cn(
-                  'inline-flex items-center gap-1.5 rounded-[4px] border px-2.5 py-0.5 text-[11px] font-medium',
+                  'inline-flex items-center gap-1.5 rounded-[4px] border px-2.5 py-0.5 text-ui-11 font-medium',
                   meta.pillClass,
                 )}
               >
@@ -307,7 +307,7 @@ export function ClusterPage({ autoRefresh, onInspectRun }: ClusterPageProps) {
                 <Badge variant={AVAILABILITY_META[selectedWorker.availability_state].badgeVariant}>
                   {AVAILABILITY_META[selectedWorker.availability_state].label}
                 </Badge>
-                <Badge variant="outline" className="font-mono text-[11px]">
+                <Badge variant="outline" className="font-mono text-ui-11">
                   {selectedWorker.kind}
                 </Badge>
               </div>
@@ -452,29 +452,29 @@ export function ClusterPage({ autoRefresh, onInspectRun }: ClusterPageProps) {
                   </div>
                   <dl aria-label="Manager telemetry" className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-5">
                     <div className="rounded-md border border-border bg-muted/30 px-2.5 py-2">
-                      <dt className="text-[11px] font-medium text-muted-foreground">Mode</dt>
+                      <dt className="text-ui-11 font-medium text-muted-foreground">Mode</dt>
                       <dd className="mt-0.5 text-sm font-semibold text-foreground">{mgr.mode}</dd>
                     </div>
                     <div className="rounded-md border border-border bg-muted/30 px-2.5 py-2">
-                      <dt className="text-[11px] font-medium text-muted-foreground">Version</dt>
+                      <dt className="text-ui-11 font-medium text-muted-foreground">Version</dt>
                       <dd className="mt-0.5 text-sm font-semibold tabular-nums text-foreground">v{mgr.version}</dd>
                     </div>
                     <div className="rounded-md border border-border bg-muted/30 px-2.5 py-2">
-                      <dt className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground"><Cpu className="size-3" aria-hidden="true" /> CPU</dt>
+                      <dt className="flex items-center gap-1 text-ui-11 font-medium text-muted-foreground"><Cpu className="size-3" aria-hidden="true" /> CPU</dt>
                       <dd className="mt-0.5 text-sm font-semibold tabular-nums text-foreground">{mgr.cpu_pct.toFixed(1)}%</dd>
                     </div>
                     <div className="rounded-md border border-border bg-muted/30 px-2.5 py-2">
-                      <dt className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground"><HardDrive className="size-3" aria-hidden="true" /> Memory</dt>
+                      <dt className="flex items-center gap-1 text-ui-11 font-medium text-muted-foreground"><HardDrive className="size-3" aria-hidden="true" /> Memory</dt>
                       <dd className="mt-0.5 text-sm font-semibold tabular-nums text-foreground">{mgr.rss_mb.toFixed(1)} MB</dd>
                     </div>
                     <div className="rounded-md border border-border bg-muted/30 px-2.5 py-2">
-                      <dt className="text-[11px] font-medium text-muted-foreground">Heartbeat</dt>
+                      <dt className="text-ui-11 font-medium text-muted-foreground">Heartbeat</dt>
                       <dd className="mt-0.5 text-sm font-semibold tabular-nums text-foreground">{mgr.heartbeat_age_secs}s ago</dd>
                     </div>
                   </dl>
                 </CardHeader>
                 <CardContent className="space-y-2">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  <div className="text-ui-11 font-semibold uppercase tracking-wider text-muted-foreground">
                     Associated Workers ({mgr.workers.length})
                   </div>
                   {mgr.workers.length === 0 ? (

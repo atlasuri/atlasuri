@@ -83,6 +83,7 @@ export interface ExecutionPlan {
   config: ExecutionConfig;
   data_sources?: DataSource[];
   initial_variables?: Record<string, string>;
+  plan_variables?: Record<string, unknown>;
   tasks?: ExecutionTask[];
   warnings?: { code: string; step: string; message: string }[];
   validation?: Record<string, unknown> | null;
@@ -355,7 +356,24 @@ export interface ReplayConfigOverrides {
   step_timeout_ms?: number;
 }
 
+export interface HttpRequestOverride {
+  endpoint?: string;
+  path?: string;
+  params?: Record<string, string>;
+  remove_params?: string[];
+  headers?: Record<string, string>;
+  remove_headers?: string[];
+  auth_profile?: string;
+  clear_auth_profile?: boolean;
+  body?: RequestBodyOverride;
+  clear_body?: boolean;
+}
+
+export type RequestBodyOverride = { format: 'raw'; value: string } | { format: 'json'; value: unknown };
+
 export interface ReplayRequest {
+  request_bodies?: Record<string, RequestBodyOverride>;
+  requests?: Record<string, HttpRequestOverride>;
   config?: ReplayConfigOverrides;
   variables?: Record<string, string>;
 }

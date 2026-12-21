@@ -667,9 +667,13 @@ describe('Evento Admin UI App', () => {
 
     // Theme toggling syncs data-theme attribute on documentElement (#39)
     expect(document.documentElement).toHaveAttribute('data-theme', 'dark');
-    await user.click(screen.getByRole('button', { name: 'Switch to light theme' }));
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Theme' }), 'light');
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Text size' }), '115');
+    expect(document.documentElement.style.getPropertyValue('--ui-font-scale')).toBe('1.15');
+
     expect(document.documentElement).toHaveAttribute('data-theme', 'light');
-    await user.click(screen.getByRole('button', { name: 'Switch to dark theme' }));
+    await user.click(screen.getByRole('button', { name: 'Reset to Defaults' }));
     expect(document.documentElement).toHaveAttribute('data-theme', 'dark');
   });
 

@@ -504,7 +504,7 @@ export function RunInspector({
                   {snapshotAgeIso && (
                     <span
                       id="live-snapshot-age"
-                      className="text-[11px] text-muted-foreground tabular-nums"
+                      className="text-ui-11 text-muted-foreground tabular-nums"
                     >
                       Updated {formatAgeSeconds(snapshotAgeIso, nowMs)}
                     </span>
@@ -536,7 +536,7 @@ export function RunInspector({
                 Namespace:{' '}
                 <span className="font-medium text-foreground">{run.plan?.namespace ?? 'unknown'}</span>
               </span>
-              <Badge variant="outline" className="h-5 text-[10px] font-mono">
+              <Badge variant="outline" className="min-h-5 text-ui-10 font-mono">
                 env: {run.plan?.config?.env ?? 'default'}
               </Badge>
             </p>
@@ -551,7 +551,7 @@ export function RunInspector({
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="h-6 px-2 text-[11px] font-mono"
+                    className="h-6 px-2 text-ui-11 font-mono"
                     onClick={() => onNavigateTab?.('testcases')}
                   >
                     Test Case {testCaseId.substring(0, 8)}
@@ -563,7 +563,7 @@ export function RunInspector({
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="h-6 px-2 text-[11px] font-mono"
+                    className="h-6 px-2 text-ui-11 font-mono"
                     onClick={() => onNavigateTab?.('testcases')}
                   >
                     Suite Run {suiteRunId.substring(0, 8)}
@@ -574,7 +574,7 @@ export function RunInspector({
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="h-6 px-2 text-[11px] font-mono"
+                    className="h-6 px-2 text-ui-11 font-mono"
                     onClick={() => onNavigateTab?.('testcases')}
                   >
                     Schedule {scheduleId.substring(0, 8)}
@@ -585,7 +585,7 @@ export function RunInspector({
                     type="button"
                     variant="outline"
                     size="sm"
-                    className="h-6 px-2 text-[11px] font-mono"
+                    className="h-6 px-2 text-ui-11 font-mono"
                     onClick={() => onSelectRun(parentRunId)}
                   >
                     <GitBranch className="size-3 text-sky-500" />
@@ -594,7 +594,7 @@ export function RunInspector({
                 )}
                 {childReplays.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[11px] text-muted-foreground inline-flex items-center gap-1">
+                    <span className="text-ui-11 text-muted-foreground inline-flex items-center gap-1">
                       <ReplayTrafficIcon className="size-3" />
                       Replays ({childReplays.length}):
                     </span>
@@ -604,7 +604,7 @@ export function RunInspector({
                         type="button"
                         variant="secondary"
                         size="sm"
-                        className="h-6 px-2 text-[11px] font-mono"
+                        className="h-6 px-2 text-ui-11 font-mono"
                         onClick={() => onSelectRun(child.run_id)}
                       >
                         {child.run_id.substring(0, 8)}
@@ -797,13 +797,13 @@ export function RunInspector({
                         Run Failed
                       </span>
                       {resolvedFailureGroups.length > 0 && (
-                        <Badge variant="outline" className="h-5 text-[10px] font-mono">
+                        <Badge variant="outline" className="min-h-5 text-ui-10 font-mono">
                           {resolvedFailureGroups.length} unique error{' '}
                           {resolvedFailureGroups.length === 1 ? 'group' : 'groups'}
                         </Badge>
                       )}
                       {isLegacyFallbackFailures && (
-                        <span className="text-[11px] text-muted-foreground">
+                        <span className="text-ui-11 text-muted-foreground">
                           (parsed from legacy error)
                         </span>
                       )}
@@ -924,7 +924,7 @@ export function RunInspector({
                         {resolvedFailureGroups.length})
                       </span>
                     </span>
-                    <span className="text-[11px] text-muted-foreground tabular-nums">
+                    <span className="text-ui-11 text-muted-foreground tabular-nums">
                       {totalOccurrences.toLocaleString()} total occurrence(s)
                     </span>
                   </button>
@@ -953,7 +953,7 @@ export function RunInspector({
                                 <TableCell className="align-top space-y-1">
                                   <div className="flex flex-wrap items-start gap-1.5">
                                     {group.step_name && (
-                                      <Badge variant="outline" className="h-5 text-[10px] font-mono shrink-0">
+                                      <Badge variant="outline" className="min-h-5 text-ui-10 font-mono shrink-0">
                                         {group.step_name}
                                       </Badge>
                                     )}
@@ -963,7 +963,7 @@ export function RunInspector({
                                   </div>
                                   {group.sample_message && group.sample_message !== group.signature && (
                                     <div
-                                      className="text-[11px] font-mono text-muted-foreground truncate max-w-[460px]"
+                                      className="text-ui-11 font-mono text-muted-foreground truncate max-w-[460px]"
                                       title={group.sample_message}
                                     >
                                       sample: {group.sample_message}
@@ -976,7 +976,7 @@ export function RunInspector({
                                   </Badge>
                                 </TableCell>
                                 <TableCell className="align-top">
-                                  <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                                  <div className="flex flex-wrap items-center gap-1 text-ui-11">
                                     <span className="text-muted-foreground tabular-nums mr-1">
                                       {group.affected_vu_count.toLocaleString()} VU(s)
                                     </span>
@@ -985,20 +985,20 @@ export function RunInspector({
                                         key={vuId}
                                         type="button"
                                         onClick={() => setSelectedVuId(vuId)}
-                                        className="rounded border border-border bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] hover:bg-muted cursor-pointer"
+                                        className="rounded border border-border bg-muted/40 px-1.5 py-0.5 font-mono text-ui-10 hover:bg-muted cursor-pointer"
                                         title={`Inspect VU ${vuId} timeline`}
                                       >
                                         VU {vuId}
                                       </button>
                                     ))}
                                     {remainingVus > 0 && (
-                                      <span className="text-[10px] text-muted-foreground tabular-nums">
+                                      <span className="text-ui-10 text-muted-foreground tabular-nums">
                                         +{remainingVus} more
                                       </span>
                                     )}
                                   </div>
                                 </TableCell>
-                                <TableCell className="align-top text-right text-[11px] text-muted-foreground tabular-nums">
+                                <TableCell className="align-top text-right text-ui-11 text-muted-foreground tabular-nums">
                                   {group.first_seen ? (
                                     <span title={`${group.first_seen}${group.last_seen ? ` -> ${group.last_seen}` : ''}`}>
                                       {formatAgeSeconds(group.last_seen ?? group.first_seen, nowMs)}
@@ -1026,14 +1026,14 @@ export function RunInspector({
             id="run-duration-card"
             className="rounded-lg border border-border bg-muted/30 p-3.5 space-y-1"
           >
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+            <div className="flex items-center gap-1.5 text-ui-11 font-semibold uppercase tracking-wider text-muted-foreground">
               <StepTimeoutIcon className="size-3.5" />
               Run Duration
             </div>
             <div id="ops-duration-val" className="text-lg font-bold tabular-nums">
               {formatDurationMs(elapsedMs)}
             </div>
-            <div id="ops-duration-sub" className="text-[11px] text-muted-foreground leading-relaxed">
+            <div id="ops-duration-sub" className="text-ui-11 text-muted-foreground leading-relaxed">
               <div>Started: {formatTimestamp(startedAt)}</div>
               <div>Completed: {formatTimestamp(completedAt)}</div>
             </div>
@@ -1043,7 +1043,7 @@ export function RunInspector({
             id="run-throughput-card"
             className="rounded-lg border border-border bg-muted/30 p-3.5 space-y-1"
           >
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+            <div className="flex items-center gap-1.5 text-ui-11 font-semibold uppercase tracking-wider text-muted-foreground">
               <ThroughputRpsIcon className="size-3.5" />
               Throughput &amp; Latency
             </div>
@@ -1057,7 +1057,7 @@ export function RunInspector({
             </div>
             <div
               id="ops-throughput-sub"
-              className="text-[11px] text-muted-foreground leading-relaxed tabular-nums"
+              className="text-ui-11 text-muted-foreground leading-relaxed tabular-nums"
             >
               {summary ? (
                 <>
@@ -1102,7 +1102,7 @@ export function RunInspector({
             id="run-resources-card"
             className="rounded-lg border border-border bg-muted/30 p-3.5 space-y-1"
           >
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+            <div className="flex items-center gap-1.5 text-ui-11 font-semibold uppercase tracking-wider text-muted-foreground">
               <LatencyPercentileIcon className="size-3.5" />
               Resource Usage
             </div>
@@ -1113,7 +1113,7 @@ export function RunInspector({
             </div>
             <div
               id="ops-resources-sub"
-              className="text-[11px] text-muted-foreground leading-relaxed tabular-nums"
+              className="text-ui-11 text-muted-foreground leading-relaxed tabular-nums"
             >
               {resources && (resources.samples > 0 || resources.peak_rss_mb > 0) ? (
                 <>
@@ -1145,16 +1145,16 @@ export function RunInspector({
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                <span className="text-ui-11 font-semibold uppercase tracking-wider text-muted-foreground">
                   Test Run Progress
                 </span>
                 {progress?.phase && (
-                  <Badge variant="outline" className="h-5 text-[10px] font-mono uppercase">
+                  <Badge variant="outline" className="min-h-5 text-ui-10 font-mono uppercase">
                     {progress.phase.replace('_', ' ')}
                   </Badge>
                 )}
                 {progress?.limiting_factor && (
-                  <span className="text-[11px] text-muted-foreground">
+                  <span className="text-ui-11 text-muted-foreground">
                     bound by <code className="font-mono">{progress.limiting_factor}</code>
                   </span>
                 )}
@@ -1188,7 +1188,7 @@ export function RunInspector({
             )}
 
             {progress?.duration && (
-              <div className="text-[11px] text-muted-foreground tabular-nums">
+              <div className="text-ui-11 text-muted-foreground tabular-nums">
                 Window: {formatDurationMs(progress.duration.elapsed_ms)} /{' '}
                 {formatDurationMs(progress.duration.target_duration_ms)} (
                 {formatDurationMs(progress.duration.remaining_ms)} remaining)
@@ -1199,7 +1199,7 @@ export function RunInspector({
               <div className="space-y-1.5">
                 {progress.data_feeds.map((feed) => (
                   <div key={feed.source_name} className="space-y-1">
-                    <div className="flex items-center justify-between text-[11px] tabular-nums">
+                    <div className="flex items-center justify-between text-ui-11 tabular-nums">
                       <span className="font-mono text-foreground">{feed.source_name}</span>
                       <span className="text-muted-foreground">
                         {feed.rows_used.toLocaleString()}
@@ -1227,31 +1227,31 @@ export function RunInspector({
             )}
 
             {progress?.vus && (
-              <div className="flex flex-wrap items-center gap-2 text-[11px] tabular-nums text-muted-foreground">
+              <div className="flex flex-wrap items-center gap-2 text-ui-11 tabular-nums text-muted-foreground">
                 <span>VUs ({progress.vus.total} total):</span>
-                <Badge variant="info" className="h-5 text-[10px]">
+                <Badge variant="info" className="min-h-5 text-ui-10">
                   Active {progress.vus.active}
                 </Badge>
-                <Badge variant="success" className="h-5 text-[10px]">
+                <Badge variant="success" className="min-h-5 text-ui-10">
                   Completed {progress.vus.completed}
                 </Badge>
                 {progress.vus.stopped > 0 && (
-                  <Badge variant="secondary" className="h-5 text-[10px]">
+                  <Badge variant="secondary" className="min-h-5 text-ui-10">
                     Stopped {progress.vus.stopped}
                   </Badge>
                 )}
                 {progress.vus.failed > 0 && (
-                  <Badge variant="destructive" className="h-5 text-[10px]">
+                  <Badge variant="destructive" className="min-h-5 text-ui-10">
                     Failed {progress.vus.failed}
                   </Badge>
                 )}
                 {progress.vus.pending > 0 && (
-                  <Badge variant="outline" className="h-5 text-[10px]">
+                  <Badge variant="outline" className="min-h-5 text-ui-10">
                     Pending {progress.vus.pending}
                   </Badge>
                 )}
                 {progress.vus.cancelled > 0 && (
-                  <Badge variant="warning" className="h-5 text-[10px]">
+                  <Badge variant="warning" className="min-h-5 text-ui-10">
                     Cancelled {progress.vus.cancelled}
                   </Badge>
                 )}
@@ -1275,17 +1275,17 @@ export function RunInspector({
               id="run-resolved-globals-card"
               className="rounded-lg border border-border bg-muted/30 p-3.5 space-y-2"
             >
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              <div className="text-ui-11 font-semibold uppercase tracking-wider text-muted-foreground">
                 Resolved Global Variables
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {globalEntries.map(([k, v]) => (
-                  <Badge key={k} variant="outline" className="font-mono text-[11px]">
+                  <Badge key={k} variant="outline" className="font-mono text-ui-11">
                     {k}={typeof v === 'string' ? v : JSON.stringify(v)}
                   </Badge>
                 ))}
                 {secretVarNames.map((name) => (
-                  <Badge key={`secret-${name}`} variant="secondary" className="font-mono text-[11px]">
+                  <Badge key={`secret-${name}`} variant="secondary" className="font-mono text-ui-11">
                     {name}=[REDACTED]
                   </Badge>
                 ))}
@@ -1300,7 +1300,7 @@ export function RunInspector({
             id="run-shards-breakdown"
             className="rounded-lg border border-border bg-muted/30 p-3.5 space-y-2"
           >
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+            <div className="text-ui-11 font-semibold uppercase tracking-wider text-muted-foreground">
               Worker Shard Breakdown ({shards.length})
             </div>
             <div className="rounded-md border border-border overflow-hidden bg-background">
@@ -1361,7 +1361,7 @@ export function RunInspector({
               <TrackMetricIcon className="size-3.5" />
               Business Rules &amp; Metrics
               {rulesAndMetricsCount > 0 && (
-                <Badge variant="secondary" className="ml-1 px-1.5 py-0 text-[10px]">
+                <Badge variant="secondary" className="ml-1 px-1.5 py-0 text-ui-10">
                   {rulesAndMetricsCount}
                 </Badge>
               )}
@@ -1535,11 +1535,11 @@ export function RunInspector({
                               {actualStr}
                               {targetStr}
                             </div>
-                            <div className="text-[11px] font-mono text-muted-foreground truncate">
+                            <div className="text-ui-11 font-mono text-muted-foreground truncate">
                               expr: {br.actual_expr}
                             </div>
                             {br.error && (
-                              <div className="text-[11px] text-rose-500 font-mono">
+                              <div className="text-ui-11 text-rose-500 font-mono">
                                 {br.error}
                               </div>
                             )}
@@ -1676,7 +1676,7 @@ export function RunInspector({
                                 </TableCell>
                                 <TableCell className="font-mono text-xs break-all">
                                   <div className="flex flex-wrap items-center gap-1.5">
-                                    <Badge variant="outline" className="h-5 text-[10px]">
+                                    <Badge variant="outline" className="min-h-5 text-ui-10">
                                       {stateTag}
                                     </Badge>
                                     {diag.target_path && (
@@ -1797,7 +1797,7 @@ export function RunInspector({
             </div>
             <pre
               id="yaml-content"
-              className="rounded-lg border border-border bg-muted/30 p-3.5 font-mono text-xs overflow-x-auto max-h-[520px] whitespace-pre-wrap break-words"
+              className="rounded-lg border border-border bg-muted/30 p-3.5 font-mono text-code-xs overflow-x-auto max-h-[520px] whitespace-pre-wrap break-words"
             >
               {definitionText}
             </pre>
