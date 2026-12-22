@@ -34,7 +34,7 @@ use tracing::{error, info, warn};
 
 #[derive(Serialize, Clone)]
 pub struct SystemStatus {
-    pub evento_core: String,
+    pub atlasuri_core: String,
     pub storage_backend: String,
     pub storage_status: String,
     pub cluster_mode: String,
@@ -262,7 +262,7 @@ pub struct RunLimiter {
 impl RunLimiter {
     #[must_use]
     pub fn new(max_concurrent_runs: usize, max_active_vus: u32) -> Self {
-        let default_retry_after_secs = std::env::var("EVENTO_CAPACITY_RETRY_AFTER_SECS")
+        let default_retry_after_secs = std::env::var("ATLASURI_CAPACITY_RETRY_AFTER_SECS")
             .ok()
             .and_then(|raw| raw.trim().parse::<u64>().ok())
             .filter(|&v| v >= MIN_CAPACITY_RETRY_AFTER_SECS)
@@ -716,7 +716,10 @@ pub async fn start_admin_server(
     auth: Arc<ServerAuthConfig>,
     cluster: ClusterServerConfig,
 ) -> Result<()> {
-    info!("Starting Evento Admin UI & API on http://{}:{}", host, port);
+    info!(
+        "Starting Atlasuri Admin UI & API on http://{}:{}",
+        host, port
+    );
 
     let sql_store = Arc::new(SqlStore::connect(&config).await?);
     let feed_store = Arc::new(FeedStore::from_env(sql_store.data_dir())?);
@@ -820,7 +823,7 @@ pub async fn start_admin_server(
     };
 
     let shared_status = Arc::new(RwLock::new(SystemStatus {
-        evento_core: "Active".to_string(),
+        atlasuri_core: "Active".to_string(),
         storage_backend: backend_label,
         storage_status: "Healthy".to_string(),
         cluster_mode: coordinator.mode.clone(),
@@ -1257,7 +1260,7 @@ pub async fn start_admin_server(
     Ok(())
 }
 
-/// Samples the current `evento` process CPU percentage and resident memory (RSS) in bytes.
+/// Samples the current `atlasuri` process CPU percentage and resident memory (RSS) in bytes.
 fn sample_current_process_resources(
     sys: &mut sysinfo::System,
     pid: Option<sysinfo::Pid>,

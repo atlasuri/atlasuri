@@ -1,21 +1,21 @@
 use actix_web::{App, HttpResponse, HttpServer, middleware::from_fn, web};
-use evento::admin::auth::{ServerAuthConfig, server_auth_middleware};
-use evento::admin::metrics::{PrometheusMetrics, http_metrics_middleware};
-use evento::admin::server::{
+use atlasuri::admin::auth::{ServerAuthConfig, server_auth_middleware};
+use atlasuri::admin::metrics::{PrometheusMetrics, http_metrics_middleware};
+use atlasuri::admin::server::{
     AppState, RunLimiter, SystemMetricSnapshot, SystemStatus, configure_admin_routes,
 };
-use evento::dsl::dsl_parser::TestPlan;
-use evento::engine::compiler::Compiler;
-use evento::engine::config::{LiveStatsInterval, StorageConfig};
-use evento::engine::feed_store::FeedStore;
-use evento::engine::manager::RunManager;
-use evento::engine::state::RunState;
-use evento::engine::storage::SqlStore;
-use evento::metrics::{
+use atlasuri::dsl::dsl_parser::TestPlan;
+use atlasuri::engine::compiler::Compiler;
+use atlasuri::engine::config::{LiveStatsInterval, StorageConfig};
+use atlasuri::engine::feed_store::FeedStore;
+use atlasuri::engine::manager::RunManager;
+use atlasuri::engine::state::RunState;
+use atlasuri::engine::storage::SqlStore;
+use atlasuri::metrics::{
     LiveRunRegistry, MAX_RUN_FAILED_HEADLINE_LEN, MAX_SAMPLE_VU_IDS, RunSummary,
 };
-use evento::profiles::SledProfileStore;
-use evento::testcases::store::SledTestCaseStore;
+use atlasuri::profiles::SledProfileStore;
+use atlasuri::testcases::store::SledTestCaseStore;
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::net::TcpListener;
@@ -37,7 +37,7 @@ fn make_store_and_state() -> (web::Data<AppState>, Arc<SqlStore>, TempDir) {
     let limiter = Arc::new(RunLimiter::new(10, 500));
     let state = web::Data::new(AppState {
         status: Arc::new(RwLock::new(SystemStatus {
-            evento_core: "Active".to_string(),
+            atlasuri_core: "Active".to_string(),
             storage_backend: "sqlite".to_string(),
             storage_status: "Healthy".to_string(),
             cluster_mode: "standalone".to_string(),
@@ -61,7 +61,7 @@ fn make_store_and_state() -> (web::Data<AppState>, Arc<SqlStore>, TempDir) {
         retention_ttl: cfg.retention_ttl,
         retention_max_runs: cfg.retention_max_runs,
         distributed_dispatch: false,
-        run_runtime: evento::engine::manager::multi_thread_runtime_handle(),
+        run_runtime: atlasuri::engine::manager::multi_thread_runtime_handle(),
         live_stats_interval: LiveStatsInterval::OneMinute,
         live_registry: Arc::new(LiveRunRegistry::new()),
     });

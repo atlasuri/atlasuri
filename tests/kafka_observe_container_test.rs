@@ -1,6 +1,6 @@
 //! Docker or a compatible Podman socket is required. No external broker is used.
-use evento::profiles::{FileProfileLoader, ProfileRegistry};
-use evento::{
+use atlasuri::profiles::{FileProfileLoader, ProfileRegistry};
+use atlasuri::{
     dsl::dsl_parser::TestPlan,
     engine::{
         compiler::Compiler,
@@ -240,7 +240,7 @@ scenario:
 "#
     );
     for (topic, expected) in [(TOPIC, true), ("does-not-exist", false)] {
-        let report = evento::engine::probe::validate_plan(
+        let report = atlasuri::engine::probe::validate_plan(
             &write.replace(TOPIC, topic),
             None,
             &ProfileRegistry::empty(),
@@ -298,7 +298,7 @@ scenario:
 }
 
 async fn compressed_and_capped(addr: &str, config: &ClientConfig) {
-    use evento::engine::{context::VuContext, kafka_observe};
+    use atlasuri::engine::{context::VuContext, kafka_observe};
     use tokio_util::sync::CancellationToken;
     let yaml = format!(
         "test: scan\nscenario:\n  - name: start\n    protocol: http\n  - name: scan\n    protocol: kafka\n    endpoint: {addr}\n    topic: {TOPIC}\n    mode: observe\n    within: {{since: start, duration: 1s}}\n    observe: {{partitions: [1], min_count: 4, match: ['message.eventId == \"evt-123\"']}}"
@@ -564,7 +564,7 @@ async fn kafka_security_matrix() {
         let readiness = SECURE_PLAN.split("  - name: read").next().unwrap();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
         loop {
-            let report = evento::engine::probe::validate_plan(
+            let report = atlasuri::engine::probe::validate_plan(
                 readiness,
                 None,
                 &registry,

@@ -1,4 +1,6 @@
 /target
+/.atlasuri_data
+/.atlasuri_test_data
 /.evento_data
 /.evento_test_data
 /.test_suite
@@ -9,9 +11,10 @@ scratch_*
 /ui/dist/*
 !/ui/dist/.gitkeep
 /perf-results/
-/deploy/grafana/
+/deploy/grafana/*
+!/deploy/grafana/atlasuri-dashboard.json
+!/deploy/grafana/atlasuri-alerts.yaml
 /docs/azure/
-/docs/cookbook/
 /infra/
 /infra.zip
 /k8s/

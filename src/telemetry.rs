@@ -69,7 +69,7 @@ fn env_flag_truthy(var: &str) -> bool {
 
 impl Default for TelemetryConfig {
     fn default() -> Self {
-        let tokio_console = env_flag_truthy("EVENTO_TOKIO_CONSOLE")
+        let tokio_console = env_flag_truthy("ATLASURI_TOKIO_CONSOLE")
             || std::env::var("TOKIO_CONSOLE_BIND")
                 .ok()
                 .is_some_and(|s| !s.trim().is_empty());
@@ -77,8 +77,8 @@ impl Default for TelemetryConfig {
             service_name: std::env::var("OTEL_SERVICE_NAME")
                 .ok()
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| "evento".to_string()),
-            log_format: std::env::var("EVENTO_LOG_FORMAT")
+                .unwrap_or_else(|| "atlasuri".to_string()),
+            log_format: std::env::var("ATLASURI_LOG_FORMAT")
                 .ok()
                 .map(|s| LogFormat::parse(&s))
                 .unwrap_or(LogFormat::Text),
@@ -167,7 +167,7 @@ pub fn init_telemetry(config: TelemetryConfig) -> Result<TelemetryGuard> {
 
     let (provider, init_warning) =
         build_tracer_provider(&config.service_name, config.otlp_endpoint.as_deref());
-    let tracer = provider.tracer("evento");
+    let tracer = provider.tracer("atlasuri");
     let otel_layer = tracing_opentelemetry::layer().with_tracer(tracer);
     let filter = default_env_filter();
 
@@ -252,10 +252,10 @@ pub fn init_test_telemetry() {
     static TEST_PROVIDER: OnceLock<TracerProvider> = OnceLock::new();
     let provider = TEST_PROVIDER.get_or_init(|| {
         opentelemetry::global::set_text_map_propagator(TraceContextPropagator::new());
-        let (p, _) = build_tracer_provider("evento-test", None);
+        let (p, _) = build_tracer_provider("atlasuri-test", None);
         p
     });
-    let tracer = provider.tracer("evento-test");
+    let tracer = provider.tracer("atlasuri-test");
     let otel_layer = tracing_opentelemetry::layer().with_tracer(tracer);
     // The test span must stay enabled even when the invoking shell sets RUST_LOG=warn.
     let test_filter =
@@ -318,7 +318,7 @@ mod tests {
 
         // Unreachable OTLP collector must not fail or hang initialization/shutdown
         let guard = init_telemetry(TelemetryConfig {
-            service_name: "evento-offline-test".to_string(),
+            service_name: "atlasuri-offline-test".to_string(),
             log_format: LogFormat::Json,
             writer: LogWriter::Stderr,
             otlp_endpoint: Some("http://127.0.0.1:4399".to_string()),

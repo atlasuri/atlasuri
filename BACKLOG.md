@@ -1,4 +1,4 @@
-# evento Product Backlog
+# atlasuri Product Backlog
 
 ## Index
 
@@ -59,7 +59,7 @@
 - [33. Zero-Memory Shuffling with Small-Domain Feistel Bijections (Cycle-Walking FPE) — COMPLETED](#33-zero-memory-shuffling-with-small-domain-feistel-bijections-cycle-walking-fpe-completed)
 - [34. Elias-Fano Quasi-Succinct Byte-Offset Index for `MappedDataSource` (+ On-Disk Sidecar) — COMPLETED](#34-elias-fano-quasi-succinct-byte-offset-index-for-mappeddatasource-on-disk-sidecar-completed)
 - [36. Readable, Deduplicated Run Failure Summary & Pass/Fail Breakdown in Admin UI — COMPLETED](#36-readable-deduplicated-run-failure-summary-passfail-breakdown-in-admin-ui-completed)
-- [37. Bug: `can call blocking only when running on the multi-threaded runtime` Panic in `evento server` (LDAP / `RunManager`) — COMPLETED](#37-bug-can-call-blocking-only-when-running-on-the-multi-threaded-runtime-panic-in-evento-server-ldap-runmanager-completed)
+- [37. Bug: `can call blocking only when running on the multi-threaded runtime` Panic in `atlasuri server` (LDAP / `RunManager`) — COMPLETED](#37-bug-can-call-blocking-only-when-running-on-the-multi-threaded-runtime-panic-in-atlasuri-server-ldap-runmanager-completed)
 - [38. Poll Timeout and Run Limit Diagnostics — COMPLETED](#38-poll-timeout-and-run-limit-diagnostics-completed)
 - [39. Admin UI Page Titles, Tables, Cards & Theme Styling — COMPLETED](#39-admin-ui-page-titles-tables-cards-theme-styling-completed)
 - [40. Add TLS Support for Cassandra & Cosmos DB](#40-add-tls-support-for-cassandra-cosmos-db)
@@ -77,11 +77,11 @@
 - [55. Sort Online Managers and Workers First in Cluster Topology UI — COMPLETED](#55-sort-online-managers-and-workers-first-in-cluster-topology-ui-completed)
 - [56. Graceful `SIGTERM` Node Deregistration for Sub-Second Rolling Updates — COMPLETED](#56-graceful-sigterm-node-deregistration-for-sub-second-rolling-updates-completed)
 - [57. Default Worker-Shared `reqwest::Client` Pool for HTTP Steps — COMPLETED](#57-default-worker-shared-reqwestclient-pool-for-http-steps-completed)
-- [58. Configurable PostgreSQL Storage Pool Size (`--db-max-connections` / `EVENTO_DB_MAX_CONNECTIONS`) — COMPLETED](#58-configurable-postgresql-storage-pool-size---db-max-connections-evento_db_max_connections-completed)
+- [58. Configurable PostgreSQL Storage Pool Size (`--db-max-connections` / `ATLASURI_DB_MAX_CONNECTIONS`) — COMPLETED](#58-configurable-postgresql-storage-pool-size---db-max-connections-atlasuri_db_max_connections-completed)
 - [60. Unified `ConnectorError` Taxonomy, Cancellable Retry Backoff & Circuit-Breaker Classification (PR 1) — COMPLETED](#60-unified-connectorerror-taxonomy-cancellable-retry-backoff-circuit-breaker-classification-pr-1-completed)
 - [61. `SecretString` Wrapper, `EnforceSecret` Policy & Centralized Redaction Gate (PR 2) — COMPLETED](#61-secretstring-wrapper-enforcesecret-policy-centralized-redaction-gate-pr-2-completed)
 - [62. Shared TLS/OAuth Builders, Typed `PoolKey`, and Bounded Pool Lifecycle (PR 3)](#62-shared-tlsoauth-builders-typed-poolkey-and-bounded-pool-lifecycle-pr-3)
-- [64. Live Pre-Flight Connectivity & Auth Probe (`evento validate --probe` / `validate_dsl`) (PR 5)](#64-live-pre-flight-connectivity-auth-probe-evento-validate---probe-validate_dsl-pr-5)
+- [64. Live Pre-Flight Connectivity & Auth Probe (`atlasuri validate --probe` / `validate_dsl`) (PR 5)](#64-live-pre-flight-connectivity-auth-probe-atlasuri-validate---probe-validate_dsl-pr-5)
 - [65. Admin UI Minor Polish: Recorded Failures Layout & Search Input Accessibility](#65-admin-ui-minor-polish-recorded-failures-layout-search-input-accessibility)
 - [39b. Left-Hand Navigation Menu Reorganization](#39b-left-hand-navigation-menu-reorganization)
 - [71. Admin UI Tabbed Settings Modal (Theme, Relative Font Scale & Typography)](#71-admin-ui-tabbed-settings-modal-theme-relative-font-scale-typography)
@@ -95,20 +95,20 @@
 
 ### 17. Packaging & Developer Experience
 - Add an in-browser YAML editor (`Validate` + `Run Now`) and report export (`JSON` / `JUnit`) to the `shadcn/ui` Admin UI (`ui/`).
-- Publish `evento` to `crates.io` (`cargo install evento`).
+- Publish `atlasuri` to `crates.io` (`cargo install atlasuri`).
 - Add `x86_64-apple-darwin` cross-compiled binary target on `ubuntu-latest` or `macos-latest` so Intel Macs also get pre-built Homebrew binaries.
 
 ### 29. MCP Dataset Upload Tool (`upload_data_source`)
 - **Problem:** MCP has `list_data_sources`, `inspect_data_source`, and `suggest_data_feed_config`, but no upload tool. Agents must call `POST /api/v1/data-sources` (REST) to register a dataset.
 - Add MCP tool `upload_data_source` with arguments `name`, `path` (file on the server host) or `content` (inline, small files only), `format` (`csv` | `json`, inferred from extension), `namespace`, `tags`, and optional `sha256`.
-- Reuse the same streaming path as the REST endpoint: `EVENTO_MAX_FEED_BYTES` limit, SHA-256 content addressing, `FeedStore` backends (`file://`, `s3://`, `az://`), and `0444` immutability.
-- Restrict `path` to an allow-listed directory (`EVENTO_MCP_UPLOAD_ROOTS`) to block path traversal and reading arbitrary host files. Cap inline `content` size (for example, 10 MiB).
+- Reuse the same streaming path as the REST endpoint: `ATLASURI_MAX_FEED_BYTES` limit, SHA-256 content addressing, `FeedStore` backends (`file://`, `s3://`, `az://`), and `0444` immutability.
+- Restrict `path` to an allow-listed directory (`ATLASURI_MCP_UPLOAD_ROOTS`) to block path traversal and reading arbitrary host files. Cap inline `content` size (for example, 10 MiB).
 - Return `id`, `name`, `row_count`, `byte_size`, `headers`, and `sha256`. Fail loudly on duplicate names (`409`), empty files, malformed CSV/JSON, and oversize payloads.
 - Add `update`/`delete_data_source` tools with the active-run delete guard (`409 Conflict`).
 - Cover with `tests/mcp_data_sources_test.rs` runtime tests (5M-row CSV, Unicode, empty file, oversize, traversal attempt, duplicate name) and document in `DSL_SPECIFICATION.md` §MCP.
 
 ### 45. Declarative Run-Level Error Budget / SLA (`config.sla`)
-- **Problem:** Evento currently marks any run as `Failed` if even a single unrecovered step fails. During the Azure Phase 13 3-minute soak (`6cb363c8`), `2,753,582 / 2,753,584` steps passed (`99.99993%`) and only `2` steps hit a 10s timeout (`0.00007%` error rate), yet the run was marked `Failed`.
+- **Problem:** Atlasuri currently marks any run as `Failed` if even a single unrecovered step fails. During the Azure Phase 13 3-minute soak (`6cb363c8`), `2,753,582 / 2,753,584` steps passed (`99.99993%`) and only `2` steps hit a 10s timeout (`0.00007%` error rate), yet the run was marked `Failed`.
 - **Goal:** Add an optional `config.sla` block (for example `max_error_rate: 0.001`, `max_p99_ms: 250`, `min_throughput_rps`) and allow `validation.business_rules` to govern terminal `Completed` vs `Failed` status when transient step errors stay within SLA, while still recording individual `failure_groups` for triage.
 
 ---
@@ -134,10 +134,10 @@
 - Generic `gRPC` unary & server-streaming (`tonic`, `prost-reflect`, `protox`, Server Reflection, `DescriptorPool` cache, `config.grpc` defaults, TLS/mTLS, `grpc-status-details-bin` decoding) is **COMPLETED**; add client/bidirectional gRPC streaming and `JMS`/`AMQP` protocol executors.
 
 ### 16. Security, Auth, API Pagination & Sled Retention — COMPLETED (API/MCP Auth, Pagination, Retention & Prometheus `/metrics`; Admin UI SSO Login Deferred)
-- **COMPLETED** — Added opt-in static Bearer tokens (`--auth-token` / `EVENTO_AUTH_TOKEN`, comma-separated rotation with constant-time `subtle::ConstantTimeEq` matching) and OIDC RS256/ES256 JWT validation (`--oidc-issuer` / `--oidc-audience`, `.well-known/openid-configuration` + cached `jwks_uri` auto-refresh on unknown `kid`) in `src/admin/auth.rs`, enforcing `401 Unauthorized` on REST `/api/*` while keeping `/health`, `/metrics`, and UI assets public, plus an Actix-web streaming auth proxy for MCP SSE (`src/mcp/server.rs`) and Bearer token forwarding across CLI `evento profiles`, `evento mcp`, and `evento-client`.
+- **COMPLETED** — Added opt-in static Bearer tokens (`--auth-token` / `ATLASURI_AUTH_TOKEN`, comma-separated rotation with constant-time `subtle::ConstantTimeEq` matching) and OIDC RS256/ES256 JWT validation (`--oidc-issuer` / `--oidc-audience`, `.well-known/openid-configuration` + cached `jwks_uri` auto-refresh on unknown `kid`) in `src/admin/auth.rs`, enforcing `401 Unauthorized` on REST `/api/*` while keeping `/health`, `/metrics`, and UI assets public, plus an Actix-web streaming auth proxy for MCP SSE (`src/mcp/server.rs`) and Bearer token forwarding across CLI `atlasuri profiles`, `atlasuri mcp`, and `atlasuri-client`.
 - **COMPLETED** — Added newest-first pagination and filtering (`limit`, `offset`, `namespace`, `state`, `env`) to `GET /api/v1/tests/runs` (keeping unparameterized bare calls backwards-compatible as `Vec<String>`) and MCP `list_runs`, plus Sled retention (`--retention-ttl`, default `30d`, `--retention-max-runs`, `--retention-sweep-interval`, background Tokio sweeper, `POST /api/v1/admin/retention/prune`, active `Submitted`/`Running` run protection, and strict `plan:`/`run:` key isolation preserving `profile:*` keys) in `src/engine/storage/sled_store.rs`.
-- **COMPLETED** — Rebuilt the Admin UI in `ui/` using React 19, TypeScript, Vite, Tailwind CSS v4, `shadcn/ui`, Recharts, and `js-yaml` with zero external CDN dependencies, embedded into the `evento` binary via `rust-embed` (`ui/dist/`).
-- **COMPLETED** — Exposed `GET /metrics` in Prometheus `0.0.4` text exposition format (`src/admin/metrics.rs`) tracking `evento_active_runs`, `evento_active_vus`, `evento_max_concurrent_runs`, `evento_max_active_vus`, `evento_runs_total{state,namespace,env}`, `evento_steps_total{protocol,status,namespace,env}`, `evento_step_duration_seconds`, `evento_http_requests_total{route,status}`, `evento_sled_runs_stored`, `evento_retention_pruned_runs_total`, and `evento_process_*` resource gauges without high-cardinality `run_id` labels.
+- **COMPLETED** — Rebuilt the Admin UI in `ui/` using React 19, TypeScript, Vite, Tailwind CSS v4, `shadcn/ui`, Recharts, and `js-yaml` with zero external CDN dependencies, embedded into the `atlasuri` binary via `rust-embed` (`ui/dist/`).
+- **COMPLETED** — Exposed `GET /metrics` in Prometheus `0.0.4` text exposition format (`src/admin/metrics.rs`) tracking `atlasuri_active_runs`, `atlasuri_active_vus`, `atlasuri_max_concurrent_runs`, `atlasuri_max_active_vus`, `atlasuri_runs_total{state,namespace,env}`, `atlasuri_steps_total{protocol,status,namespace,env}`, `atlasuri_step_duration_seconds`, `atlasuri_http_requests_total{route,status}`, `atlasuri_sled_runs_stored`, `atlasuri_retention_pruned_runs_total`, and `atlasuri_process_*` resource gauges without high-cardinality `run_id` labels.
 - *Open follow-up:* Admin UI SSO / OIDC login flow (`ui/` browser sign-in gate).
 
 ### 43. Bug: Event Hubs `azure_entra: workload_identity` (`OAUTHBEARER`) Times Out in `kafka_client.rs`
@@ -150,17 +150,17 @@
 ## Deferred
 
 ### 28. Time-Series Graphs for Load Tests in Admin UI — DEFERRED
-- Deferred: Grafana dashboards already cover graphs (`deploy/grafana/evento-dashboard.json`). Do not build Admin UI charts for now.
+- Deferred: Grafana dashboards already cover graphs (`deploy/grafana/atlasuri-dashboard.json`). Do not build Admin UI charts for now.
 - Item 27 adds the progress gauges to Prometheus, so Grafana can show them.
 
 ### 35. Geometric / Exponential Skip Reservoir Sampling for Streaming Feeds — DEFERRED
 - **Status:** DEFERRED. Do not implement now. Do items 33 and 34 first.
 - **Academic basis:** Vitter, *Random Sampling with a Reservoir* (Algorithm Z), and Jayaram et al., *Weighted Reservoir Sampling from Distributed Streams* (PODS / arXiv:1904.04126).
 - **Technique:** To sample `k` items from a very large or unknown-size stream of `N` items, draw skip lengths from a geometric/exponential distribution. This skips many records at a time in `O(k · log(N/k))` random draws, not one random draw per row (`O(N)`).
-- **Future application in `evento`:**
+- **Future application in `atlasuri`:**
   - Streaming mode for files with 100M+ rows (for example, 50 GB) and for feeds read directly from S3/HTTP object storage without a full local download. Extract the `sample_size` rows in a single pass, without a full-file index.
   - Weighted workload sampling (for example, 80% "read" rows and 20% "checkout" rows) without building the full dataset.
-- **Conditions to start this item:** datasets larger than `EVENTO_MAX_FEED_BYTES` (default `2 GiB`), a requirement to stream from object storage with no local disk or PVC, or a requirement for weighted row selection.
+- **Conditions to start this item:** datasets larger than `ATLASURI_MAX_FEED_BYTES` (default `2 GiB`), a requirement to stream from object storage with no local disk or PVC, or a requirement for weighted row selection.
 - **Notes for the future design:**
   - Deterministic HA: the same `seed` over the same immutable object (same SHA-256) must give the same sample. Persist the sampled offsets (an Elias-Fano index of `k` offsets, item 34) after the first pass, so failover does not repeat the stream read.
   - A single pass still reads the stream bytes. The skips save random draws and parsing work, not network transfer, unless the source supports HTTP range reads.
@@ -170,9 +170,9 @@
 - **Partially implemented:** CLI, REST, and MCP share validation diagnostics. Schema keys derive from Serde fields. Unimplemented fields produce warnings. Startup checks retention and telemetry environment values.
 - **Remaining:** Define and enforce the live runtime options contract. Step timeout, retry, and rate-limit changes do not yet hot-reload into active runs.
 - **Context & Gap:**
-  - `src/main.rs` (`validate_with_registry` vs default `evento validate`) and `src/mcp/server.rs` (`McpBackend::Embedded::validate_dsl` vs `validate_dsl_payload`) run 3 divergent validation paths; default `evento validate` discards `validate_profile_references_with_vars` errors and drops structured `unknown_keys` on parse failure.
+  - `src/main.rs` (`validate_with_registry` vs default `atlasuri validate`) and `src/mcp/server.rs` (`McpBackend::Embedded::validate_dsl` vs `validate_dsl_payload`) run 3 divergent validation paths; default `atlasuri validate` discards `validate_profile_references_with_vars` errors and drops structured `unknown_keys` on parse failure.
   - `src/dsl/schema_check.rs` relies on hand-maintained `const *_KEYS` allowlists (`InlineStepBody` covers only 21 of 52 `Step` fields), and both parser and schema checker silently accept unimplemented AST fields (`config.mode`, `config.source`, `config.speed`, `config.cron`, `Step.runtime`, `Step.transform`, `TestPlan.functions`, `TestPlan.base`, `TestPlan.extends`).
-  - `StorageConfig::default` (`src/engine/config.rs`) silently falls back to defaults on invalid `EVENTO_RETENTION_*` and `EVENTO_LIVE_STATS_INTERVAL` env vars.
+  - `StorageConfig::default` (`src/engine/config.rs`) silently falls back to defaults on invalid `ATLASURI_RETENTION_*` and `ATLASURI_LIVE_STATS_INTERVAL` env vars.
 - **Goal:**
   - Unify CLI and MCP validation into a single `validate_plan_full(...)` pipeline with consistent `unknown_keys`, global variable, and profile-reference diagnostics.
   - Replace manual key allowlists with serde `#[serde(flatten)]` `UnknownFields` capture + CI drift tests (mirroring RisingWave's `with_options.rs` / `lib.rs` `expect_file!` pattern), and emit explicit warnings/errors for unimplemented AST fields (syncing `[PLANNED / NOT YET IMPLEMENTED]` tags in `DSL_SPECIFICATION.md`).
@@ -181,10 +181,10 @@
 ## Completed
 
 ### 1. Run-Level Wall-Clock Duration & Lifecycle Timestamps — COMPLETED
-- Recorded `started_at`, `completed_at`, and `elapsed_ms` in `RunOperationalStats` / `SledStore` (`run:<id>:meta`), exposed via `GET /api/v1/tests/runs/{run_id}`, `GET /api/v1/tests/runs/{run_id}/summary`, `evento run`, MCP `get_run_results`, and rendered in the Admin UI Run Duration card.
+- Recorded `started_at`, `completed_at`, and `elapsed_ms` in `RunOperationalStats` / `SledStore` (`run:<id>:meta`), exposed via `GET /api/v1/tests/runs/{run_id}`, `GET /api/v1/tests/runs/{run_id}/summary`, `atlasuri run`, MCP `get_run_results`, and rendered in the Admin UI Run Duration card.
 
 ### 2. Per-Run Resource Utilization Stats (CPU, Memory, Network, Storage) — COMPLETED
-- Added background `sysinfo` `ResourceSampler` (`EVENTO_RESOURCE_SAMPLE_MS`, default 1s) tracking `avg_cpu_pct`, `peak_cpu_pct`, `avg_rss_mb`, `peak_rss_mb`, `net_rx_bytes`, `net_tx_bytes`, and `samples`, rendered in the Admin UI Resource Usage card.
+- Added background `sysinfo` `ResourceSampler` (`ATLASURI_RESOURCE_SAMPLE_MS`, default 1s) tracking `avg_cpu_pct`, `peak_cpu_pct`, `avg_rss_mb`, `peak_rss_mb`, `net_rx_bytes`, `net_tx_bytes`, and `samples`, rendered in the Admin UI Resource Usage card.
 
 ### 3. Real Per-VU Progress & Operational Breakdown — COMPLETED
 - Tracked per-VU `VuStats` (`vu_id`, `state`, `started_at`, `completed_at`, `elapsed_ms`, `steps_passed`, `steps_failed`, `avg_latency_ms`) and rendered proportional pass/fail progress bars, duration, step counts, and avg latency in the VU Instances table.
@@ -201,7 +201,7 @@
 
 ### 6. Strict YAML Unknown-Key Warnings — COMPLETED
 - Added recursive YAML schema key validation and Levenshtein typo suggestions in `src/dsl/schema_check.rs` (handling YAML anchors/`<<` merges while allowing `x-` extension keys and arbitrary user-data maps such as `headers`, `params`, `body`, `extract`, `metadata`, `with`, `fields`, `dimensions`, `mock.response.*`, and JSON schemas).
-- Enforced strict unknown-key rejection across `TestPlan::from_yaml_str`, `ModuleDefinition::from_yaml_str`, CLI `evento validate`/`evento run`, REST `POST /api/v1/tests/run`, and MCP `validate_dsl`/`run_test`, returning structured `unknown_keys` diagnostics with suggestions.
+- Enforced strict unknown-key rejection across `TestPlan::from_yaml_str`, `ModuleDefinition::from_yaml_str`, CLI `atlasuri validate`/`atlasuri run`, REST `POST /api/v1/tests/run`, and MCP `validate_dsl`/`run_test`, returning structured `unknown_keys` diagnostics with suggestions.
 
 ### 7. Data Sources (`csv`, `json`, `database`) & Initial Variable Seeding — COMPLETED
 - Implemented `DataSourceRegistry` in `src/engine/data_source.rs` loading RFC-4180 CSV, JSON/NDJSON, Postgres SQL queries, and `faker` generators (including `from_source(source.col)` referential integrity) with `sequential`, `random`, and `shuffle` wrap-around sampling per VU iteration.
@@ -240,11 +240,11 @@
 
 ### 18. Headerless CSV Data Sources — COMPLETED
 - Added `has_header` (boolean, default `true`) and optional `columns` (`Vec<String>`, `{ name: idx }`, or `{ idx: name }`) to `DataSource` in `src/dsl/dsl_parser.rs` for `source: csv`.
-- Implemented positional fallback keys (`col_0`, `col_1`, ...) and strict uniform row-width validation across `src/engine/mapped_data_source.rs`, `src/engine/feed_store.rs`, `src/engine/data_source.rs`, and `DataFeedManifest` gRPC distribution (`proto/evento_cluster.proto`, `src/cluster/worker_agent.rs`).
+- Implemented positional fallback keys (`col_0`, `col_1`, ...) and strict uniform row-width validation across `src/engine/mapped_data_source.rs`, `src/engine/feed_store.rs`, `src/engine/data_source.rs`, and `DataFeedManifest` gRPC distribution (`proto/atlasuri_cluster.proto`, `src/cluster/worker_agent.rs`).
 - Validated `has_header` and `columns` in `src/dsl/schema_check.rs` and `src/engine/data_source.rs`, added `RunManager` + distributed cluster runtime tests (`tests/headerless_csv_and_iterations_test.rs`), added Cookbook Recipe 5.10 (`cookbook/recipes/05_data_sources/10_headerless_csv_columns_and_positional_keys.yaml`), and updated `DSL_SPECIFICATION.md`.
 
 ### 19. Admin UI Run Replay — COMPLETED
-- Added `run:<id>:yaml` persistence (`SledStore::store_run_yaml` / `get_run_yaml`) across `POST /api/v1/tests/run`, replay, MCP `run_test`, and `evento run`, plus `replayed_from_run_id` lineage across `PlanMetadata`, `RunOperationalStats`, `RunSummary`, and `GET /api/v1/tests/runs/{run_id}` (`replayable` + `replayed_from_run_id`).
+- Added `run:<id>:yaml` persistence (`SledStore::store_run_yaml` / `get_run_yaml`) across `POST /api/v1/tests/run`, replay, MCP `run_test`, and `atlasuri run`, plus `replayed_from_run_id` lineage across `PlanMetadata`, `RunOperationalStats`, `RunSummary`, and `GET /api/v1/tests/runs/{run_id}` (`replayable` + `replayed_from_run_id`).
 - Added single and batch replay endpoints (`POST /api/v1/tests/runs/{run_id}/replay`, `POST /api/runs/{run_id}/replay`, `POST /api/v1/tests/runs/replay`, `POST /api/runs/replay`) with optional `config` and `variables` overrides, `redact_map` secret protection on persisted plans, and explicit failure status codes (`404`, `422`, `400`, `429`, and `207 Multi-Status` for partial batch failures).
 - Added single-run `Replay`, multi-select batch `Replay Selected`, `ReplayDialog` overrides, clickable status banner, and parent/child lineage links in `ui/` (`RunsPage.tsx`, `RunInspector.tsx`, `ReplayDialog.tsx`), covered by Vitest and end-to-end `tests/admin_ui_test.rs` runtime tests.
 
@@ -254,37 +254,37 @@
 
 ### 21. Iteration Controls, Data-Source Exhaustion & Loop Failure Continuation — COMPLETED
 - Added `config.iterations` (`integer >= 1` or `"until_eof"`) and `data_sources[].repeat` (`"forever"` default | `"once"`) in `src/dsl/dsl_parser.rs`, `src/engine/data_source.rs`, `src/engine/worker.rs`, and `src/cluster/manager_grpc.rs` / `worker_agent.rs` so single-VU, multi-VU, and distributed cluster runs consume every row once and stop cleanly at EOF (or earlier `duration` deadline) without wrapping.
-- Added System vs Business Failure Moving-Window Circuit Breaker (`config.circuit_breaker` via `src/engine/circuit_breaker.rs`, default-enabled on multi-iteration runs, plus `evento_circuit_breaker_trips_total` in `src/admin/metrics.rs`) distinguishing transport/`5xx`/gRPC outage failures from expected `4xx`/validation/script/recovered failures.
+- Added System vs Business Failure Moving-Window Circuit Breaker (`config.circuit_breaker` via `src/engine/circuit_breaker.rs`, default-enabled on multi-iteration runs, plus `atlasuri_circuit_breaker_trips_total` in `src/admin/metrics.rs`) distinguishing transport/`5xx`/gRPC outage failures from expected `4xx`/validation/script/recovered failures.
 - Added `loop.continue_on_failure` (default `false`) and inner `do:` sibling `on_failure`/`on_success` transitions in `src/engine/compiler.rs` and `src/engine/worker.rs`, verified with `RunManager` runtime tests (`tests/headerless_csv_and_iterations_test.rs`, `tests/cookbook_test.rs`), Cookbook Recipes 3.11, 5.11, and 7.9, and `DSL_SPECIFICATION.md`.
 
 ### 22. Centralized Named Auth, Certificate & Connection Profiles — COMPLETED
-- Implemented `src/profiles/` (`models.rs`, `secrets.rs`, `tls_validate.rs`, `store.rs`, `oauth.rs`) with environment-namespaced `auth_profiles`, `tls_profiles`, and `connections` (`(env, name) -> ("default", name)` fallback), AES-256-GCM at-rest encryption (`enc:v1:...` via `EVENTO_MASTER_KEY` or `0600` `<data_dir>/master.key`), pluggable `SecretResolver` (`env://` / `${VAR}`), cryptographic `rustls` + `x509-parser` TLS/mTLS validation, single-flight `OAuthTokenCache` (`oauth2_client_credentials` + generic `token_endpoint` with 401 refresh), and `409 Conflict` referential delete protection.
-- Added worker-shared `PoolManager` (`src/engine/pool.rs`) wired through `RunManager`, `VuWorker`, `VuContext`, `DataSourceRegistry`, and all protocol executors (`http`/`https`, `grpc`, `postgres`, `ldap`, `kafka`, `cassandra`), plus eDSL `config.env`, `connection`, `path`, `auth_profile`, `tls_profile`, strict pre-run validation, CLI (`--profiles`, `--env`, `evento profiles ...`), REST API (`/api/v1/environments/...`, `/api/v1/profiles/validate-tls`), MCP tools (`list_profiles`, `create_profile`, `update_profile`, `delete_profile`, `validate_tls_profile`), Admin UI `Profiles` page + `ReplayDialog`/`RunInspector` env support, `DSL_SPECIFICATION.md`, and `COOKBOOK.md` Chapter 10.
+- Implemented `src/profiles/` (`models.rs`, `secrets.rs`, `tls_validate.rs`, `store.rs`, `oauth.rs`) with environment-namespaced `auth_profiles`, `tls_profiles`, and `connections` (`(env, name) -> ("default", name)` fallback), AES-256-GCM at-rest encryption (`enc:v1:...` via `ATLASURI_MASTER_KEY` or `0600` `<data_dir>/master.key`), pluggable `SecretResolver` (`env://` / `${VAR}`), cryptographic `rustls` + `x509-parser` TLS/mTLS validation, single-flight `OAuthTokenCache` (`oauth2_client_credentials` + generic `token_endpoint` with 401 refresh), and `409 Conflict` referential delete protection.
+- Added worker-shared `PoolManager` (`src/engine/pool.rs`) wired through `RunManager`, `VuWorker`, `VuContext`, `DataSourceRegistry`, and all protocol executors (`http`/`https`, `grpc`, `postgres`, `ldap`, `kafka`, `cassandra`), plus eDSL `config.env`, `connection`, `path`, `auth_profile`, `tls_profile`, strict pre-run validation, CLI (`--profiles`, `--env`, `atlasuri profiles ...`), REST API (`/api/v1/environments/...`, `/api/v1/profiles/validate-tls`), MCP tools (`list_profiles`, `create_profile`, `update_profile`, `delete_profile`, `validate_tls_profile`), Admin UI `Profiles` page + `ReplayDialog`/`RunInspector` env support, `DSL_SPECIFICATION.md`, and `COOKBOOK.md` Chapter 10.
 
 ### 23. Managed Test Cases, Suites & Scheduled Execution — COMPLETED
 - Added `src/testcases/` (`models.rs`, `store.rs`, `suite_runner.rs`, `scheduler.rs`) with Sled-isolated `tc:*`, `suite:*`, `suiterun:*`, and `sched:*` storage, immutable `TestCaseVersion` snapshots (`v1`, `v2`, ...), `draft` (profile-tolerant) vs `active`/`archived` validation, `409 Conflict` delete protection (`?force=true`), `verify_story_tests`, first-class `Suite` execution (`concurrency` semaphore + `fail_fast` skip gate), and background `TestScheduler` (5/6-field cron + IANA `chrono-tz`, one-time `run_at`, overlap skip `skipped_overlap`, startup misfire skip `missed_on_restart`, 429 retry/`throttled`), plus `PlanMetadata`/`RunListItem` lineage (`test_case_id`, `test_case_version`, `suite_run_id`, `schedule_id`).
-- Added REST endpoints (`/api/v1/testcases/...`, `/api/v1/suites/...`, `/api/v1/suite-runs/...`, `/api/v1/schedules/...`) in `src/admin/testcases_api.rs`, dual-mode CLI (`evento testcases / suites / schedules` with folder `import`/`export`), 11 MCP tools (`create_test_case`, `update_test_case`, `get_test_case`, `list_test_cases`, `delete_test_case`, `run_test_case`, `create_suite`, `list_suites`, `run_suite`, `schedule_test_case`, `verify_story_tests`), bounded Prometheus gauges/counters (`evento_test_cases_total`, `evento_suites_total`, `evento_schedules_enabled`, `evento_scheduled_runs_total`, `evento_suite_runs_total`), Admin UI `TestCasesPage.tsx` + `RunInspector.tsx` lineage links + Vitest/integration coverage, and docs (`DSL_SPECIFICATION.md`, `README.md`, `wiki/Admin-UI-and-Run-Replay.md`).
+- Added REST endpoints (`/api/v1/testcases/...`, `/api/v1/suites/...`, `/api/v1/suite-runs/...`, `/api/v1/schedules/...`) in `src/admin/testcases_api.rs`, dual-mode CLI (`atlasuri testcases / suites / schedules` with folder `import`/`export`), 11 MCP tools (`create_test_case`, `update_test_case`, `get_test_case`, `list_test_cases`, `delete_test_case`, `run_test_case`, `create_suite`, `list_suites`, `run_suite`, `schedule_test_case`, `verify_story_tests`), bounded Prometheus gauges/counters (`atlasuri_test_cases_total`, `atlasuri_suites_total`, `atlasuri_schedules_enabled`, `atlasuri_scheduled_runs_total`, `atlasuri_suite_runs_total`), Admin UI `TestCasesPage.tsx` + `RunInspector.tsx` lineage links + Vitest/integration coverage, and docs (`DSL_SPECIFICATION.md`, `README.md`, `wiki/Admin-UI-and-Run-Replay.md`).
 
 ### 24. Namespaced Scoped Global Variables (`ProfileKind::Variables`) — COMPLETED
 - Extended `src/profiles/` (`models.rs`, `secrets.rs`, `variables.rs`, `store.rs`) with `ProfileKind::Variables`, strongly-typed `VariableValue` (`string`, `integer`, `float`, `bool`), dotted namespace scopes (`*` or `[A-Za-z0-9._-]+`), two-dimensional `(env, test_namespace)` precedence resolution (`payments.checkout.smoke -> payments.checkout -> payments -> * -> default`), AES-256-GCM at-rest encryption + `[REDACTED]` masking/preserve-on-`PUT` for `secret: true`, variable-to-variable `{{other_var}}` graph resolution with DFS cycle detection + depth cap `8`, `SecretResolver` URI expansion, `profiles.yaml` `variables:` loader (shorthand scalar, typed/untagged object, multi-scope list), and in-memory cross-profile interpolation (`connections` + `auth_profiles`).
 - Added `src/dsl/globals.rs` (`resolve_yaml_globals`) for injection-safe `serde_yaml::Value` AST parameterization over `config` and `data_sources` (guarding against `config.env` self-references and type mismatches), `config.variables` local seeding, `VuContext`/`VuWorker`/`RunManager` precedence & secret scrubbing across traces/status, non-secret `resolved_global_variables` + `secret_variable_names` audit snapshots in `RunOperationalStats`/`RunSummary`, REST CRUD (`/api/v1/environments/{env}/variables` + `POST /api/v1/tests/validate`), CLI `--kind variables` flags, dedicated MCP variable tools (`list_variables`, `set_variable`, `bulk_set_variables`, `delete_variable`) plus documented `create_profile`/`update_profile` variable schemas, Admin UI `ProfilesPage` Variables tab + `RunInspector` card, `DSL_SPECIFICATION.md` §3.9, and Cookbook Chapter 11 (`docs/cookbook/11_global_variables.md`).
 
 ### 25. In-Process Continuous & On-Demand Profiling (Manager & Worker) — COMPLETED
-- Added opt-in `tokio-console` instrumentation (`console-subscriber` behind `--features tokio-console` + `--cfg tokio_unstable`, enabled via `--tokio-console` / `EVENTO_TOKIO_CONSOLE` / `TOKIO_CONSOLE_BIND` in `src/telemetry.rs` with clear warning when compiled without feature/cfg).
+- Added opt-in `tokio-console` instrumentation (`console-subscriber` behind `--features tokio-console` + `--cfg tokio_unstable`, enabled via `--tokio-console` / `ATLASURI_TOKIO_CONSOLE` / `TOKIO_CONSOLE_BIND` in `src/telemetry.rs` with clear warning when compiled without feature/cfg).
 - Implemented on-demand `pprof` CPU profiling (`GET /debug/pprof/profile?seconds=1..300&frequency=1..1000&format=proto|flamegraph` with single-flight `Semaphore(1)` returning `409 Conflict`) and heap/stats profiling (`GET /debug/pprof/heap`, opt-in `--features profiling-heap` using `tikv-jemallocator` + `jemalloc_pprof` or `501 Not Implemented` with build/runtime instructions, plus `?format=stats` JSON in all builds) in `src/admin/pprof.rs`, protected by `ServerAuthConfig` in `src/admin/auth.rs` & `src/admin/server.rs`.
-- Added opt-in Worker debug listener (`evento worker --debug-port <PORT> --debug-host 127.0.0.1` in `src/cluster/worker_debug.rs`) exposing open `/health` + bounded `/metrics` (`evento_worker_*`, zero `run_id` labels) and `EVENTO_WORKER_TOKEN`-protected `/debug/pprof/*` while preserving the zero-trust Worker invariant (no `DATABASE_URL` or `EVENTO_MASTER_KEY`).
+- Added opt-in Worker debug listener (`atlasuri worker --debug-port <PORT> --debug-host 127.0.0.1` in `src/cluster/worker_debug.rs`) exposing open `/health` + bounded `/metrics` (`atlasuri_worker_*`, zero `run_id` labels) and `ATLASURI_WORKER_TOKEN`-protected `/debug/pprof/*` while preserving the zero-trust Worker invariant (no `DATABASE_URL` or `ATLASURI_MASTER_KEY`).
 - Covered in `tests/profiling_and_live_telemetry_test.rs` and documented in `ARCHITECTURE.md` and `DSL_SPECIFICATION.md`.
 
 ### 26. Memory-Mapped `data_sources` (HA Leasing), Pluggable Blob Store, MCP Discovery & Grafana Observability — COMPLETED
 - Implemented zero-copy `MappedDataSource` (`memmap2` + `csv::ByteRecord` + streaming JSON array/NDJSON byte-span indexer) and deterministic `ChaCha8Rng` `MappedSchedule` supporting `sample_size`, `max_uses` (including permutation-backed `random` + `max_uses`), `lease_batch_size`, `on_exhausted` (`stop_vu` | `fail`), `seed`, and `path: "dataset://<id_or_name>"`.
-- Added pluggable content-addressed `FeedStore` (`file://` local/RWX PVC, `s3://` AWS S3, `az://`/`abfs://` Azure Blob Storage via `object_store`) with streaming upload limit `EVENTO_MAX_FEED_BYTES` (default `2 GiB`), `413 Payload Too Large` enforcement, `0444` atomic rename immutability, Secondary Manager cache-miss hydration, `data_sources` + `data_feed_leases` SQLite/PostgreSQL tables, and atomic `claim_data_feed_batch`.
+- Added pluggable content-addressed `FeedStore` (`file://` local/RWX PVC, `s3://` AWS S3, `az://`/`abfs://` Azure Blob Storage via `object_store`) with streaming upload limit `ATLASURI_MAX_FEED_BYTES` (default `2 GiB`), `413 Payload Too Large` enforcement, `0444` atomic rename immutability, Secondary Manager cache-miss hydration, `data_sources` + `data_feed_leases` SQLite/PostgreSQL tables, and atomic `claim_data_feed_batch`.
 - Extended `ClusterService` gRPC with `StreamDataSource` (`64 KiB` chunks + SHA-256 verification), `LeaseDataBatch`, `DataFeedManifest`, and `WorkerFeedMetricsDelta`, plus `FailoverClusterClient` and `WorkerFeedCache` refcounted cleanup.
-- Added `/api/v1/data-sources` streaming REST CRUD endpoints (`409 Conflict` active-run delete guard), Admin UI `DataSourcesPage.tsx`, 3 MCP tools (`list_data_sources`, `inspect_data_source` hard-capped at 20 rows, `suggest_data_feed_config`), 4 Prometheus `evento_data_feed_*` metrics, `deploy/grafana/evento-dashboard.json` + `evento-alerts.yaml`, Cookbook Recipe 5.9, and `tests/data_feed_ha_test.rs` + `tests/mcp_data_sources_test.rs`.
+- Added `/api/v1/data-sources` streaming REST CRUD endpoints (`409 Conflict` active-run delete guard), Admin UI `DataSourcesPage.tsx`, 3 MCP tools (`list_data_sources`, `inspect_data_source` hard-capped at 20 rows, `suggest_data_feed_config`), 4 Prometheus `atlasuri_data_feed_*` metrics, `deploy/grafana/atlasuri-dashboard.json` + `atlasuri-alerts.yaml`, Cookbook Recipe 5.9, and `tests/data_feed_ha_test.rs` + `tests/mcp_data_sources_test.rs`.
 
 ### 27. Live In-Run Telemetry & Test Run Progress (Run Duration, Throughput/Latency, Resource Usage) — COMPLETED
-- Added `LiveStatsInterval` (`1m`, `5m`, `10m`) configurable server-wide via `EVENTO_LIVE_STATS_INTERVAL` / `--live-stats-interval` (rejecting invalid values loudly at startup) and per-view in `RunInspector` (`src/engine/config.rs`, `src/cli/parser.rs`).
+- Added `LiveStatsInterval` (`1m`, `5m`, `10m`) configurable server-wide via `ATLASURI_LIVE_STATS_INTERVAL` / `--live-stats-interval` (rejecting invalid values loudly at startup) and per-view in `RunInspector` (`src/engine/config.rs`, `src/cli/parser.rs`).
 - Implemented `LiveRunRegistry`, `LiveVuTracker`, `compute_run_progress`, and `build_live_summary_from_store` (`src/metrics/live.rs`, `src/engine/manager.rs`, `src/engine/worker.rs`, `src/engine/data_source.rs`) streaming live `RunSummary` (`is_live`, `snapshot_at`, `live_interval`, `rolling_throughput_steps_per_sec`, cumulative metrics, latency percentiles, custom metrics, live host resources, VU states including `"Stopped"` on `stop_vu`, and `RunProgress` with phase, data-feed rows/remaining/%, and earlier-of-feed-or-duration ETA).
-- Added `run_live_snapshots` persistence (`SqlStore` SQLite + PostgreSQL `ON DELETE CASCADE` under global retention `--retention-ttl`/`--retention-max-runs`/`--retention-sweep-interval`), distributed worker `ShardLiveStateProto` heartbeat deltas (`proto/evento_cluster.proto`, `src/cluster/manager_grpc.rs`), `GET /api/v1/tests/runs/{run_id}/summary?live=true&interval=...`, SSE `GET /api/v1/tests/runs/{run_id}/stream`, bounded Prometheus gauges `evento_run_progress_ratio` and `evento_data_feed_rows_remaining` + Grafana dashboard panels (`deploy/grafana/evento-dashboard.json`), and live MCP `get_run_results` & `list_runs` output (`src/mcp/server.rs`).
+- Added `run_live_snapshots` persistence (`SqlStore` SQLite + PostgreSQL `ON DELETE CASCADE` under global retention `--retention-ttl`/`--retention-max-runs`/`--retention-sweep-interval`), distributed worker `ShardLiveStateProto` heartbeat deltas (`proto/atlasuri_cluster.proto`, `src/cluster/manager_grpc.rs`), `GET /api/v1/tests/runs/{run_id}/summary?live=true&interval=...`, SSE `GET /api/v1/tests/runs/{run_id}/stream`, bounded Prometheus gauges `atlasuri_run_progress_ratio` and `atlasuri_data_feed_rows_remaining` + Grafana dashboard panels (`deploy/grafana/atlasuri-dashboard.json`), and live MCP `get_run_results` & `list_runs` output (`src/mcp/server.rs`).
 - Updated Admin UI (`RunInspector.tsx`, `RunsPage.tsx`, `App.tsx`) with SSE live card updates, `LIVE`/`STALE` badges, snapshot age ticker, interval selector, polling fallback on disconnect, `#run-progress-card`, and inline progress/ETA in `RunsPage`, verified with Vitest and `tests/profiling_and_live_telemetry_test.rs`.
 
 ### 30. Bug: `RunInspector` Does Not Re-Fetch `/summary` When a Run Transitions from `Running` to `Completed` — COMPLETED
@@ -296,7 +296,7 @@
 - Added the Dashboard **Server Concurrency Limits** card (`ui/src/pages/DashboardPage.tsx`, `ui/src/App.tsx`) showing live usage bars, source badge, `Over Limit` warning, inline edit form, and validation/error alerts, verified with Vitest (`ui/src/pages/DashboardPage.test.tsx`) and `tests/concurrency_limits_test.rs`.
 
 ### 32. Standardized Run, Test Case & Suite Comparison with AI-Generated Inferences (Admin UI + REST + MCP) — COMPLETED
-- Implemented generic `server_settings` persistence (`SqlStore` SQLite + PostgreSQL) and `src/metrics/ai_provider.rs` supporting runtime-configurable **Local Small LLM** (Ollama / llama.cpp / LM Studio, default `llama3.2:3b`), **External LLM** (OpenAI-compatible), and `disabled` modes, encrypting stored API keys with `Aes256GcmCipher` (`enc:v1:...`), masking keys as `"[REDACTED]"`, falling back to `EVENTO_AI_*` environment defaults, and validating connections via `/v1/chat/completions` / Ollama.
+- Implemented generic `server_settings` persistence (`SqlStore` SQLite + PostgreSQL) and `src/metrics/ai_provider.rs` supporting runtime-configurable **Local Small LLM** (Ollama / llama.cpp / LM Studio, default `llama3.2:3b`), **External LLM** (OpenAI-compatible), and `disabled` modes, encrypting stored API keys with `Aes256GcmCipher` (`enc:v1:...`), masking keys as `"[REDACTED]"`, falling back to `ATLASURI_AI_*` environment defaults, and validating connections via `/v1/chat/completions` / Ollama.
 - Implemented `src/metrics/compare.rs` producing `RunComparisonReport` across `run`, `test_case` (`id[@version]` + explicit `left_version`/`right_version` and `left_run_id`/`right_run_id` overrides with mismatch `400` and zero-run `404`), and `suite` (`suite_run_id` aggregate + per-member `added`/`removed`/`regressed`/`improved`/`unchanged` diffs), computing metric deltas, custom-metric/dimension diffs, business-rule diffs, VU/resource deltas, redacted `config_diffs`, deterministic bottleneck inferences, Markdown export (`render_comparison_markdown`), and redacted LLM narrative generation with graceful offline fallback.
 - Exposed authenticated REST endpoints (`POST`/`GET /api/v1/tests/compare`, `GET`/`PUT /api/v1/admin/settings/ai-provider`, `POST /api/v1/admin/settings/ai-provider/test` in `src/admin/api.rs`), MCP tool `compare_results` (`src/mcp/server.rs`), and the Admin UI **Compare** tab (`ui/src/pages/ComparePage.tsx`, `ui/src/components/AppShell.tsx`, `ui/src/App.tsx`) with one-click launchers from `RunsPage.tsx` and `TestCasesPage.tsx`, verified with Vitest (`ui/src/pages/ComparePage.test.tsx`) and `tests/compare_results_test.rs`.
 
@@ -307,17 +307,17 @@
 
 ### 34. Elias-Fano Quasi-Succinct Byte-Offset Index for `MappedDataSource` (+ On-Disk Sidecar) — COMPLETED
 - Implemented pure-Rust broadword Elias-Fano indexing (`src/engine/elias_fano.rs`: `EliasFano`, `select_in_word` 6-step halving, `select_samples` + `select_overflow`, `get_pair`, `SpanEncoding::CsvContiguousStarts` for contiguous CSV and `InterleavedStartEnd` for JSON/NDJSON/gapped CSV) and replaced `Vec<RowSpan>` inside `MappedDataSource` (`src/engine/mapped_data_source.rs`) with `EliasFanoSpanIndex` and a contiguous `iter_spans` fast path for sequential slices.
-- Added the portable checksummed `<sha256>.ef.v1` sidecar format (`EVEFIDX\0` header, `has_header`/line flags, dataset SHA-256 & byte size, headers JSON, trailing SHA-256), `FeedBlobStore` / `FeedStore` persistence & remote hydration (`src/engine/feed_store.rs`), self-healing fallback on miss/corrupt/version mismatch (without clobbering headerless `has_header: false` runs or writing to read-only mounts), gRPC `StreamDataSource(sidecar: true)` Worker hydration (`proto/evento_cluster.proto`, `src/cluster/manager_grpc.rs`, `src/cluster/worker_agent.rs`), and SQLite/PostgreSQL `data_sources.{index_format, index_byte_size}` migrations (`src/engine/storage/sql_store.rs`).
-- Exposed `evento_data_feed_index_bytes{format}`, `evento_data_feed_index_build_seconds`, and `evento_data_feed_sidecar_total{result}` Prometheus metrics (`src/admin/metrics.rs`), `index_format`/`index_byte_size` in REST/MCP (`src/admin/data_sources_api.rs`, `src/mcp/data_sources.rs`) and Admin UI (`ui/src/pages/DataSourcesPage.tsx`, `ui/src/pages/DataSourcesPage.test.tsx`), Criterion benchmarks (`benches/elias_fano_index_bench.rs`), runtime tests (`tests/elias_fano_sidecar_test.rs`), and updated `DSL_SPECIFICATION.md` §4.2 and `ARCHITECTURE.md`.
+- Added the portable checksummed `<sha256>.ef.v1` sidecar format (`EVEFIDX\0` header, `has_header`/line flags, dataset SHA-256 & byte size, headers JSON, trailing SHA-256), `FeedBlobStore` / `FeedStore` persistence & remote hydration (`src/engine/feed_store.rs`), self-healing fallback on miss/corrupt/version mismatch (without clobbering headerless `has_header: false` runs or writing to read-only mounts), gRPC `StreamDataSource(sidecar: true)` Worker hydration (`proto/atlasuri_cluster.proto`, `src/cluster/manager_grpc.rs`, `src/cluster/worker_agent.rs`), and SQLite/PostgreSQL `data_sources.{index_format, index_byte_size}` migrations (`src/engine/storage/sql_store.rs`).
+- Exposed `atlasuri_data_feed_index_bytes{format}`, `atlasuri_data_feed_index_build_seconds`, and `atlasuri_data_feed_sidecar_total{result}` Prometheus metrics (`src/admin/metrics.rs`), `index_format`/`index_byte_size` in REST/MCP (`src/admin/data_sources_api.rs`, `src/mcp/data_sources.rs`) and Admin UI (`ui/src/pages/DataSourcesPage.tsx`, `ui/src/pages/DataSourcesPage.test.tsx`), Criterion benchmarks (`benches/elias_fano_index_bench.rs`), runtime tests (`tests/elias_fano_sidecar_test.rs`), and updated `DSL_SPECIFICATION.md` §4.2 and `ARCHITECTURE.md`.
 
 ### 36. Readable, Deduplicated Run Failure Summary & Pass/Fail Breakdown in Admin UI — COMPLETED
 - Implemented `FailureGroup`, `FailureGroupAggregator` (`MAX_FAILURE_GROUPS = 200` + `"Other errors (<N> distinct)"` overflow, UUID/hex/IPv4/IPv6 port/VU/iter/Tokio-task normalization with status-code and diagnostic preservation, `scrub_secret_substrings` safety), and single-line capped `format_run_failed_headline` (`X/Y VUs failed (A/B steps passed)` + up to 3 prioritized groups + `+M more error group(s)`) in `src/metrics/failure_summary.rs`.
-- Wired `RunSummary.failure_groups` across all `trace_mode` settings (`full`, `failures_only`, `off`), `summarize_results_with_meta` (`src/metrics/mod.rs`), `StepTelemetryCollector` (`src/metrics/collector.rs`), `RunManager::execute` & `execute_shard_stateless` (`src/engine/manager.rs`, including non-step VU timeouts/panics, circuit breaker trips, and business rules without double-counting), live & terminal distributed gRPC shards (`proto/evento_cluster.proto`, `src/cluster/proto.rs`, `src/cluster/worker_agent.rs`, `src/cluster/manager_grpc.rs`, `src/metrics/live.rs`), and suite summary aggregation (`src/metrics/compare.rs`).
+- Wired `RunSummary.failure_groups` across all `trace_mode` settings (`full`, `failures_only`, `off`), `summarize_results_with_meta` (`src/metrics/mod.rs`), `StepTelemetryCollector` (`src/metrics/collector.rs`), `RunManager::execute` & `execute_shard_stateless` (`src/engine/manager.rs`, including non-step VU timeouts/panics, circuit breaker trips, and business rules without double-counting), live & terminal distributed gRPC shards (`proto/atlasuri_cluster.proto`, `src/cluster/proto.rs`, `src/cluster/worker_agent.rs`, `src/cluster/manager_grpc.rs`, `src/metrics/live.rs`), and suite summary aggregation (`src/metrics/compare.rs`).
 - Updated Admin UI (`ui/src/api/types.ts`, `ui/src/lib/format.ts`, `ui/src/components/RunInspector.tsx`) with single-line header truncation, a prominent `#run-failure-summary-banner` showing Pass vs Fail VU/step counts + proportional bar, a collapsible deduplicated error signature table (expanded for `<= 3` groups, collapsed for `> 3`) with clickable sample VU chips, and client-side legacy `; `-joined string deduplication.
 - Covered in `tests/failure_summary_test.rs` (100-VU mixed pass/fail wire HTTP under `trace_mode: off` & `failures_only`, hard timeouts, business rules, secret scrubbing, and `/api/v1/tests/runs/{id}/summary` REST API), `ui/src/components/RunInspector.test.tsx`, `DSL_SPECIFICATION.md` (§3.5, §10.1), and `ARCHITECTURE.md`.
 
-### 37. Bug: `can call blocking only when running on the multi-threaded runtime` Panic in `evento server` (LDAP / `RunManager`) — COMPLETED
-- **Problem:** Running `LDAP Stress - 100 VU` (`bd9dc8c0`) inside `evento server` panicked across VUs with `task ... panicked with message "can call blocking only when running on the multi-threaded runtime"`.
+### 37. Bug: `can call blocking only when running on the multi-threaded runtime` Panic in `atlasuri server` (LDAP / `RunManager`) — COMPLETED
+- **Problem:** Running `LDAP Stress - 100 VU` (`bd9dc8c0`) inside `atlasuri server` panicked across VUs with `task ... panicked with message "can call blocking only when running on the multi-threaded runtime"`.
 - **Root Cause & Fix:** `simple-ldap`'s `StreamDropWrapper::drop()` calls `tokio::task::block_in_place` when a search stream is dropped before reaching a closed/error state (e.g., on timeout or cancellation), which panics when executed on `actix-web`'s single-threaded (`current_thread`) worker runtime.
   - Added `multi_thread_runtime_handle()` and `RuntimeFlavor::MultiThread` guards in `RunManager::execute` and `execute_shard_stateless` (`src/engine/manager.rs`).
   - Captured and threaded a multi-threaded Tokio `run_runtime: tokio::runtime::Handle` through `AppState` (`src/admin/server.rs`), `TestExecutionContext` (`src/testcases/suite_runner.rs`), `src/admin/api.rs` (`/api/v1/tests/run`, `/api/v1/runs/{id}/replay`), `src/admin/testcases_api.rs`, `src/mcp/server.rs`, `src/mcp/testcases.rs`, and `src/cli/testcases.rs`.
@@ -328,7 +328,7 @@
 
 **Requirement**
 
-Evento must report why a poll timed out and when a client can retry a submission rejected for capacity.
+Atlasuri must report why a poll timed out and when a client can retry a submission rejected for capacity.
 
 **Acceptance criteria**
 
@@ -350,7 +350,7 @@ When usage reaches 10 of 10 concurrent runs, return the run limit and a suggeste
 
 - **Poll Timeout Diagnostics:** Added `RuleEvalOutcome`, `primary_target_path`, and `evaluate_expr_with_detail` (`src/engine/validate_expr.rs`, `src/engine/context.rs`) plus `PollObservedState` (`value` | `null` | `missing` | `no_response`), `PollTerminationLimit` (`max_attempts` | `within_timeout` | `max_attempts_and_within_timeout` | `run_deadline` | `cancelled`), and `PollTimeoutDiagnostic` (`src/engine/state.rs`, `src/engine/worker.rs`) capturing step name, failed `poll.until` assertion, target path, distinct observed state (`value` vs `null` vs `missing` vs `no_response`), redacted last observed value / transport error / status code, attempts, elapsed ms, and terminating limit.
 - Propagated `poll_diagnostics` across `StepResult`, `FailureDetail`, `RunSummary`, `StepTelemetryCollector` (`MAX_POLL_DIAGNOSTICS = 50`, recorded even under `trace_mode: off`), distributed worker shard traces (`src/cluster/manager_grpc.rs`), `GET /api/v1/tests/runs/{run_id}`, MCP `get_run_results` (Embedded & Remote), and Admin UI (`RunInspector.tsx` + `StepTimeline.tsx`).
-- **Capacity Rejection Diagnostics:** Enriched `LimitExceeded` (`src/admin/server.rs`) with `limit_name` (`max_concurrent_runs` | `max_active_vus`), `current_usage`, `configured_limit`, `requested`, dynamic `retry_after_secs` (computed from active permit deadlines via `try_acquire_with_hint`, clamped `1..=30s`, defaulting to `EVENTO_CAPACITY_RETRY_AFTER_SECS` / `5s`), `to_error_json()`, and `from_http_rejection()`.
+- **Capacity Rejection Diagnostics:** Enriched `LimitExceeded` (`src/admin/server.rs`) with `limit_name` (`max_concurrent_runs` | `max_active_vus`), `current_usage`, `configured_limit`, `requested`, dynamic `retry_after_secs` (computed from active permit deadlines via `try_acquire_with_hint`, clamped `1..=30s`, defaulting to `ATLASURI_CAPACITY_RETRY_AFTER_SECS` / `5s`), `to_error_json()`, and `from_http_rejection()`.
 - Updated `POST /api/v1/tests/run`, replay, test-case/suite launch (`src/admin/api.rs`, `src/admin/testcases_api.rs`, `src/testcases/suite_runner.rs`) to return HTTP `429` with `Retry-After` and zero persisted run records, and updated MCP `run_test` / `run_test_case` (`src/mcp/server.rs`, `src/mcp/testcases.rs`) to emit the same structured JSON error in both Embedded and Remote modes.
 - Covered with `tests/poll_and_limit_diagnostics_test.rs` and `ui/src/components/RunInspector.test.tsx`, and documented in `DSL_SPECIFICATION.md` (§5.8 and §12.3).
 
@@ -358,11 +358,11 @@ When usage reaches 10 of 10 concurrent runs, return the run limit and a suggeste
 
 **Requirement**
 
-Update the Evento Admin UI page titles, refresh controls, tabs, tables, health cards, concurrency card, charts, typography, and theme styling.
+Update the Atlasuri Admin UI page titles, refresh controls, tabs, tables, health cards, concurrency card, charts, typography, and theme styling.
 
 **Acceptance criteria**
 
-1. On Compare, Test Cases, and Data Sources, show the active page in the top bar. Use the breadcrumb form `Evento / Compare`, `Evento / Test Cases`, and `Evento / Data Sources`.
+1. On Compare, Test Cases, and Data Sources, show the active page in the top bar. Use the breadcrumb form `Atlasuri / Compare`, `Atlasuri / Test Cases`, and `Atlasuri / Data Sources`.
 2. Remove the duplicate large page title and subtitle blocks from the bodies of those three pages. Preserve essential page controls and guidance.
 3. Keep one Refresh button in the global top bar on Test Cases and Data Sources. Remove each duplicate page-level Refresh button.
 4. Render Test Cases and Profiles & Connections tabs as an underline bar with `border-bottom: 1px solid var(--border-subtle)`. Use a 2px active indicator in `var(--accent-primary)`.
@@ -388,7 +388,7 @@ Update the Evento Admin UI page titles, refresh controls, tabs, tables, health c
 **Implementation summary**
 
 - **Theme & UI Primitives (`ui/src/index.css`, `ui/src/App.tsx`, `ui/src/components/ui/*`, `RunStatusBadge.tsx`, `RunInspector.tsx`, `ClusterPage.tsx`):** Added light and `[data-theme="dark"]` / `.dark` CSS custom properties (`--border-subtle`, `--accent-primary`, `--text-secondary`, `--text-muted`, `--surface-track`, `--status-success`, `--status-info`, `--status-warning`, `--status-danger`, `--chart-grid`, `--chart-cpu`, `--chart-memory`), synced `data-theme` on `document.documentElement`, removed card/container box shadows, standardized radii (`8px` outer cards/containers, `4px` buttons/badges/progress bars, `>=12px` restricted to toggle switches/status dots), and added `TabsList variant="underline"`.
-- **Breadcrumbs, Headers, Global Refresh & Underline Tabs (`AppShell.tsx`, `ComparePage.tsx`, `TestCasesPage.tsx`, `DataSourcesPage.tsx`, `ProfilesPage.tsx`):** Updated top bar breadcrumbs to `Evento / Compare`, `Evento / Test Cases`, and `Evento / Data Sources`; removed duplicate large titles/subtitles and page-level Refresh buttons while preserving controls/`dataset://<name>` guidance and wiring `refreshSignal` from the single global Refresh button; switched Test Cases and Profiles tabs to underline bars.
+- **Breadcrumbs, Headers, Global Refresh & Underline Tabs (`AppShell.tsx`, `ComparePage.tsx`, `TestCasesPage.tsx`, `DataSourcesPage.tsx`, `ProfilesPage.tsx`):** Updated top bar breadcrumbs to `Atlasuri / Compare`, `Atlasuri / Test Cases`, and `Atlasuri / Data Sources`; removed duplicate large titles/subtitles and page-level Refresh buttons while preserving controls/`dataset://<name>` guidance and wiring `refreshSignal` from the single global Refresh button; switched Test Cases and Profiles tabs to underline bars.
 - **Tables & Dashboard Cards (`RunsPage.tsx`, `DashboardPage.tsx`):** Set Test Executions table rows to `46px` height and REPLAY buttons to ghost icons (`0.7` default / `1.0` hover opacity); updated Dashboard headings to sentence case (`13px`, weight `600`, `var(--text-secondary)`), top health cards to `16px 20px` padding with `6px` status dots and `tabular-nums`, and Server concurrency limits to an unwrapped two-column `32px`-gap grid with vertical divider, inline `source: ...`, `11px` uppercase metric labels, `24px`/`14px` baseline counts, and threshold-colored `6px` progress bars (`<70%` accent, `70–89%` warning, `>=90%` danger).
 - **Charts (`ui/src/lib/format.ts`, `ui/src/components/MetricsCharts.tsx`):** Switched Memory Consumption to consistent GB units across readout/subtitle/Y-axis, rendered 4–5 evenly spaced `12px` muted X-axis timestamps with `tabular-nums`, and resolved chart stroke/grid colors dynamically from `--chart-grid`, `--chart-cpu`, and `--chart-memory` on theme updates.
 - **Verification:** Covered in `ui/src/lib/format.test.ts`, `ui/src/pages/DashboardPage.test.tsx`, `ui/src/App.test.tsx` (7 Vitest files / 30 tests passing), `npm --prefix ui run typecheck`, `npm --prefix ui run build`, and `cargo test --test admin_ui_test`.
@@ -433,7 +433,7 @@ Update the Evento Admin UI page titles, refresh controls, tabs, tables, health c
 ### 46. Compile-Time Warning When `mode: observe` Is Used in a Load Test
 - **Implemented:** Compilation records structured warnings for skipped observe steps. Validation, run submission, CLI output, and the Admin UI expose them.
 - **Observed:** In `src/engine/kafka_observe.rs`, `observe` steps are skipped during load tests (`virtual_users > 1` or duration-based runs) with only a server-side `tracing::warn!`. API, CLI, and Admin UI users receive no compile/validation warning and may assume the `observe` assertions executed.
-- **Goal:** Surface a structured compile-time warning in `TestPlan` validation (`POST /api/v1/tests/validate`, `POST /api/v1/tests/run`, CLI `evento validate`/`run`, and Admin UI) whenever `mode: observe` is paired with a load configuration.
+- **Goal:** Surface a structured compile-time warning in `TestPlan` validation (`POST /api/v1/tests/validate`, `POST /api/v1/tests/run`, CLI `atlasuri validate`/`run`, and Admin UI) whenever `mode: observe` is paired with a load configuration.
 
 ---
 
@@ -459,7 +459,7 @@ Update the Evento Admin UI page titles, refresh controls, tabs, tables, health c
 ---
 
 ### 51. Treat `delay: 0ms` / `0s` as a Valid No-Op — COMPLETED
-- Evento accepts zero for fixed and interpolated delay values. The step succeeds without waiting and records zero latency.
+- Atlasuri accepts zero for fixed and interpolated delay values. The step succeeds without waiting and records zero latency.
 - Positive delays still wait. Range endpoints must remain positive.
 - Cookbook recipe 3.6 exercises zero delays and checks that the next HTTP step runs.
 
@@ -507,8 +507,8 @@ Update the Evento Admin UI page titles, refresh controls, tabs, tables, health c
 
 ---
 
-### 58. Configurable PostgreSQL Storage Pool Size (`--db-max-connections` / `EVENTO_DB_MAX_CONNECTIONS`) — COMPLETED
-- Added `--db-max-connections` / `EVENTO_DB_MAX_CONNECTIONS` (`1..=1000`, PG default `20`, SQLite default `8`), fail-loud startup env validation, `PersistedStoragePoolSettings` (`server_settings`), `GET/PUT /api/v1/admin/settings/storage`, Prometheus gauges (`evento_db_pool_max_connections`, `evento_db_pool_connections_total`, `evento_db_pool_connections_idle`), and Admin UI Database connection pool card with restart-required badge.
+### 58. Configurable PostgreSQL Storage Pool Size (`--db-max-connections` / `ATLASURI_DB_MAX_CONNECTIONS`) — COMPLETED
+- Added `--db-max-connections` / `ATLASURI_DB_MAX_CONNECTIONS` (`1..=1000`, PG default `20`, SQLite default `8`), fail-loud startup env validation, `PersistedStoragePoolSettings` (`server_settings`), `GET/PUT /api/v1/admin/settings/storage`, Prometheus gauges (`atlasuri_db_pool_max_connections`, `atlasuri_db_pool_connections_total`, `atlasuri_db_pool_connections_idle`), and Admin UI Database connection pool card with restart-required badge.
 
 ---
 
@@ -531,7 +531,7 @@ Update the Evento Admin UI page titles, refresh controls, tabs, tables, health c
 - Added wire tests for TLS, mTLS, PostgreSQL roles, LDAP pool reuse, and Kafka partition distribution.
 - Live AKS validation remains under #43.
 
-### 64. Live Pre-Flight Connectivity & Auth Probe (`evento validate --probe` / `validate_dsl`) (PR 5)
+### 64. Live Pre-Flight Connectivity & Auth Probe (`atlasuri validate --probe` / `validate_dsl`) (PR 5)
 - Added opt-in probes for HTTP, gRPC, PostgreSQL, Cassandra, Kafka, and LDAP.
 - Added CLI, REST, and MCP options for live probes and per-target timeouts.
 - Added regression tests for connectivity, authentication, TLS, topic metadata, and safe diagnostics.
@@ -565,7 +565,7 @@ Update the Evento Admin UI page titles, refresh controls, tabs, tables, health c
 - **Out of Scope (Deferred):** Auto-resetting (`HALF_OPEN` / `CLOSING` / `CLOSED`) breaker states, `GET /runs/:run_id/circuit-breaker-timeline` endpoint, and export/filter changes.
 
 ### 67. Full Write & Mutation Support for LDAP, PostgreSQL, and Cassandra
-- **Goal:** Enable idiomatic write and state-setup workflows across LDAP, PostgreSQL, and Cassandra with connection pooling, `AuthProfile`, `TlsProfile`, automatic `trace_mode` secret/PII redaction, circuit-breaker classification (write failures treated identically to read failures), and `evento validate --probe` support.
+- **Goal:** Enable idiomatic write and state-setup workflows across LDAP, PostgreSQL, and Cassandra with connection pooling, `AuthProfile`, `TlsProfile`, automatic `trace_mode` secret/PII redaction, circuit-breaker classification (write failures treated identically to read failures), and `atlasuri validate --probe` support.
 - **Uniform Response Contract (Postgres, Cassandra, Cosmos, Solr, Arrow Flight):**
   - Standardize `body_json` across all query/write stores: `{ "row_count": <n>, "rows_affected": <n?>, "applied": <bool?>, "rows": [ { "<field>": <value> } ] }` so `extract` (`response.body.rows[0].<field>`, `response.body.row_count`) and `validate` work identically everywhere.
 - **Idempotency, Locking & Failure Semantics:**
@@ -630,7 +630,7 @@ Update the Evento Admin UI page titles, refresh controls, tabs, tables, health c
 - **Adaptability & Zero-Side-Effect Hardening:**
   - Migrate the ~108 hardcoded `text-[10px]`–`text-[24px]` classes across `RunInspector.tsx` (43), `DashboardPage.tsx` (20), `StepTimeline.tsx` (15), etc. to `rem` or `calc(... * var(--ui-font-scale))` tokens (and update `DashboardPage.test.tsx` class assertions) so dense telemetry text scales uniformly without widening sidebar chrome or clipping `h-5` badges.
   - Pass `--ui-font-scale` into `MetricsCharts.tsx` Recharts tick/legend `fontSize` props so SVG charts scale cleanly with DOM text.
-  - Persist settings in browser-local `localStorage` (`evento-ui-settings`) with schema validation, safe fallback to current theme (`dark`) and default font on corrupt JSON or blocked storage, and a `Reset to Defaults` button.
+  - Persist settings in browser-local `localStorage` (`atlasuri-ui-settings`) with schema validation, safe fallback to current theme (`dark`) and default font on corrupt JSON or blocked storage, and a `Reset to Defaults` button.
 
 ### 72. Retain Last Selected UI Options & Environment State
 - The browser restores environment selections, run and case filters, and comparison inputs. A deleted or unavailable environment falls back to default. Verified navigation and reload in the browser.
@@ -655,4 +655,4 @@ Update the Evento Admin UI page titles, refresh controls, tabs, tables, health c
 ### 76. Replay Dialog: HTTPie-Style Live Request Editor (`Params`, `Headers`, `Auth`, `Body`, `Variables`) & Visible Current Config — COMPLETED
 - Implemented per-step `requests` overrides (`params`, `remove_params`, `headers`, `remove_headers`, `auth_profile`, `clear_auth_profile`, `body`, `clear_body`, `endpoint`, `path`) in `src/engine/request_overrides.rs` and `POST /api/v1/tests/runs/{id}/replay` (`src/admin/api.rs`) with conflict validation and secret redaction.
 - Redesigned `ui/src/components/ReplayDialog.tsx` with active step selector, HTTPie-style `Params` / `Headers` / `Auth` / `Body` / `Variables` tabs, toggleable key-value rows (`Original` / `Modified` / `Removed` / `Added` + blank add row), visible original execution config values, `Reset Overrides`, and non-clipping sticky footer.
-- Verified via `cargo test --test admin_ui_test replay_` (6 live wire tests), `npm --prefix ui test` (14 test files, 49 tests), live browser verification against a local Evento server + HTTP echo target, and updated `DSL_SPECIFICATION.md`.
+- Verified via `cargo test --test admin_ui_test replay_` (6 live wire tests), `npm --prefix ui test` (14 test files, 49 tests), live browser verification against a local Atlasuri server + HTTP echo target, and updated `DSL_SPECIFICATION.md`.

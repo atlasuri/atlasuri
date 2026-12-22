@@ -19,7 +19,7 @@ import {
   McpToolingIcon,
   RunManagerIcon,
   SledStorageIcon,
-} from '@/components/icons/evento-icons';
+} from '@/components/icons/atlasuri-icons';
 import { MetricsCharts } from '@/components/MetricsCharts';
 import { RunStatusBadge } from '@/components/RunStatusBadge';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -209,7 +209,7 @@ export function DashboardPage({
       setSavingLimits(false);
     }
   };
-  const coreStatus = status?.evento_core ?? 'Loading';
+  const coreStatus = status?.atlasuri_core ?? 'Loading';
   const storageBackendRaw =
     status?.storage_backend ??
     (status?.postgres_store === 'Green' ? 'postgres' : 'sqlite');
@@ -252,14 +252,14 @@ export function DashboardPage({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-          <Card id="card-evento" className="py-4 px-5 gap-2">
+          <Card id="card-atlasuri" className="py-4 px-5 gap-2">
             <CardHeader className="flex-row items-center justify-between space-y-0 p-0">
               <CardTitle className="flex items-center gap-2">
                 <RunManagerIcon className="size-4 text-primary" />
                 Core Engine
               </CardTitle>
               <span
-                id="badge-evento"
+                id="badge-atlasuri"
                 className="inline-flex items-center gap-1.5 text-ui-12 font-medium text-[var(--text-secondary)]"
               >
                 <span
@@ -267,7 +267,7 @@ export function DashboardPage({
                   style={{ backgroundColor: healthDotColor(coreTone) }}
                   aria-hidden="true"
                 />
-                <span id="status-evento">{coreStatus}</span>
+                <span id="status-atlasuri">{coreStatus}</span>
               </span>
             </CardHeader>
             <CardContent className="p-0">
@@ -579,7 +579,7 @@ export function DashboardPage({
                   )}
                 </div>
                 <CardDescription>
-                  Per-manager SQL connection pool cap (`--db-max-connections` / `EVENTO_DB_MAX_CONNECTIONS`).
+                  Per-manager SQL connection pool cap (`--db-max-connections` / `ATLASURI_DB_MAX_CONNECTIONS`).
                   {storageSettings.cli_or_env_override
                     ? ' CLI/env override is active and takes precedence over persisted settings on restart.'
                     : ' Changes persist to server_settings and apply on next Manager restart.'}

@@ -6,7 +6,7 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { DashboardPage } from '@/pages/DashboardPage';
 
 const baseStatus: SystemStatus = {
-  evento_core: 'Active',
+  atlasuri_core: 'Active',
   storage_backend: 'sqlite',
   storage_status: 'Green',
   cluster_mode: 'standalone',
@@ -79,8 +79,8 @@ describe('DashboardPage Server Concurrency Limits (#31)', () => {
     expect(screen.getByText('System health')).toHaveClass('text-ui-13', 'font-semibold');
     expect(screen.getByText('Server concurrency limits')).toHaveClass('text-ui-13', 'font-semibold');
     expect(screen.getByText('System metrics')).toHaveClass('text-ui-13', 'font-semibold');
-    expect(document.querySelector('#card-evento')).toHaveClass('py-4', 'px-5', 'rounded-[8px]', 'shadow-none');
-    expect(document.querySelector('#badge-evento [aria-hidden="true"]')).toHaveClass('size-[6px]', 'rounded-full');
+    expect(document.querySelector('#card-atlasuri')).toHaveClass('py-4', 'px-5', 'rounded-[8px]', 'shadow-none');
+    expect(document.querySelector('#badge-atlasuri [aria-hidden="true"]')).toHaveClass('size-[6px]', 'rounded-full');
     expect(screen.getByTestId('concurrency-grid-divider')).toBeInTheDocument();
     expect(screen.getByTestId('concurrency-runs-bar')).toHaveAttribute('data-bar-tone', 'accent');
     expect(screen.getByTestId('concurrency-vus-bar')).toHaveAttribute('data-bar-tone', 'accent');

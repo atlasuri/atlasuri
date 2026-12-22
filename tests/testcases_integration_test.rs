@@ -1,20 +1,20 @@
 use actix_web::{App, HttpResponse, HttpServer, http::StatusCode, test, web};
-use chrono::{Duration as ChronoDuration, Utc};
-use evento::admin::auth::ServerAuthConfig;
-use evento::admin::metrics::PrometheusMetrics;
-use evento::admin::server::{
+use atlasuri::admin::auth::ServerAuthConfig;
+use atlasuri::admin::metrics::PrometheusMetrics;
+use atlasuri::admin::server::{
     AppState, RunLimiter, SystemMetricSnapshot, SystemStatus, configure_admin_routes,
 };
-use evento::cli::parser::TestcaseCommands;
-use evento::cli::testcases::handle_testcases_cli;
-use evento::engine::config::StorageConfig;
-use evento::engine::storage::SqlStore;
-use evento::mcp::server::McpBackend;
-use evento::profiles::SledProfileStore;
-use evento::testcases::models::{CreateScheduleRequest, ScheduleKind, ScheduleTarget};
-use evento::testcases::scheduler::TestScheduler;
-use evento::testcases::store::SledTestCaseStore;
-use evento::testcases::suite_runner::TestExecutionContext;
+use atlasuri::cli::parser::TestcaseCommands;
+use atlasuri::cli::testcases::handle_testcases_cli;
+use atlasuri::engine::config::StorageConfig;
+use atlasuri::engine::storage::SqlStore;
+use atlasuri::mcp::server::McpBackend;
+use atlasuri::profiles::SledProfileStore;
+use atlasuri::testcases::models::{CreateScheduleRequest, ScheduleKind, ScheduleTarget};
+use atlasuri::testcases::scheduler::TestScheduler;
+use atlasuri::testcases::store::SledTestCaseStore;
+use atlasuri::testcases::suite_runner::TestExecutionContext;
+use chrono::{Duration as ChronoDuration, Utc};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::net::TcpListener;
@@ -37,7 +37,7 @@ fn make_app_state(
     let testcases = Arc::new(SledTestCaseStore::new(store.clone()));
     let state = web::Data::new(AppState {
         status: Arc::new(RwLock::new(SystemStatus {
-            evento_core: "Active".to_string(),
+            atlasuri_core: "Active".to_string(),
             storage_backend: "sqlite".to_string(),
             storage_status: "Green".to_string(),
             cluster_mode: "standalone".to_string(),
@@ -52,7 +52,7 @@ fn make_app_state(
         })),
         metrics_history: Arc::new(RwLock::new(VecDeque::<SystemMetricSnapshot>::new())),
         feed_store: Arc::new(
-            evento::engine::feed_store::FeedStore::from_env(store.data_dir()).unwrap(),
+            atlasuri::engine::feed_store::FeedStore::from_env(store.data_dir()).unwrap(),
         ),
         store,
         profiles,
@@ -63,9 +63,9 @@ fn make_app_state(
         retention_ttl: None,
         retention_max_runs: None,
         distributed_dispatch: false,
-        run_runtime: evento::engine::manager::multi_thread_runtime_handle(),
-        live_stats_interval: evento::engine::config::LiveStatsInterval::OneMinute,
-        live_registry: Arc::new(evento::metrics::LiveRunRegistry::new()),
+        run_runtime: atlasuri::engine::manager::multi_thread_runtime_handle(),
+        live_stats_interval: atlasuri::engine::config::LiveStatsInterval::OneMinute,
+        live_registry: Arc::new(atlasuri::metrics::LiveRunRegistry::new()),
     });
     (state, temp)
 }
@@ -479,8 +479,8 @@ scenario:
     let metrics_resp =
         test::call_service(&app, test::TestRequest::get().uri("/metrics").to_request()).await;
     let body = String::from_utf8(test::read_body(metrics_resp).await.to_vec()).unwrap();
-    assert!(body.contains("evento_suite_runs_total{suite=\"green-suite\",state=\"passed\"} 1"));
-    assert!(body.contains("evento_suites_total 3"));
+    assert!(body.contains("atlasuri_suite_runs_total{suite=\"green-suite\",state=\"passed\"} 1"));
+    assert!(body.contains("atlasuri_suites_total 3"));
 
     wire_handle.stop(true).await;
 }
@@ -667,19 +667,19 @@ scenario:
     let metrics_resp =
         test::call_service(&app, test::TestRequest::get().uri("/metrics").to_request()).await;
     let metrics = String::from_utf8(test::read_body(metrics_resp).await.to_vec()).unwrap();
-    assert!(metrics.contains("evento_test_cases_total{status=\"active\"} 1"));
-    assert!(metrics.contains("evento_schedules_enabled 1"));
+    assert!(metrics.contains("atlasuri_test_cases_total{status=\"active\"} 1"));
+    assert!(metrics.contains("atlasuri_schedules_enabled 1"));
     assert!(metrics.contains(
-        "evento_scheduled_runs_total{target_type=\"test_case\",outcome=\"triggered\"} 2"
+        "atlasuri_scheduled_runs_total{target_type=\"test_case\",outcome=\"triggered\"} 2"
     ));
     assert!(metrics.contains(
-        "evento_scheduled_runs_total{target_type=\"test_case\",outcome=\"skipped_overlap\"} 1"
+        "atlasuri_scheduled_runs_total{target_type=\"test_case\",outcome=\"skipped_overlap\"} 1"
     ));
     assert!(metrics.contains(
-        "evento_scheduled_runs_total{target_type=\"test_case\",outcome=\"missed_on_restart\"} 1"
+        "atlasuri_scheduled_runs_total{target_type=\"test_case\",outcome=\"missed_on_restart\"} 1"
     ));
     assert!(metrics.contains(
-        "evento_scheduled_runs_total{target_type=\"test_case\",outcome=\"throttled\"} 1"
+        "atlasuri_scheduled_runs_total{target_type=\"test_case\",outcome=\"throttled\"} 1"
     ));
     assert!(!metrics.contains("run_id="));
 

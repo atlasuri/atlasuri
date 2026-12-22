@@ -13,7 +13,7 @@ scenario:
     endpoint: http://localhost:8082/get
     method: GET
     headers:
-      x-client: evento-cookbook
+      x-client: atlasuri-cookbook
       Accept: application/json
     params:
       env: staging

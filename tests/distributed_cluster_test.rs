@@ -1,25 +1,25 @@
 use actix_web::{App, HttpRequest, HttpResponse, HttpServer, cookie::Cookie, test, web};
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use evento::admin::auth::ServerAuthConfig;
-use evento::admin::metrics::PrometheusMetrics;
-use evento::admin::server::{AppState, RunLimiter, SystemStatus, configure_admin_routes};
-use evento::cluster::coordinator::ClusterCoordinator;
-use evento::cluster::manager_grpc::{
+use atlasuri::admin::auth::ServerAuthConfig;
+use atlasuri::admin::metrics::PrometheusMetrics;
+use atlasuri::admin::server::{AppState, RunLimiter, SystemStatus, configure_admin_routes};
+use atlasuri::cluster::coordinator::ClusterCoordinator;
+use atlasuri::cluster::manager_grpc::{
     ManagerGrpcService, bundle_contains_forbidden_keys, enqueue_distributed_run, serve_manager_grpc,
 };
-use evento::cluster::placement::compute_effective_available_vus;
-use evento::cluster::proto::{ClaimShardRequest, ClusterServiceClient, RegisterWorkerRequest};
-use evento::cluster::worker_agent::{WorkerAgent, WorkerAgentConfig};
-use evento::engine::compiler::prepare_execution_plan;
-use evento::engine::config::StorageConfig;
-use evento::engine::state::RunState;
-use evento::engine::storage::{
+use atlasuri::cluster::placement::compute_effective_available_vus;
+use atlasuri::cluster::proto::{ClaimShardRequest, ClusterServiceClient, RegisterWorkerRequest};
+use atlasuri::cluster::worker_agent::{WorkerAgent, WorkerAgentConfig};
+use atlasuri::engine::compiler::prepare_execution_plan;
+use atlasuri::engine::config::StorageConfig;
+use atlasuri::engine::state::RunState;
+use atlasuri::engine::storage::{
     ControlPlaneStore, ManagerRecord, MetricsStore, RunShardRecord, SqlStore, WorkerRecord,
 };
-use evento::mcp::server::McpBackend;
-use evento::metrics::RunSummary;
-use evento::profiles::{ProfileRegistry, SledProfileStore};
-use evento::testcases::store::SledTestCaseStore;
+use atlasuri::mcp::server::McpBackend;
+use atlasuri::metrics::RunSummary;
+use atlasuri::profiles::{ProfileRegistry, SledProfileStore};
+use atlasuri::testcases::store::SledTestCaseStore;
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::TcpListener;
@@ -569,12 +569,12 @@ scenario:
     assert_eq!(claimed.data_feeds[0].source_name, "codes");
     assert!(
         !bundle_contains_forbidden_keys(&claimed.scoped_bundle_json),
-        "scoped bundle must never include DATABASE_URL or EVENTO_MASTER_KEY"
+        "scoped bundle must never include DATABASE_URL or ATLASURI_MASTER_KEY"
     );
 
     // Complete probe failure or re-enqueue a second clean run executed end-to-end by WorkerAgent without local CSV
     probe_client
-        .complete_shard(evento::cluster::proto::CompleteShardRequest {
+        .complete_shard(atlasuri::cluster::proto::CompleteShardRequest {
             skip_reasons: Default::default(),
             worker_id: "w-probe".to_string(),
             shard_id: claimed.shard_id,
@@ -1172,7 +1172,7 @@ async fn test_cluster_topology_rest_shards_prometheus_and_mcp() {
         .await
         .unwrap();
 
-    // Seed an expired shard on a lost run so reap_once increments evento_lost_shards_total
+    // Seed an expired shard on a lost run so reap_once increments atlasuri_lost_shards_total
     let lost_run_json = json!({
         "run_id": "run-lost-shard",
         "namespace": "cluster/lost",
@@ -1226,7 +1226,7 @@ async fn test_cluster_topology_rest_shards_prometheus_and_mcp() {
     let limiter = Arc::new(RunLimiter::new(10, 500));
     let state = web::Data::new(AppState {
         status: Arc::new(RwLock::new(SystemStatus {
-            evento_core: "Active".to_string(),
+            atlasuri_core: "Active".to_string(),
             storage_backend: "sqlite".to_string(),
             storage_status: "Healthy".to_string(),
             cluster_mode: "manager_only".to_string(),
@@ -1241,7 +1241,7 @@ async fn test_cluster_topology_rest_shards_prometheus_and_mcp() {
         })),
         metrics_history: Arc::new(RwLock::new(VecDeque::new())),
         feed_store: Arc::new(
-            evento::engine::feed_store::FeedStore::from_env(store.data_dir()).unwrap(),
+            atlasuri::engine::feed_store::FeedStore::from_env(store.data_dir()).unwrap(),
         ),
         store: Arc::clone(&store),
         profiles: Arc::clone(&profiles),
@@ -1252,9 +1252,9 @@ async fn test_cluster_topology_rest_shards_prometheus_and_mcp() {
         retention_ttl: None,
         retention_max_runs: None,
         distributed_dispatch: false,
-        run_runtime: evento::engine::manager::multi_thread_runtime_handle(),
-        live_stats_interval: evento::engine::config::LiveStatsInterval::OneMinute,
-        live_registry: Arc::new(evento::metrics::LiveRunRegistry::new()),
+        run_runtime: atlasuri::engine::manager::multi_thread_runtime_handle(),
+        live_stats_interval: atlasuri::engine::config::LiveStatsInterval::OneMinute,
+        live_registry: Arc::new(atlasuri::metrics::LiveRunRegistry::new()),
     });
     let app =
         test::init_service(App::new().app_data(state).configure(configure_admin_routes)).await;
@@ -1372,13 +1372,13 @@ async fn test_cluster_topology_rest_shards_prometheus_and_mcp() {
         test::call_service(&app, test::TestRequest::get().uri("/metrics").to_request()).await;
     assert_eq!(metrics_resp.status(), actix_web::http::StatusCode::OK);
     let metrics_body = String::from_utf8(test::read_body(metrics_resp).await.to_vec()).unwrap();
-    assert!(metrics_body.contains("evento_managers_online 2"));
-    assert!(metrics_body.contains("evento_workers_online 3"));
-    assert!(metrics_body.contains("evento_cluster_vu_capacity 60"));
-    assert!(metrics_body.contains("evento_cluster_active_vus 17"));
-    assert!(metrics_body.contains("evento_queued_runs 1"));
-    assert!(metrics_body.contains("evento_queued_vus 10"));
-    assert!(metrics_body.contains("evento_lost_shards_total 1"));
+    assert!(metrics_body.contains("atlasuri_managers_online 2"));
+    assert!(metrics_body.contains("atlasuri_workers_online 3"));
+    assert!(metrics_body.contains("atlasuri_cluster_vu_capacity 60"));
+    assert!(metrics_body.contains("atlasuri_cluster_active_vus 17"));
+    assert!(metrics_body.contains("atlasuri_queued_runs 1"));
+    assert!(metrics_body.contains("atlasuri_queued_vus 10"));
+    assert!(metrics_body.contains("atlasuri_lost_shards_total 1"));
 
     // 5. MCP get_cluster_status
     let mcp = McpBackend::Embedded {

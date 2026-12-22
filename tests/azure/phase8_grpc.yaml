@@ -1,5 +1,5 @@
 test: azure.phase8.grpc_mocks
-description: "Phase 8 gRPC unary + server streaming validation against moul/grpcbin on evento-mocks-vm"
+description: "Phase 8 gRPC unary + server streaming validation against moul/grpcbin on atlasuri-mocks-vm"
 config:
   mode: realtime
   env: azperf
@@ -16,12 +16,12 @@ scenario:
     timeout: 15s
     service: grpcbin.GRPCBin/DummyUnary
     message:
-      f_string: "evento-phase8"
+      f_string: "atlasuri-phase8"
       f_int32: 42
       f_bool: true
     validate:
       - response.status == 0
-      - json.fString == "evento-phase8"
+      - json.fString == "atlasuri-phase8"
       - json.fInt32 == 42
 
   - name: grpc_server_streaming

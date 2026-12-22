@@ -37,15 +37,24 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
       - name: Build binaries
-        run: cargo build --release --target ${{ matrix.target }} --bin evento --bin evento-client
+        run: cargo build --locked --release --target ${{ matrix.target }} --bins
+      - name: Test both CLI names
+        shell: bash
+        run: |
+          for cli in atlasuri atl; do
+            binary="target/${{ matrix.target }}/release/${cli}"
+            test "$("$binary" --version)" = "atlasuri ${GITHUB_REF_NAME#v}"
+            "$binary" run --plan cookbook/recipes/01_http/07_http_offline_mocking.yaml
+          done
       - name: Package archive and checksum
         shell: bash
         run: |
           mkdir -p dist
-          STAGE="evento-${{ github.ref_name }}-${{ matrix.target }}"
+          STAGE="atlasuri-${{ github.ref_name }}-${{ matrix.target }}"
           mkdir -p "$STAGE"
-          cp "target/${{ matrix.target }}/release/evento" "$STAGE/"
-          cp "target/${{ matrix.target }}/release/evento-client" "$STAGE/"
+          cp "target/${{ matrix.target }}/release/atlasuri" "$STAGE/"
+          cp "target/${{ matrix.target }}/release/atl" "$STAGE/"
+          cp "target/${{ matrix.target }}/release/atlasuri-client" "$STAGE/"
           cp LICENSE README.md "$STAGE/"
           tar -czf "dist/${STAGE}.tar.gz" "$STAGE"
           if command -v shasum >/dev/null 2>&1; then
@@ -53,6 +62,92 @@ jobs:
           else
             sha256sum "dist/${STAGE}.tar.gz" > "dist/${STAGE}.tar.gz.sha256"
           fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: atlasuri-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: atlasuri-*
+          path: dist
+          merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+
+  publish-containers:
+    name: Publish container images
+    if: github.repository == 'atlasuri/atlasuri'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      DOCKER_HUB_READY: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/metadata-action@v5
+        id: metadata
+        with:
+          images: |
+            atlasuri/atlasuri
+            ghcr.io/atlasuri/atlasuri
+          tags: type=semver,pattern={{version}}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: atlasuri-release:local
+          labels: ${{ steps.metadata.outputs.labels }}
+      - name: Test both CLI names in the release image
+        run: |
+          PLAN="$PWD/cookbook/recipes/01_http/07_http_offline_mocking.yaml"
+          for cli in atlasuri atl; do
+            test "$(docker run --rm --entrypoint "$cli" atlasuri-release:local --version)" = "atlasuri ${GITHUB_REF_NAME#v}"
+            docker run --rm --entrypoint "$cli" --volume "$PLAN:/tmp/atlasuri-smoke.yaml:ro" \
+              atlasuri-release:local run --plan /tmp/atlasuri-smoke.yaml
+          done
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the tested image to GHCR
+        env:
+          RELEASE_TAGS: ${{ steps.metadata.outputs.tags }}
+        run: |
+          while IFS= read -r tag; do
+            if [[ "$tag" == ghcr.io/* ]]; then
+              docker tag atlasuri-release:local "$tag"
+              docker push "$tag"
+            fi
+          done <<< "$RELEASE_TAGS"
+      - uses: docker/login-action@v3
+        if: env.DOCKER_HUB_READY == 'true'
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Publish the tested image to Docker Hub
+        if: env.DOCKER_HUB_READY == 'true'
+        env:
+          RELEASE_TAGS: ${{ steps.metadata.outputs.tags }}
+        run: |
+          while IFS= read -r tag; do
+            if [[ "$tag" == atlasuri/atlasuri:* ]]; then
+              docker tag atlasuri-release:local "$tag"
+              docker push "$tag"
+            fi
+          done <<< "$RELEASE_TAGS"
+      - name: Report missing Docker Hub credentials
+        if: env.DOCKER_HUB_READY != 'true'
+        run: echo '::warning::Docker Hub publishing requires DOCKERHUB_USERNAME and DOCKERHUB_TOKEN.'

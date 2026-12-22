@@ -1,4 +1,4 @@
-use evento::{
+use atlasuri::{
     engine::probe::validate_plan,
     profiles::{FileProfileLoader, ProfileRegistry},
 };
@@ -226,7 +226,7 @@ async fn cli_static_and_live_exit_codes_and_json() {
             ""
         };
         std::fs::write(&file, format!("{yaml}{headers}")).unwrap();
-        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_evento"));
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_atlasuri"));
         command.args(["validate", "--plan"]).arg(&file);
         if probe {
             command.args(["--probe", "--probe-timeout", "2s"]);
@@ -288,7 +288,7 @@ async fn cosmos_nosql_probe_signs_read_only_request_and_redacts_failures() {
     use openssl::pkey::PKey;
     use std::io::Cursor;
 
-    evento::telemetry::ensure_rustls_crypto_provider();
+    atlasuri::telemetry::ensure_rustls_crypto_provider();
     let dir = cert::identity();
     let ca = dir.path().join("ca.pem");
     let certs = rustls_pemfile::certs(&mut Cursor::new(std::fs::read(&ca).unwrap()))

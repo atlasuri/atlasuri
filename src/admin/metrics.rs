@@ -234,7 +234,7 @@ impl PrometheusMetrics {
         Self::default()
     }
 
-    /// Increments `evento_runs_total{state,namespace,env}`.
+    /// Increments `atlasuri_runs_total{state,namespace,env}`.
     pub fn record_run(&self, state: &str, namespace: &str, env: &str) {
         let key = RunMetricKey {
             state: state.to_string(),
@@ -245,7 +245,7 @@ impl PrometheusMetrics {
         *guard.entry(key).or_insert(0) += 1;
     }
 
-    /// Increments `evento_steps_total{protocol,status,namespace,step,env}` and observes step latency.
+    /// Increments `atlasuri_steps_total{protocol,status,namespace,step,env}` and observes step latency.
     pub fn record_step(
         &self,
         protocol: &str,
@@ -279,7 +279,7 @@ impl PrometheusMetrics {
         hguard.entry(hist_key).or_default().observe(duration_secs);
     }
 
-    /// Increments `evento_http_requests_total{route,status}` using a normalized route pattern.
+    /// Increments `atlasuri_http_requests_total{route,status}` using a normalized route pattern.
     pub fn record_http_request(&self, route: &str, status: u16) {
         let key = HttpMetricKey {
             route: route.to_string(),
@@ -292,7 +292,7 @@ impl PrometheusMetrics {
         *guard.entry(key).or_insert(0) += 1;
     }
 
-    /// Adds pruned run count to `evento_retention_pruned_runs_total`.
+    /// Adds pruned run count to `atlasuri_retention_pruned_runs_total`.
     pub fn add_retention_pruned(&self, count: u64) {
         if count > 0 {
             self.retention_pruned_runs_total
@@ -300,7 +300,7 @@ impl PrometheusMetrics {
         }
     }
 
-    /// Sets `evento_sled_runs_stored`.
+    /// Sets `atlasuri_sled_runs_stored`.
     pub fn set_sled_runs_stored(&self, count: u64) {
         self.sled_runs_stored.store(count, Ordering::Relaxed);
     }
@@ -315,7 +315,7 @@ impl PrometheusMetrics {
             .store(u64::try_from(idle).unwrap_or(u64::MAX), Ordering::Relaxed);
     }
 
-    /// Updates `evento_test_cases_total`, `evento_suites_total`, and `evento_schedules_enabled`.
+    /// Updates `atlasuri_test_cases_total`, `atlasuri_suites_total`, and `atlasuri_schedules_enabled`.
     pub fn set_testcase_inventory(&self, summary: &crate::testcases::store::TestCaseCountsSummary) {
         {
             let mut guard = self
@@ -330,7 +330,7 @@ impl PrometheusMetrics {
             .store(summary.schedules_enabled, Ordering::Relaxed);
     }
 
-    /// Increments `evento_scheduled_runs_total{target_type,outcome}`.
+    /// Increments `atlasuri_scheduled_runs_total{target_type,outcome}`.
     pub fn record_scheduled_run(&self, target_type: &str, outcome: &str) {
         let key = ScheduledRunKey {
             target_type: target_type.to_string(),
@@ -343,7 +343,7 @@ impl PrometheusMetrics {
         *guard.entry(key).or_insert(0) += 1;
     }
 
-    /// Increments `evento_suite_runs_total{suite,state}`.
+    /// Increments `atlasuri_suite_runs_total{suite,state}`.
     pub fn record_suite_run(&self, suite: &str, state: &str) {
         let key = SuiteRunMetricKey {
             suite: suite.to_string(),
@@ -356,7 +356,7 @@ impl PrometheusMetrics {
         *guard.entry(key).or_insert(0) += 1;
     }
 
-    /// Increments `evento_circuit_breaker_trips_total{namespace,env}`.
+    /// Increments `atlasuri_circuit_breaker_trips_total{namespace,env}`.
     pub fn record_circuit_breaker_trip(&self, namespace: &str, env: &str) {
         let key = CircuitBreakerTripKey {
             namespace: namespace.to_string(),
@@ -369,7 +369,7 @@ impl PrometheusMetrics {
         *guard.entry(key).or_insert(0) += 1;
     }
 
-    /// Updates `evento_process_*` resource gauges from the background `sysinfo` sampler.
+    /// Updates `atlasuri_process_*` resource gauges from the background `sysinfo` sampler.
     pub fn set_process_resources(&self, cpu_percent: f64, mem_used: u64, mem_total: u64) {
         let clean_cpu = if cpu_percent.is_finite() {
             cpu_percent
@@ -400,14 +400,14 @@ impl PrometheusMetrics {
             .store(summary.queued_vus, Ordering::Relaxed);
     }
 
-    /// Increments `evento_lost_shards_total` when expired shard leases are reaped.
+    /// Increments `atlasuri_lost_shards_total` when expired shard leases are reaped.
     pub fn record_lost_shards(&self, count: u64) {
         if count > 0 {
             self.lost_shards_total.fetch_add(count, Ordering::Relaxed);
         }
     }
 
-    /// Increments `evento_data_feed_rows_leased_total{namespace,source}` by `count`.
+    /// Increments `atlasuri_data_feed_rows_leased_total{namespace,source}` by `count`.
     pub fn record_data_feed_rows_leased(&self, namespace: &str, source: &str, count: u64) {
         if count == 0 {
             return;
@@ -423,7 +423,7 @@ impl PrometheusMetrics {
         *guard.entry(key).or_insert(0) += count;
     }
 
-    /// Increments `evento_data_feed_cache_requests_total{result}` (`hit_shared`, `hit_local`, `miss`).
+    /// Increments `atlasuri_data_feed_cache_requests_total{result}` (`hit_shared`, `hit_local`, `miss`).
     pub fn record_data_feed_cache_request(&self, result: &str, count: u64) {
         if count == 0 {
             return;
@@ -435,7 +435,7 @@ impl PrometheusMetrics {
         *guard.entry(result.to_string()).or_insert(0) += count;
     }
 
-    /// Observes database lease update latency in `evento_data_feed_lease_duration_seconds{backend}`.
+    /// Observes database lease update latency in `atlasuri_data_feed_lease_duration_seconds{backend}`.
     pub fn observe_data_feed_lease_duration(&self, backend: &str, duration_secs: f64) {
         let mut guard = self
             .data_feed_lease_duration_seconds
@@ -447,7 +447,7 @@ impl PrometheusMetrics {
             .observe(duration_secs);
     }
 
-    /// Increments `evento_data_feed_stream_bytes_total{direction}` (`tx` or `rx`).
+    /// Increments `atlasuri_data_feed_stream_bytes_total{direction}` (`tx` or `rx`).
     pub fn record_data_feed_stream_bytes(&self, direction: &str, bytes: u64) {
         if bytes == 0 {
             return;
@@ -459,7 +459,7 @@ impl PrometheusMetrics {
         *guard.entry(direction.to_string()).or_insert(0) += bytes;
     }
 
-    /// Sets `evento_data_feed_index_bytes{format}` (`raw` or `elias_fano`).
+    /// Sets `atlasuri_data_feed_index_bytes{format}` (`raw` or `elias_fano`).
     pub fn set_data_feed_index_bytes(&self, format: &str, bytes: u64) {
         let mut guard = self
             .data_feed_index_bytes
@@ -468,7 +468,7 @@ impl PrometheusMetrics {
         guard.insert(format.to_string(), bytes);
     }
 
-    /// Observes index build/rebuild duration in `evento_data_feed_index_build_seconds`.
+    /// Observes index build/rebuild duration in `atlasuri_data_feed_index_build_seconds`.
     pub fn observe_data_feed_index_build(&self, duration_secs: f64) {
         let mut guard = self
             .data_feed_index_build_seconds
@@ -477,7 +477,7 @@ impl PrometheusMetrics {
         guard.observe(duration_secs);
     }
 
-    /// Increments `evento_data_feed_sidecar_total{result}` (`hit`, `miss`, `corrupt`, `version_mismatch`).
+    /// Increments `atlasuri_data_feed_sidecar_total{result}` (`hit`, `miss`, `corrupt`, `version_mismatch`).
     pub fn record_data_feed_sidecar(&self, result: &str, count: u64) {
         if count == 0 {
             return;
@@ -489,8 +489,8 @@ impl PrometheusMetrics {
         *guard.entry(result.to_string()).or_insert(0) += count;
     }
 
-    /// Replaces active-run `evento_run_progress_ratio{namespace,env}` and
-    /// `evento_data_feed_rows_remaining{namespace,source}` gauges (bounded labels, no `run_id`).
+    /// Replaces active-run `atlasuri_run_progress_ratio{namespace,env}` and
+    /// `atlasuri_data_feed_rows_remaining{namespace,source}` gauges (bounded labels, no `run_id`).
     pub fn set_live_run_telemetry(
         &self,
         progress_by_ns_env: BTreeMap<(String, String), f64>,
@@ -538,34 +538,34 @@ impl PrometheusMetrics {
         let active_vus = limiter.active_vus();
         write_gauge(
             &mut out,
-            "evento_active_runs",
+            "atlasuri_active_runs",
             "Current number of active test runs",
             active_runs,
         );
         write_gauge(
             &mut out,
-            "evento_active_vus",
+            "atlasuri_active_vus",
             "Current number of active Virtual Users",
             active_vus,
         );
         write_gauge(
             &mut out,
-            "evento_max_concurrent_runs",
+            "atlasuri_max_concurrent_runs",
             "Configured maximum concurrent test runs",
             limiter.max_concurrent_runs(),
         );
         write_gauge(
             &mut out,
-            "evento_max_active_vus",
+            "atlasuri_max_active_vus",
             "Configured maximum concurrent active Virtual Users",
             limiter.max_active_vus(),
         );
 
         let _ = writeln!(
             out,
-            "# HELP evento_runs_total Total finished test runs by state, namespace, and env"
+            "# HELP atlasuri_runs_total Total finished test runs by state, namespace, and env"
         );
-        let _ = writeln!(out, "# TYPE evento_runs_total counter");
+        let _ = writeln!(out, "# TYPE atlasuri_runs_total counter");
         for (k, v) in self
             .runs_total
             .read()
@@ -574,7 +574,7 @@ impl PrometheusMetrics {
         {
             let _ = writeln!(
                 out,
-                "evento_runs_total{{state=\"{}\",namespace=\"{}\",env=\"{}\"}} {}",
+                "atlasuri_runs_total{{state=\"{}\",namespace=\"{}\",env=\"{}\"}} {}",
                 escape_label_value(&k.state),
                 escape_label_value(&k.namespace),
                 escape_label_value(&k.env),
@@ -584,9 +584,9 @@ impl PrometheusMetrics {
 
         let _ = writeln!(
             out,
-            "# HELP evento_steps_total Total executed steps by protocol, status, namespace, step, and env"
+            "# HELP atlasuri_steps_total Total executed steps by protocol, status, namespace, step, and env"
         );
-        let _ = writeln!(out, "# TYPE evento_steps_total counter");
+        let _ = writeln!(out, "# TYPE atlasuri_steps_total counter");
         for (k, v) in self
             .steps_total
             .read()
@@ -595,7 +595,7 @@ impl PrometheusMetrics {
         {
             let _ = writeln!(
                 out,
-                "evento_steps_total{{protocol=\"{}\",status=\"{}\",namespace=\"{}\",step=\"{}\",env=\"{}\"}} {}",
+                "atlasuri_steps_total{{protocol=\"{}\",status=\"{}\",namespace=\"{}\",step=\"{}\",env=\"{}\"}} {}",
                 escape_label_value(&k.protocol),
                 escape_label_value(&k.status),
                 escape_label_value(&k.namespace),
@@ -607,9 +607,9 @@ impl PrometheusMetrics {
 
         let _ = writeln!(
             out,
-            "# HELP evento_step_duration_seconds Step execution latency distribution in seconds"
+            "# HELP atlasuri_step_duration_seconds Step execution latency distribution in seconds"
         );
-        let _ = writeln!(out, "# TYPE evento_step_duration_seconds histogram");
+        let _ = writeln!(out, "# TYPE atlasuri_step_duration_seconds histogram");
         for (k, hist) in self
             .step_duration_seconds
             .read()
@@ -623,32 +623,32 @@ impl PrometheusMetrics {
             for (idx, bound) in HISTOGRAM_BUCKETS.iter().enumerate() {
                 let _ = writeln!(
                     out,
-                    "evento_step_duration_seconds_bucket{{protocol=\"{proto}\",namespace=\"{ns}\",step=\"{step}\",env=\"{env}\",le=\"{bound}\"}} {}",
+                    "atlasuri_step_duration_seconds_bucket{{protocol=\"{proto}\",namespace=\"{ns}\",step=\"{step}\",env=\"{env}\",le=\"{bound}\"}} {}",
                     hist.bucket_counts[idx]
                 );
             }
             let _ = writeln!(
                 out,
-                "evento_step_duration_seconds_bucket{{protocol=\"{proto}\",namespace=\"{ns}\",step=\"{step}\",env=\"{env}\",le=\"+Inf\"}} {}",
+                "atlasuri_step_duration_seconds_bucket{{protocol=\"{proto}\",namespace=\"{ns}\",step=\"{step}\",env=\"{env}\",le=\"+Inf\"}} {}",
                 hist.count
             );
             let _ = writeln!(
                 out,
-                "evento_step_duration_seconds_sum{{protocol=\"{proto}\",namespace=\"{ns}\",step=\"{step}\",env=\"{env}\"}} {:.6}",
+                "atlasuri_step_duration_seconds_sum{{protocol=\"{proto}\",namespace=\"{ns}\",step=\"{step}\",env=\"{env}\"}} {:.6}",
                 hist.sum
             );
             let _ = writeln!(
                 out,
-                "evento_step_duration_seconds_count{{protocol=\"{proto}\",namespace=\"{ns}\",step=\"{step}\",env=\"{env}\"}} {}",
+                "atlasuri_step_duration_seconds_count{{protocol=\"{proto}\",namespace=\"{ns}\",step=\"{step}\",env=\"{env}\"}} {}",
                 hist.count
             );
         }
 
         let _ = writeln!(
             out,
-            "# HELP evento_http_requests_total Total HTTP requests handled by the Evento admin server"
+            "# HELP atlasuri_http_requests_total Total HTTP requests handled by the Atlasuri admin server"
         );
-        let _ = writeln!(out, "# TYPE evento_http_requests_total counter");
+        let _ = writeln!(out, "# TYPE atlasuri_http_requests_total counter");
         for (k, v) in self
             .http_requests_total
             .read()
@@ -657,7 +657,7 @@ impl PrometheusMetrics {
         {
             let _ = writeln!(
                 out,
-                "evento_http_requests_total{{route=\"{}\",status=\"{}\"}} {}",
+                "atlasuri_http_requests_total{{route=\"{}\",status=\"{}\"}} {}",
                 escape_label_value(&k.route),
                 escape_label_value(&k.status),
                 v
@@ -666,27 +666,27 @@ impl PrometheusMetrics {
 
         write_gauge(
             &mut out,
-            "evento_sled_runs_stored",
+            "atlasuri_sled_runs_stored",
             "Number of test runs currently stored in Sled",
             self.sled_runs_stored.load(Ordering::Relaxed),
         );
 
         let _ = writeln!(
             out,
-            "# HELP evento_retention_pruned_runs_total Total runs removed by Sled retention pruning"
+            "# HELP atlasuri_retention_pruned_runs_total Total runs removed by Sled retention pruning"
         );
-        let _ = writeln!(out, "# TYPE evento_retention_pruned_runs_total counter");
+        let _ = writeln!(out, "# TYPE atlasuri_retention_pruned_runs_total counter");
         let _ = writeln!(
             out,
-            "evento_retention_pruned_runs_total {}",
+            "atlasuri_retention_pruned_runs_total {}",
             self.retention_pruned_runs_total.load(Ordering::Relaxed)
         );
 
         let _ = writeln!(
             out,
-            "# HELP evento_circuit_breaker_trips_total Total runs stopped by system-failure moving-window circuit breaker"
+            "# HELP atlasuri_circuit_breaker_trips_total Total runs stopped by system-failure moving-window circuit breaker"
         );
-        let _ = writeln!(out, "# TYPE evento_circuit_breaker_trips_total counter");
+        let _ = writeln!(out, "# TYPE atlasuri_circuit_breaker_trips_total counter");
         for (k, v) in self
             .circuit_breaker_trips_total
             .read()
@@ -695,7 +695,7 @@ impl PrometheusMetrics {
         {
             let _ = writeln!(
                 out,
-                "evento_circuit_breaker_trips_total{{namespace=\"{}\",env=\"{}\"}} {}",
+                "atlasuri_circuit_breaker_trips_total{{namespace=\"{}\",env=\"{}\"}} {}",
                 escape_label_value(&k.namespace),
                 escape_label_value(&k.env),
                 v
@@ -705,29 +705,29 @@ impl PrometheusMetrics {
         let cpu_pct = f64::from_bits(self.process_cpu_percent_bits.load(Ordering::Relaxed));
         let _ = writeln!(
             out,
-            "# HELP evento_process_cpu_percent Latest sampled evento process CPU usage percentage"
+            "# HELP atlasuri_process_cpu_percent Latest sampled atlasuri process CPU usage percentage"
         );
-        let _ = writeln!(out, "# TYPE evento_process_cpu_percent gauge");
-        let _ = writeln!(out, "evento_process_cpu_percent {:.4}", cpu_pct);
+        let _ = writeln!(out, "# TYPE atlasuri_process_cpu_percent gauge");
+        let _ = writeln!(out, "atlasuri_process_cpu_percent {:.4}", cpu_pct);
 
         write_gauge(
             &mut out,
-            "evento_process_memory_used_bytes",
-            "Latest sampled evento process resident memory (RSS) in bytes",
+            "atlasuri_process_memory_used_bytes",
+            "Latest sampled atlasuri process resident memory (RSS) in bytes",
             self.process_memory_used_bytes.load(Ordering::Relaxed),
         );
         write_gauge(
             &mut out,
-            "evento_process_memory_total_bytes",
+            "atlasuri_process_memory_total_bytes",
             "Latest sampled total system memory in bytes",
             self.process_memory_total_bytes.load(Ordering::Relaxed),
         );
 
         let _ = writeln!(
             out,
-            "# HELP evento_test_cases_total Number of managed test cases by status"
+            "# HELP atlasuri_test_cases_total Number of managed test cases by status"
         );
-        let _ = writeln!(out, "# TYPE evento_test_cases_total gauge");
+        let _ = writeln!(out, "# TYPE atlasuri_test_cases_total gauge");
         for (status, count) in self
             .test_cases_total
             .read()
@@ -736,7 +736,7 @@ impl PrometheusMetrics {
         {
             let _ = writeln!(
                 out,
-                "evento_test_cases_total{{status=\"{}\"}} {}",
+                "atlasuri_test_cases_total{{status=\"{}\"}} {}",
                 escape_label_value(status),
                 count
             );
@@ -744,22 +744,22 @@ impl PrometheusMetrics {
 
         write_gauge(
             &mut out,
-            "evento_suites_total",
+            "atlasuri_suites_total",
             "Number of configured test suites",
             self.suites_total.load(Ordering::Relaxed),
         );
         write_gauge(
             &mut out,
-            "evento_schedules_enabled",
+            "atlasuri_schedules_enabled",
             "Number of currently enabled execution schedules",
             self.schedules_enabled.load(Ordering::Relaxed),
         );
 
         let _ = writeln!(
             out,
-            "# HELP evento_scheduled_runs_total Total scheduler evaluation outcomes by target type and outcome"
+            "# HELP atlasuri_scheduled_runs_total Total scheduler evaluation outcomes by target type and outcome"
         );
-        let _ = writeln!(out, "# TYPE evento_scheduled_runs_total counter");
+        let _ = writeln!(out, "# TYPE atlasuri_scheduled_runs_total counter");
         for (k, v) in self
             .scheduled_runs_total
             .read()
@@ -768,7 +768,7 @@ impl PrometheusMetrics {
         {
             let _ = writeln!(
                 out,
-                "evento_scheduled_runs_total{{target_type=\"{}\",outcome=\"{}\"}} {}",
+                "atlasuri_scheduled_runs_total{{target_type=\"{}\",outcome=\"{}\"}} {}",
                 escape_label_value(&k.target_type),
                 escape_label_value(&k.outcome),
                 v
@@ -777,9 +777,9 @@ impl PrometheusMetrics {
 
         let _ = writeln!(
             out,
-            "# HELP evento_suite_runs_total Total finished suite runs by suite name and state"
+            "# HELP atlasuri_suite_runs_total Total finished suite runs by suite name and state"
         );
-        let _ = writeln!(out, "# TYPE evento_suite_runs_total counter");
+        let _ = writeln!(out, "# TYPE atlasuri_suite_runs_total counter");
         for (k, v) in self
             .suite_runs_total
             .read()
@@ -788,7 +788,7 @@ impl PrometheusMetrics {
         {
             let _ = writeln!(
                 out,
-                "evento_suite_runs_total{{suite=\"{}\",state=\"{}\"}} {}",
+                "atlasuri_suite_runs_total{{suite=\"{}\",state=\"{}\"}} {}",
                 escape_label_value(&k.suite),
                 escape_label_value(&k.state),
                 v
@@ -797,56 +797,56 @@ impl PrometheusMetrics {
 
         write_gauge(
             &mut out,
-            "evento_managers_online",
-            "Number of currently online Evento managers",
+            "atlasuri_managers_online",
+            "Number of currently online Atlasuri managers",
             self.cluster_managers_online.load(Ordering::Relaxed),
         );
         write_gauge(
             &mut out,
-            "evento_workers_online",
-            "Number of currently online Evento workers",
+            "atlasuri_workers_online",
+            "Number of currently online Atlasuri workers",
             self.cluster_workers_online.load(Ordering::Relaxed),
         );
         write_gauge(
             &mut out,
-            "evento_cluster_vu_capacity",
+            "atlasuri_cluster_vu_capacity",
             "Total non-offline cluster VU capacity across workers",
             self.cluster_vu_capacity.load(Ordering::Relaxed),
         );
         write_gauge(
             &mut out,
-            "evento_cluster_active_vus",
+            "atlasuri_cluster_active_vus",
             "Current active VUs running across cluster workers",
             self.cluster_active_vus.load(Ordering::Relaxed),
         );
         write_gauge(
             &mut out,
-            "evento_queued_runs",
+            "atlasuri_queued_runs",
             "Number of runs waiting in the FIFO cluster queue",
             self.cluster_queued_runs.load(Ordering::Relaxed),
         );
         write_gauge(
             &mut out,
-            "evento_queued_vus",
+            "atlasuri_queued_vus",
             "Total requested VUs across runs waiting in the FIFO cluster queue",
             self.cluster_queued_vus.load(Ordering::Relaxed),
         );
         let _ = writeln!(
             out,
-            "# HELP evento_lost_shards_total Total shards failed due to expired worker leases"
+            "# HELP atlasuri_lost_shards_total Total shards failed due to expired worker leases"
         );
-        let _ = writeln!(out, "# TYPE evento_lost_shards_total counter");
+        let _ = writeln!(out, "# TYPE atlasuri_lost_shards_total counter");
         let _ = writeln!(
             out,
-            "evento_lost_shards_total {}",
+            "atlasuri_lost_shards_total {}",
             self.lost_shards_total.load(Ordering::Relaxed)
         );
 
         let _ = writeln!(
             out,
-            "# HELP evento_data_feed_rows_leased_total Total data feed rows leased to workers by namespace and source"
+            "# HELP atlasuri_data_feed_rows_leased_total Total data feed rows leased to workers by namespace and source"
         );
-        let _ = writeln!(out, "# TYPE evento_data_feed_rows_leased_total counter");
+        let _ = writeln!(out, "# TYPE atlasuri_data_feed_rows_leased_total counter");
         for (k, v) in self
             .data_feed_rows_leased_total
             .read()
@@ -855,7 +855,7 @@ impl PrometheusMetrics {
         {
             let _ = writeln!(
                 out,
-                "evento_data_feed_rows_leased_total{{namespace=\"{}\",source=\"{}\"}} {}",
+                "atlasuri_data_feed_rows_leased_total{{namespace=\"{}\",source=\"{}\"}} {}",
                 escape_label_value(&k.namespace),
                 escape_label_value(&k.source),
                 v
@@ -864,9 +864,12 @@ impl PrometheusMetrics {
 
         let _ = writeln!(
             out,
-            "# HELP evento_data_feed_cache_requests_total Worker data feed cache lookups by result"
+            "# HELP atlasuri_data_feed_cache_requests_total Worker data feed cache lookups by result"
         );
-        let _ = writeln!(out, "# TYPE evento_data_feed_cache_requests_total counter");
+        let _ = writeln!(
+            out,
+            "# TYPE atlasuri_data_feed_cache_requests_total counter"
+        );
         for (result, v) in self
             .data_feed_cache_requests_total
             .read()
@@ -875,7 +878,7 @@ impl PrometheusMetrics {
         {
             let _ = writeln!(
                 out,
-                "evento_data_feed_cache_requests_total{{result=\"{}\"}} {}",
+                "atlasuri_data_feed_cache_requests_total{{result=\"{}\"}} {}",
                 escape_label_value(result),
                 v
             );
@@ -883,11 +886,11 @@ impl PrometheusMetrics {
 
         let _ = writeln!(
             out,
-            "# HELP evento_data_feed_lease_duration_seconds Database lease batch claim latency in seconds"
+            "# HELP atlasuri_data_feed_lease_duration_seconds Database lease batch claim latency in seconds"
         );
         let _ = writeln!(
             out,
-            "# TYPE evento_data_feed_lease_duration_seconds histogram"
+            "# TYPE atlasuri_data_feed_lease_duration_seconds histogram"
         );
         for (backend, hist) in self
             .data_feed_lease_duration_seconds
@@ -899,32 +902,32 @@ impl PrometheusMetrics {
             for (idx, bound) in LEASE_HISTOGRAM_BUCKETS.iter().enumerate() {
                 let _ = writeln!(
                     out,
-                    "evento_data_feed_lease_duration_seconds_bucket{{backend=\"{be}\",le=\"{bound}\"}} {}",
+                    "atlasuri_data_feed_lease_duration_seconds_bucket{{backend=\"{be}\",le=\"{bound}\"}} {}",
                     hist.bucket_counts[idx]
                 );
             }
             let _ = writeln!(
                 out,
-                "evento_data_feed_lease_duration_seconds_bucket{{backend=\"{be}\",le=\"+Inf\"}} {}",
+                "atlasuri_data_feed_lease_duration_seconds_bucket{{backend=\"{be}\",le=\"+Inf\"}} {}",
                 hist.count
             );
             let _ = writeln!(
                 out,
-                "evento_data_feed_lease_duration_seconds_sum{{backend=\"{be}\"}} {:.6}",
+                "atlasuri_data_feed_lease_duration_seconds_sum{{backend=\"{be}\"}} {:.6}",
                 hist.sum
             );
             let _ = writeln!(
                 out,
-                "evento_data_feed_lease_duration_seconds_count{{backend=\"{be}\"}} {}",
+                "atlasuri_data_feed_lease_duration_seconds_count{{backend=\"{be}\"}} {}",
                 hist.count
             );
         }
 
         let _ = writeln!(
             out,
-            "# HELP evento_data_feed_stream_bytes_total Total bytes streamed for data feeds by direction"
+            "# HELP atlasuri_data_feed_stream_bytes_total Total bytes streamed for data feeds by direction"
         );
-        let _ = writeln!(out, "# TYPE evento_data_feed_stream_bytes_total counter");
+        let _ = writeln!(out, "# TYPE atlasuri_data_feed_stream_bytes_total counter");
         for (direction, v) in self
             .data_feed_stream_bytes_total
             .read()
@@ -933,7 +936,7 @@ impl PrometheusMetrics {
         {
             let _ = writeln!(
                 out,
-                "evento_data_feed_stream_bytes_total{{direction=\"{}\"}} {}",
+                "atlasuri_data_feed_stream_bytes_total{{direction=\"{}\"}} {}",
                 escape_label_value(direction),
                 v
             );
@@ -941,9 +944,9 @@ impl PrometheusMetrics {
 
         let _ = writeln!(
             out,
-            "# HELP evento_run_progress_ratio Current progress ratio (0.0-1.0) for active test runs by namespace and env"
+            "# HELP atlasuri_run_progress_ratio Current progress ratio (0.0-1.0) for active test runs by namespace and env"
         );
-        let _ = writeln!(out, "# TYPE evento_run_progress_ratio gauge");
+        let _ = writeln!(out, "# TYPE atlasuri_run_progress_ratio gauge");
         for (k, ratio) in self
             .run_progress_ratio
             .read()
@@ -952,7 +955,7 @@ impl PrometheusMetrics {
         {
             let _ = writeln!(
                 out,
-                "evento_run_progress_ratio{{namespace=\"{}\",env=\"{}\"}} {:.4}",
+                "atlasuri_run_progress_ratio{{namespace=\"{}\",env=\"{}\"}} {:.4}",
                 escape_label_value(&k.namespace),
                 escape_label_value(&k.env),
                 ratio
@@ -961,9 +964,9 @@ impl PrometheusMetrics {
 
         let _ = writeln!(
             out,
-            "# HELP evento_data_feed_rows_remaining Remaining scheduled rows across active runs by namespace and source"
+            "# HELP atlasuri_data_feed_rows_remaining Remaining scheduled rows across active runs by namespace and source"
         );
-        let _ = writeln!(out, "# TYPE evento_data_feed_rows_remaining gauge");
+        let _ = writeln!(out, "# TYPE atlasuri_data_feed_rows_remaining gauge");
         for (k, rem) in self
             .data_feed_rows_remaining
             .read()
@@ -972,7 +975,7 @@ impl PrometheusMetrics {
         {
             let _ = writeln!(
                 out,
-                "evento_data_feed_rows_remaining{{namespace=\"{}\",source=\"{}\"}} {}",
+                "atlasuri_data_feed_rows_remaining{{namespace=\"{}\",source=\"{}\"}} {}",
                 escape_label_value(&k.namespace),
                 escape_label_value(&k.source),
                 rem
@@ -981,9 +984,9 @@ impl PrometheusMetrics {
 
         let _ = writeln!(
             out,
-            "# HELP evento_data_feed_index_bytes Memory footprint of active MappedDataSource byte-offset index by format"
+            "# HELP atlasuri_data_feed_index_bytes Memory footprint of active MappedDataSource byte-offset index by format"
         );
-        let _ = writeln!(out, "# TYPE evento_data_feed_index_bytes gauge");
+        let _ = writeln!(out, "# TYPE atlasuri_data_feed_index_bytes gauge");
         for (fmt, b) in self
             .data_feed_index_bytes
             .read()
@@ -992,7 +995,7 @@ impl PrometheusMetrics {
         {
             let _ = writeln!(
                 out,
-                "evento_data_feed_index_bytes{{format=\"{}\"}} {}",
+                "atlasuri_data_feed_index_bytes{{format=\"{}\"}} {}",
                 escape_label_value(fmt),
                 b
             );
@@ -1000,9 +1003,12 @@ impl PrometheusMetrics {
 
         let _ = writeln!(
             out,
-            "# HELP evento_data_feed_index_build_seconds Time spent scanning and building Elias-Fano dataset indices in seconds"
+            "# HELP atlasuri_data_feed_index_build_seconds Time spent scanning and building Elias-Fano dataset indices in seconds"
         );
-        let _ = writeln!(out, "# TYPE evento_data_feed_index_build_seconds histogram");
+        let _ = writeln!(
+            out,
+            "# TYPE atlasuri_data_feed_index_build_seconds histogram"
+        );
         {
             let hist = self
                 .data_feed_index_build_seconds
@@ -1011,32 +1017,32 @@ impl PrometheusMetrics {
             for (idx, bound) in INDEX_BUILD_BUCKETS.iter().enumerate() {
                 let _ = writeln!(
                     out,
-                    "evento_data_feed_index_build_seconds_bucket{{le=\"{bound}\"}} {}",
+                    "atlasuri_data_feed_index_build_seconds_bucket{{le=\"{bound}\"}} {}",
                     hist.bucket_counts[idx]
                 );
             }
             let _ = writeln!(
                 out,
-                "evento_data_feed_index_build_seconds_bucket{{le=\"+Inf\"}} {}",
+                "atlasuri_data_feed_index_build_seconds_bucket{{le=\"+Inf\"}} {}",
                 hist.count
             );
             let _ = writeln!(
                 out,
-                "evento_data_feed_index_build_seconds_sum {:.6}",
+                "atlasuri_data_feed_index_build_seconds_sum {:.6}",
                 hist.sum
             );
             let _ = writeln!(
                 out,
-                "evento_data_feed_index_build_seconds_count {}",
+                "atlasuri_data_feed_index_build_seconds_count {}",
                 hist.count
             );
         }
 
         let _ = writeln!(
             out,
-            "# HELP evento_data_feed_sidecar_total Data feed Elias-Fano sidecar load outcomes"
+            "# HELP atlasuri_data_feed_sidecar_total Data feed Elias-Fano sidecar load outcomes"
         );
-        let _ = writeln!(out, "# TYPE evento_data_feed_sidecar_total counter");
+        let _ = writeln!(out, "# TYPE atlasuri_data_feed_sidecar_total counter");
         for (result, cnt) in self
             .data_feed_sidecar_total
             .read()
@@ -1045,7 +1051,7 @@ impl PrometheusMetrics {
         {
             let _ = writeln!(
                 out,
-                "evento_data_feed_sidecar_total{{result=\"{}\"}} {}",
+                "atlasuri_data_feed_sidecar_total{{result=\"{}\"}} {}",
                 escape_label_value(result),
                 cnt
             );
@@ -1053,19 +1059,19 @@ impl PrometheusMetrics {
 
         write_gauge(
             &mut out,
-            "evento_db_pool_max_connections",
+            "atlasuri_db_pool_max_connections",
             "Configured maximum SQL storage pool connections for this node",
             self.db_pool_max_connections.load(Ordering::Relaxed),
         );
         write_gauge(
             &mut out,
-            "evento_db_pool_connections_total",
+            "atlasuri_db_pool_connections_total",
             "Current total connections open in the SQL storage pool",
             self.db_pool_connections_total.load(Ordering::Relaxed),
         );
         write_gauge(
             &mut out,
-            "evento_db_pool_connections_idle",
+            "atlasuri_db_pool_connections_idle",
             "Current idle connections in the SQL storage pool",
             self.db_pool_connections_idle.load(Ordering::Relaxed),
         );
@@ -1161,17 +1167,17 @@ mod tests {
         prom.record_data_feed_sidecar("corrupt", 1);
 
         let body = prom.render(&limiter);
-        assert!(body.contains("# TYPE evento_runs_total counter"));
-        assert!(body.contains("evento_max_concurrent_runs 10"));
-        assert!(body.contains("evento_max_active_vus 500"));
+        assert!(body.contains("# TYPE atlasuri_runs_total counter"));
+        assert!(body.contains("atlasuri_max_concurrent_runs 10"));
+        assert!(body.contains("atlasuri_max_active_vus 500"));
         assert!(body.contains(
-            "evento_runs_total{state=\"completed\",namespace=\"orders/\\\"read\\\"\\nfast\",env=\"dev\"} 1"
+            "atlasuri_runs_total{state=\"completed\",namespace=\"orders/\\\"read\\\"\\nfast\",env=\"dev\"} 1"
         ));
         assert!(body.contains(
-            "evento_steps_total{protocol=\"http\",status=\"success\",namespace=\"orders/\\\"read\\\"\\nfast\",step=\"get\\\"order\\nstep\",env=\"dev\"} 1"
+            "atlasuri_steps_total{protocol=\"http\",status=\"success\",namespace=\"orders/\\\"read\\\"\\nfast\",step=\"get\\\"order\\nstep\",env=\"dev\"} 1"
         ));
         assert!(body.contains(
-            "evento_steps_total{protocol=\"http\",status=\"failed\",namespace=\"orders/\\\"read\\\"\\nfast\",step=\"get\\\"order\\nstep\",env=\"dev\"} 1"
+            "atlasuri_steps_total{protocol=\"http\",status=\"failed\",namespace=\"orders/\\\"read\\\"\\nfast\",step=\"get\\\"order\\nstep\",env=\"dev\"} 1"
         ));
         // 0.008 falls into le=0.01..+Inf (count=1); 0.120 falls into le=0.25..+Inf (total count=2)
         assert!(body.contains("le=\"0.005\"} 0"));
@@ -1179,28 +1185,30 @@ mod tests {
         assert!(body.contains("le=\"0.25\"} 2"));
         assert!(body.contains("le=\"+Inf\"} 2"));
         assert!(body.contains(
-            "evento_step_duration_seconds_count{protocol=\"http\",namespace=\"orders/\\\"read\\\"\\nfast\",step=\"get\\\"order\\nstep\",env=\"dev\"} 2"
+            "atlasuri_step_duration_seconds_count{protocol=\"http\",namespace=\"orders/\\\"read\\\"\\nfast\",step=\"get\\\"order\\nstep\",env=\"dev\"} 2"
         ));
         assert!(body.contains(
-            "evento_http_requests_total{route=\"/api/v1/tests/runs/{run_id}\",status=\"200\"} 1"
+            "atlasuri_http_requests_total{route=\"/api/v1/tests/runs/{run_id}\",status=\"200\"} 1"
         ));
-        assert!(body.contains("evento_sled_runs_stored 7"));
-        assert!(body.contains("evento_retention_pruned_runs_total 3"));
-        assert!(body.contains("evento_process_cpu_percent 12.5000"));
+        assert!(body.contains("atlasuri_sled_runs_stored 7"));
+        assert!(body.contains("atlasuri_retention_pruned_runs_total 3"));
+        assert!(body.contains("atlasuri_process_cpu_percent 12.5000"));
         assert!(body.contains(
-            "evento_data_feed_rows_leased_total{namespace=\"orders\",source=\"customers\"} 5000"
+            "atlasuri_data_feed_rows_leased_total{namespace=\"orders\",source=\"customers\"} 5000"
         ));
-        assert!(body.contains("evento_data_feed_cache_requests_total{result=\"hit_local\"} 2"));
-        assert!(body.contains("evento_data_feed_cache_requests_total{result=\"miss\"} 1"));
+        assert!(body.contains("atlasuri_data_feed_cache_requests_total{result=\"hit_local\"} 2"));
+        assert!(body.contains("atlasuri_data_feed_cache_requests_total{result=\"miss\"} 1"));
         assert!(
-            body.contains("evento_data_feed_lease_duration_seconds_count{backend=\"postgres\"} 1")
+            body.contains(
+                "atlasuri_data_feed_lease_duration_seconds_count{backend=\"postgres\"} 1"
+            )
         );
-        assert!(body.contains("evento_data_feed_stream_bytes_total{direction=\"tx\"} 65536"));
-        assert!(body.contains("evento_data_feed_stream_bytes_total{direction=\"rx\"} 65536"));
-        assert!(body.contains("evento_data_feed_index_bytes{format=\"elias_fano\"} 4400"));
-        assert!(body.contains("evento_data_feed_index_build_seconds_count 1"));
-        assert!(body.contains("evento_data_feed_sidecar_total{result=\"hit\"} 3"));
-        assert!(body.contains("evento_data_feed_sidecar_total{result=\"corrupt\"} 1"));
+        assert!(body.contains("atlasuri_data_feed_stream_bytes_total{direction=\"tx\"} 65536"));
+        assert!(body.contains("atlasuri_data_feed_stream_bytes_total{direction=\"rx\"} 65536"));
+        assert!(body.contains("atlasuri_data_feed_index_bytes{format=\"elias_fano\"} 4400"));
+        assert!(body.contains("atlasuri_data_feed_index_build_seconds_count 1"));
+        assert!(body.contains("atlasuri_data_feed_sidecar_total{result=\"hit\"} 3"));
+        assert!(body.contains("atlasuri_data_feed_sidecar_total{result=\"corrupt\"} 1"));
         assert!(
             !body.contains("run_id="),
             "run_id must never appear as a metric label"

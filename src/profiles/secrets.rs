@@ -61,9 +61,9 @@ impl Aes256GcmCipher {
         Self { key_id, key_bytes }
     }
 
-    /// Loads the master key from `EVENTO_MASTER_KEY` or `<data_dir>/master.key` (auto-creating `0600` key file).
+    /// Loads the master key from `ATLASURI_MASTER_KEY` or `<data_dir>/master.key` (auto-creating `0600` key file).
     pub fn from_env_or_dir(data_dir: &Path) -> Result<Self, ProfileError> {
-        if let Ok(raw) = std::env::var("EVENTO_MASTER_KEY") {
+        if let Ok(raw) = std::env::var("ATLASURI_MASTER_KEY") {
             let trimmed = raw.trim();
             if !trimmed.is_empty() {
                 let bytes = decode_master_key(trimmed)?;
@@ -97,7 +97,7 @@ impl Aes256GcmCipher {
         write_key_file_restricted(&key_path, &encoded)?;
         info!(
             path = %key_path.display(),
-            "generated local AES-256-GCM master key (0600) for profile secrets; set EVENTO_MASTER_KEY in production"
+            "generated local AES-256-GCM master key (0600) for profile secrets; set ATLASURI_MASTER_KEY in production"
         );
 
         Ok(Self::from_key_bytes(key_bytes))
@@ -154,7 +154,7 @@ impl SecretCipher for Aes256GcmCipher {
             .decrypt(Nonce::from_slice(nonce_bytes), ciphertext)
             .map_err(|_| {
                 ProfileError::Crypto(
-                    "decryption failed (wrong EVENTO_MASTER_KEY or tampered ciphertext)"
+                    "decryption failed (wrong ATLASURI_MASTER_KEY or tampered ciphertext)"
                         .to_string(),
                 )
             })?;
@@ -190,7 +190,7 @@ fn decode_master_key(raw: &str) -> Result<[u8; KEY_LEN], ProfileError> {
         return Ok(arr);
     }
     Err(ProfileError::Crypto(
-        "EVENTO_MASTER_KEY / master.key must be 32 bytes encoded as 64 hex chars or base64"
+        "ATLASURI_MASTER_KEY / master.key must be 32 bytes encoded as 64 hex chars or base64"
             .to_string(),
     ))
 }

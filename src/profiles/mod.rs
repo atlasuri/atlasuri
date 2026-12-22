@@ -101,7 +101,7 @@ mod tests {
                 "-days",
                 "30",
                 "-subj",
-                "/CN=Evento Test CA",
+                "/CN=Atlasuri Test CA",
                 "-keyout",
                 ca_key.to_str().unwrap(),
                 "-out",
@@ -120,7 +120,7 @@ mod tests {
                 "rsa:2048",
                 "-nodes",
                 "-subj",
-                "/CN=evento-client",
+                "/CN=atlasuri-client",
                 "-keyout",
                 client_key.to_str().unwrap(),
                 "-out",
@@ -264,7 +264,7 @@ mod tests {
     #[tokio::test]
     async fn test_secret_resolver_schemes_and_failures() {
         let resolver = CompositeSecretResolver::with_defaults();
-        let key = "EVENTO_TEST_SECRET_RES_1";
+        let key = "ATLASURI_TEST_SECRET_RES_1";
         unsafe {
             std::env::set_var(key, "resolved-token-abc");
         }
@@ -492,12 +492,17 @@ mod tests {
         let meta = valid_paths.validate().unwrap();
         assert!(!meta.expired);
         assert_eq!(meta.cert_count, 1);
-        assert!(meta.subject.as_deref().unwrap().contains("Evento Test CA"));
+        assert!(
+            meta.subject
+                .as_deref()
+                .unwrap()
+                .contains("Atlasuri Test CA")
+        );
         assert!(
             meta.client_subject
                 .as_deref()
                 .unwrap()
-                .contains("evento-client")
+                .contains("atlasuri-client")
         );
         assert_eq!(meta.client_expired, Some(false));
 

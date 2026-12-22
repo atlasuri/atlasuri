@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use subtle::ConstantTimeEq as _;
 use tokio_util::sync::CancellationToken;
 
-/// Atomic per-worker runtime and resource metrics exposed via `evento worker --debug-port`.
+/// Atomic per-worker runtime and resource metrics exposed via `atlasuri worker --debug-port`.
 ///
 /// Labels are bounded to worker-level attributes (`worker_id`, `status`, `result`) and never
 /// include high-cardinality `run_id` labels.
@@ -136,138 +136,138 @@ impl WorkerMetricsState {
 
         let _ = writeln!(
             out,
-            "# HELP evento_worker_max_vus Configured maximum Virtual Users on this worker"
+            "# HELP atlasuri_worker_max_vus Configured maximum Virtual Users on this worker"
         );
-        let _ = writeln!(out, "# TYPE evento_worker_max_vus gauge");
+        let _ = writeln!(out, "# TYPE atlasuri_worker_max_vus gauge");
         let _ = writeln!(
             out,
-            "evento_worker_max_vus{{worker_id=\"{wid}\"}} {}",
+            "atlasuri_worker_max_vus{{worker_id=\"{wid}\"}} {}",
             self.max_vus.load(Ordering::Relaxed)
         );
 
         let _ = writeln!(
             out,
-            "# HELP evento_worker_active_vus Currently running Virtual Users on this worker"
+            "# HELP atlasuri_worker_active_vus Currently running Virtual Users on this worker"
         );
-        let _ = writeln!(out, "# TYPE evento_worker_active_vus gauge");
+        let _ = writeln!(out, "# TYPE atlasuri_worker_active_vus gauge");
         let _ = writeln!(
             out,
-            "evento_worker_active_vus{{worker_id=\"{wid}\"}} {}",
+            "atlasuri_worker_active_vus{{worker_id=\"{wid}\"}} {}",
             self.active_vus.load(Ordering::Relaxed)
         );
 
         let _ = writeln!(
             out,
-            "# HELP evento_worker_active_shards Currently executing shards on this worker"
+            "# HELP atlasuri_worker_active_shards Currently executing shards on this worker"
         );
-        let _ = writeln!(out, "# TYPE evento_worker_active_shards gauge");
+        let _ = writeln!(out, "# TYPE atlasuri_worker_active_shards gauge");
         let _ = writeln!(
             out,
-            "evento_worker_active_shards{{worker_id=\"{wid}\"}} {}",
+            "atlasuri_worker_active_shards{{worker_id=\"{wid}\"}} {}",
             self.active_shards.load(Ordering::Relaxed)
         );
 
         let cpu_pct = f64::from_bits(self.cpu_pct_bits.load(Ordering::Relaxed));
         let _ = writeln!(
             out,
-            "# HELP evento_worker_cpu_percent Latest sampled worker CPU percentage"
+            "# HELP atlasuri_worker_cpu_percent Latest sampled worker CPU percentage"
         );
-        let _ = writeln!(out, "# TYPE evento_worker_cpu_percent gauge");
+        let _ = writeln!(out, "# TYPE atlasuri_worker_cpu_percent gauge");
         let _ = writeln!(
             out,
-            "evento_worker_cpu_percent{{worker_id=\"{wid}\"}} {:.4}",
+            "atlasuri_worker_cpu_percent{{worker_id=\"{wid}\"}} {:.4}",
             cpu_pct
         );
 
         let _ = writeln!(
             out,
-            "# HELP evento_worker_memory_used_bytes Latest sampled worker memory used in bytes"
+            "# HELP atlasuri_worker_memory_used_bytes Latest sampled worker memory used in bytes"
         );
-        let _ = writeln!(out, "# TYPE evento_worker_memory_used_bytes gauge");
+        let _ = writeln!(out, "# TYPE atlasuri_worker_memory_used_bytes gauge");
         let _ = writeln!(
             out,
-            "evento_worker_memory_used_bytes{{worker_id=\"{wid}\"}} {}",
+            "atlasuri_worker_memory_used_bytes{{worker_id=\"{wid}\"}} {}",
             self.mem_used_bytes.load(Ordering::Relaxed)
         );
 
         let _ = writeln!(
             out,
-            "# HELP evento_worker_memory_total_bytes Latest sampled worker memory limit/total in bytes"
+            "# HELP atlasuri_worker_memory_total_bytes Latest sampled worker memory limit/total in bytes"
         );
-        let _ = writeln!(out, "# TYPE evento_worker_memory_total_bytes gauge");
+        let _ = writeln!(out, "# TYPE atlasuri_worker_memory_total_bytes gauge");
         let _ = writeln!(
             out,
-            "evento_worker_memory_total_bytes{{worker_id=\"{wid}\"}} {}",
+            "atlasuri_worker_memory_total_bytes{{worker_id=\"{wid}\"}} {}",
             self.mem_total_bytes.load(Ordering::Relaxed)
         );
 
         let _ = writeln!(
             out,
-            "# HELP evento_worker_steps_total Total executed steps on this worker by status"
+            "# HELP atlasuri_worker_steps_total Total executed steps on this worker by status"
         );
-        let _ = writeln!(out, "# TYPE evento_worker_steps_total counter");
+        let _ = writeln!(out, "# TYPE atlasuri_worker_steps_total counter");
         let _ = writeln!(
             out,
-            "evento_worker_steps_total{{worker_id=\"{wid}\",status=\"passed\"}} {}",
+            "atlasuri_worker_steps_total{{worker_id=\"{wid}\",status=\"passed\"}} {}",
             self.steps_passed_total.load(Ordering::Relaxed)
         );
         let _ = writeln!(
             out,
-            "evento_worker_steps_total{{worker_id=\"{wid}\",status=\"failed\"}} {}",
+            "atlasuri_worker_steps_total{{worker_id=\"{wid}\",status=\"failed\"}} {}",
             self.steps_failed_total.load(Ordering::Relaxed)
         );
 
         let _ = writeln!(
             out,
-            "# HELP evento_worker_shards_total Total finished shards on this worker by status"
+            "# HELP atlasuri_worker_shards_total Total finished shards on this worker by status"
         );
-        let _ = writeln!(out, "# TYPE evento_worker_shards_total counter");
+        let _ = writeln!(out, "# TYPE atlasuri_worker_shards_total counter");
         let _ = writeln!(
             out,
-            "evento_worker_shards_total{{worker_id=\"{wid}\",status=\"completed\"}} {}",
+            "atlasuri_worker_shards_total{{worker_id=\"{wid}\",status=\"completed\"}} {}",
             self.shards_completed_total.load(Ordering::Relaxed)
         );
         let _ = writeln!(
             out,
-            "evento_worker_shards_total{{worker_id=\"{wid}\",status=\"failed\"}} {}",
+            "atlasuri_worker_shards_total{{worker_id=\"{wid}\",status=\"failed\"}} {}",
             self.shards_failed_total.load(Ordering::Relaxed)
         );
 
         let _ = writeln!(
             out,
-            "# HELP evento_worker_data_feed_cache_requests_total Worker data feed cache lookups by result"
+            "# HELP atlasuri_worker_data_feed_cache_requests_total Worker data feed cache lookups by result"
         );
         let _ = writeln!(
             out,
-            "# TYPE evento_worker_data_feed_cache_requests_total counter"
+            "# TYPE atlasuri_worker_data_feed_cache_requests_total counter"
         );
         let _ = writeln!(
             out,
-            "evento_worker_data_feed_cache_requests_total{{worker_id=\"{wid}\",result=\"hit_shared\"}} {}",
+            "atlasuri_worker_data_feed_cache_requests_total{{worker_id=\"{wid}\",result=\"hit_shared\"}} {}",
             self.feed_cache_hit_shared.load(Ordering::Relaxed)
         );
         let _ = writeln!(
             out,
-            "evento_worker_data_feed_cache_requests_total{{worker_id=\"{wid}\",result=\"hit_local\"}} {}",
+            "atlasuri_worker_data_feed_cache_requests_total{{worker_id=\"{wid}\",result=\"hit_local\"}} {}",
             self.feed_cache_hit_local.load(Ordering::Relaxed)
         );
         let _ = writeln!(
             out,
-            "evento_worker_data_feed_cache_requests_total{{worker_id=\"{wid}\",result=\"miss\"}} {}",
+            "atlasuri_worker_data_feed_cache_requests_total{{worker_id=\"{wid}\",result=\"miss\"}} {}",
             self.feed_cache_miss.load(Ordering::Relaxed)
         );
 
         let _ = writeln!(
             out,
-            "# HELP evento_worker_data_feed_stream_rx_bytes_total Total data feed bytes streamed to this worker"
+            "# HELP atlasuri_worker_data_feed_stream_rx_bytes_total Total data feed bytes streamed to this worker"
         );
         let _ = writeln!(
             out,
-            "# TYPE evento_worker_data_feed_stream_rx_bytes_total counter"
+            "# TYPE atlasuri_worker_data_feed_stream_rx_bytes_total counter"
         );
         let _ = writeln!(
             out,
-            "evento_worker_data_feed_stream_rx_bytes_total{{worker_id=\"{wid}\"}} {}",
+            "atlasuri_worker_data_feed_stream_rx_bytes_total{{worker_id=\"{wid}\"}} {}",
             self.feed_stream_rx_bytes.load(Ordering::Relaxed)
         );
 
@@ -384,7 +384,7 @@ impl WorkerDebugServerHandle {
 
 /// Starts the opt-in Worker HTTP debug/metrics server (`/health`, `/metrics`, `/debug/pprof/*`).
 ///
-/// Never reads or requires `DATABASE_URL` or `EVENTO_MASTER_KEY`.
+/// Never reads or requires `DATABASE_URL` or `ATLASURI_MASTER_KEY`.
 pub fn start_worker_debug_server(
     host: &str,
     port: u16,

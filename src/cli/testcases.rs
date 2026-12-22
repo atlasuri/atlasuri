@@ -23,7 +23,7 @@ use tokio::time::{Duration, sleep};
 fn resolve_token(auth_token: Option<&str>) -> Option<String> {
     auth_token
         .map(str::to_string)
-        .or_else(|| std::env::var("EVENTO_AUTH_TOKEN").ok())
+        .or_else(|| std::env::var("ATLASURI_AUTH_TOKEN").ok())
 }
 
 fn open_local_stores(

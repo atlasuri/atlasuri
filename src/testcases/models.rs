@@ -441,7 +441,7 @@ pub struct UpdateScheduleRequest {
     pub enabled: Option<bool>,
 }
 
-/// Normalizes a dot- or slash-separated test identifier into Evento's slash namespace form.
+/// Normalizes a dot- or slash-separated test identifier into Atlasuri's slash namespace form.
 #[must_use]
 pub fn normalize_test_namespace(raw: &str) -> String {
     raw.trim().replace('.', "/")

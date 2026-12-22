@@ -1,14 +1,14 @@
 use actix_web::{App, HttpRequest, HttpResponse, HttpServer, web};
-use evento::dsl::dsl_parser::TestPlan;
-use evento::engine::compiler::Compiler;
-use evento::engine::config::StorageConfig;
-use evento::engine::context::VuContext;
-use evento::engine::manager::RunManager;
-use evento::engine::state::StepResult;
-use evento::engine::storage::SqlStore;
-use evento::mcp::server::McpBackend;
-use evento::metrics::RunSummary;
-use evento::profiles::{
+use atlasuri::dsl::dsl_parser::TestPlan;
+use atlasuri::engine::compiler::Compiler;
+use atlasuri::engine::config::StorageConfig;
+use atlasuri::engine::context::VuContext;
+use atlasuri::engine::manager::RunManager;
+use atlasuri::engine::state::StepResult;
+use atlasuri::engine::storage::SqlStore;
+use atlasuri::mcp::server::McpBackend;
+use atlasuri::metrics::RunSummary;
+use atlasuri::profiles::{
     AuthProfile, ConnectionProfile, ConnectionProtocol, EnforceSecret, OAuthTokenCache,
     ResolvedVariables, SecretString, SledProfileStore, TlsProfile, VariableProfile, VariableValue,
 };
@@ -212,7 +212,7 @@ scenario:
     let plan = TestPlan::from_yaml_str(&yaml).unwrap();
     let compiled = Compiler::compile(&plan).unwrap();
     let run_id = compiled.run_id.clone();
-    let scrubbed_plan = evento::engine::compiler::scrub_plan_for_storage(&compiled, &[]);
+    let scrubbed_plan = atlasuri::engine::compiler::scrub_plan_for_storage(&compiled, &[]);
     let scrubbed_plan_json = serde_json::to_string(&scrubbed_plan).unwrap();
     for secret in [
         "LIVE_QUERY_SECRET_999",
@@ -319,7 +319,7 @@ scenario:
     let mut vars = ResolvedVariables::default();
     vars.vars.insert(
         "api_tok".to_string(),
-        evento::profiles::ResolvedVariable {
+        atlasuri::profiles::ResolvedVariable {
             name: "api_tok".to_string(),
             value: VariableValue::String("VU_SHARED_SECRET_TOKEN_444".to_string()),
             env: "default".to_string(),
@@ -449,7 +449,7 @@ scenario:
 async fn test_mcp_run_and_stored_yaml_scrub_secrets_preserve_placeholders() {
     let (store, _dir) = make_store();
     let profile_store = Arc::new(SledProfileStore::new(Arc::clone(&store)).unwrap());
-    let limiter = Arc::new(evento::admin::server::RunLimiter::new(4, 100));
+    let limiter = Arc::new(atlasuri::admin::server::RunLimiter::new(4, 100));
 
     // Register a global secret variable
     profile_store
@@ -468,7 +468,7 @@ async fn test_mcp_run_and_stored_yaml_scrub_secrets_preserve_placeholders() {
     let backend = McpBackend::Embedded {
         store: Arc::clone(&store),
         profiles: Arc::clone(&profile_store),
-        testcases: Arc::new(evento::testcases::store::SledTestCaseStore::new(
+        testcases: Arc::new(atlasuri::testcases::store::SledTestCaseStore::new(
             Arc::clone(&store),
         )),
         limiter,

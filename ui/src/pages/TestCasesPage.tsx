@@ -135,7 +135,7 @@ function runStateVariant(
 }
 
 export function TestCasesPage({ onInspectRun, onOpenCompare, refreshSignal }: TestCasesPageProps) {
-  const [subTab, setSubTab] = usePreference('evento-testcases-tab', 'cases', oneOf('cases', 'suites', 'schedules'));
+  const [subTab, setSubTab] = usePreference('atlasuri-testcases-tab', 'cases', oneOf('cases', 'suites', 'schedules'));
   const [cases, setCases] = React.useState<TestCaseRecord[]>([]);
   const [suites, setSuites] = React.useState<SuiteRecord[]>([]);
   const [suiteRuns, setSuiteRuns] = React.useState<SuiteRunRecord[]>([]);
@@ -144,10 +144,10 @@ export function TestCasesPage({ onInspectRun, onOpenCompare, refreshSignal }: Te
   const [actionMsg, setActionMsg] = React.useState<string | null>(null);
 
   // Filters
-  const [searchFilter, setSearchFilter] = usePreference('evento-testcases-search', '', isText);
-  const [tagFilter, setTagFilter] = usePreference('evento-testcases-tag', '', isText);
-  const [storyFilter, setStoryFilter] = usePreference('evento-testcases-story', '', isText);
-  const [statusFilter, setStatusFilter] = usePreference<string>('evento-testcases-status', 'all', oneOf('all', 'active', 'draft', 'archived'));
+  const [searchFilter, setSearchFilter] = usePreference('atlasuri-testcases-search', '', isText);
+  const [tagFilter, setTagFilter] = usePreference('atlasuri-testcases-tag', '', isText);
+  const [storyFilter, setStoryFilter] = usePreference('atlasuri-testcases-story', '', isText);
+  const [statusFilter, setStatusFilter] = usePreference<string>('atlasuri-testcases-status', 'all', oneOf('all', 'active', 'draft', 'archived'));
 
   // Test case create/edit dialog
   const [tcDialogOpen, setTcDialogOpen] = React.useState(false);

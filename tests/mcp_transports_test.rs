@@ -9,14 +9,14 @@ use tokio::{
 
 fn initialize(id: Value) -> Value {
     json!({"jsonrpc":"2.0", "id":id, "method":"initialize", "params":{
-        "protocolVersion":"2025-06-18", "capabilities":{}, "clientInfo":{"name":"evento-test", "version":"1"}
+        "protocolVersion":"2025-06-18", "capabilities":{}, "clientInfo":{"name":"atlasuri-test", "version":"1"}
     }})
 }
 
 #[tokio::test]
 async fn stdio_handles_string_ids_and_keeps_stdout_clean() {
     let dir = tempdir().unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_evento"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_atlasuri"))
         .args(["mcp", "--transport", "stdio", "--data-dir"])
         .arg(dir.path())
         .stdin(Stdio::piped())
@@ -62,7 +62,7 @@ async fn http_initializes_lists_tools_and_checks_requests() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     drop(listener);
-    let mut child = Command::new(env!("CARGO_BIN_EXE_evento"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_atlasuri"))
         .args([
             "mcp",
             "--transport",

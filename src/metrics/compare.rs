@@ -2150,7 +2150,7 @@ pub fn render_comparison_markdown(report: &RunComparisonReport) -> String {
     let mut out = String::with_capacity(2048);
     let _ = writeln!(
         out,
-        "# Evento Comparison Report ({} — Verdict: `{}`)\n",
+        "# Atlasuri Comparison Report ({} — Verdict: `{}`)\n",
         report.kind.as_str(),
         report.overall_verdict
     );

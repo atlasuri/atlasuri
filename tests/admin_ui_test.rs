@@ -1,11 +1,11 @@
 use actix_web::{App, http::StatusCode, middleware::from_fn, test, web};
-use evento::admin::auth::{ServerAuthConfig, server_auth_middleware};
-use evento::admin::metrics::{PrometheusMetrics, http_metrics_middleware};
-use evento::admin::server::{
+use atlasuri::admin::auth::{ServerAuthConfig, server_auth_middleware};
+use atlasuri::admin::metrics::{PrometheusMetrics, http_metrics_middleware};
+use atlasuri::admin::server::{
     AppState, RunLimiter, SystemMetricSnapshot, SystemStatus, configure_admin_routes,
 };
-use evento::engine::config::StorageConfig;
-use evento::engine::storage::SqlStore;
+use atlasuri::engine::config::StorageConfig;
+use atlasuri::engine::storage::SqlStore;
 use scraper::{Html, Selector};
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -25,14 +25,14 @@ fn create_mock_state_with_auth(
         ..Default::default()
     };
     let store = Arc::new(SqlStore::new(&config).unwrap());
-    let profile_store = Arc::new(evento::profiles::SledProfileStore::new(store.clone()).unwrap());
-    let testcase_store = Arc::new(evento::testcases::store::SledTestCaseStore::new(
+    let profile_store = Arc::new(atlasuri::profiles::SledProfileStore::new(store.clone()).unwrap());
+    let testcase_store = Arc::new(atlasuri::testcases::store::SledTestCaseStore::new(
         store.clone(),
     ));
 
     let state = web::Data::new(AppState {
         status: Arc::new(RwLock::new(SystemStatus {
-            evento_core: "Active".to_string(),
+            atlasuri_core: "Active".to_string(),
             storage_backend: "sqlite".to_string(),
             storage_status: "Green".to_string(),
             cluster_mode: "standalone".to_string(),
@@ -47,7 +47,7 @@ fn create_mock_state_with_auth(
         })),
         metrics_history: Arc::new(RwLock::new(VecDeque::<SystemMetricSnapshot>::new())),
         feed_store: Arc::new(
-            evento::engine::feed_store::FeedStore::from_env(store.data_dir()).unwrap(),
+            atlasuri::engine::feed_store::FeedStore::from_env(store.data_dir()).unwrap(),
         ),
         store,
         profiles: profile_store,
@@ -58,9 +58,9 @@ fn create_mock_state_with_auth(
         retention_ttl: config.retention_ttl,
         retention_max_runs: config.retention_max_runs,
         distributed_dispatch: false,
-        run_runtime: evento::engine::manager::multi_thread_runtime_handle(),
-        live_stats_interval: evento::engine::config::LiveStatsInterval::OneMinute,
-        live_registry: Arc::new(evento::metrics::LiveRunRegistry::new()),
+        run_runtime: atlasuri::engine::manager::multi_thread_runtime_handle(),
+        live_stats_interval: atlasuri::engine::config::LiveStatsInterval::OneMinute,
+        live_registry: Arc::new(atlasuri::metrics::LiveRunRegistry::new()),
     });
     (state, temp)
 }
@@ -229,8 +229,8 @@ async fn replay_per_step_requests_overrides_reach_http_server_and_redact_secrets
                 }
                 buf.extend_from_slice(&chunk[..n]);
             }
-            let body = String::from_utf8_lossy(&buf[header_end..header_end + content_len])
-                .into_owned();
+            let body =
+                String::from_utf8_lossy(&buf[header_end..header_end + content_len]).into_owned();
             records.push((head.to_ascii_lowercase(), body));
             socket
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
@@ -334,9 +334,18 @@ scenario:
 
     // Replayed "first" step (records[2]) reflects all per-step overrides on the wire
     let (replayed_first_head, replayed_first_body) = &records[2];
-    assert!(replayed_first_head.contains("keep=2"), "{replayed_first_head}");
-    assert!(replayed_first_head.contains("added=yes"), "{replayed_first_head}");
-    assert!(!replayed_first_head.contains("drop_me="), "{replayed_first_head}");
+    assert!(
+        replayed_first_head.contains("keep=2"),
+        "{replayed_first_head}"
+    );
+    assert!(
+        replayed_first_head.contains("added=yes"),
+        "{replayed_first_head}"
+    );
+    assert!(
+        !replayed_first_head.contains("drop_me="),
+        "{replayed_first_head}"
+    );
     assert!(
         replayed_first_head.contains("accept: application/json"),
         "{replayed_first_head}"
@@ -345,12 +354,18 @@ scenario:
         replayed_first_head.contains("authorization: bearer super-secret-replay-token"),
         "{replayed_first_head}"
     );
-    assert!(!replayed_first_head.contains("x-drop:"), "{replayed_first_head}");
+    assert!(
+        !replayed_first_head.contains("x-drop:"),
+        "{replayed_first_head}"
+    );
     assert_eq!(replayed_first_body, r#"{"ok":true}"#);
 
     // Untouched "second" step (records[3]) remains completely unchanged
     let (replayed_second_head, replayed_second_body) = &records[3];
-    assert!(replayed_second_head.contains("x-second: stay"), "{replayed_second_head}");
+    assert!(
+        replayed_second_head.contains("x-second: stay"),
+        "{replayed_second_head}"
+    );
     assert_eq!(replayed_second_body, "orig-2");
 
     // Stored replay plan must redact the secret authorization header
@@ -500,7 +515,7 @@ async fn delete_environment_protects_default_and_scoped_profiles() {
 #[actix_web::test]
 async fn validation_diagnostics_match_mcp_and_rest() {
     let (state, _temp) = create_mock_state(10, 500);
-    let backend = evento::mcp::server::McpBackend::Embedded {
+    let backend = atlasuri::mcp::server::McpBackend::Embedded {
         store: state.store.clone(),
         profiles: state.profiles.clone(),
         testcases: state.testcases.clone(),
@@ -549,7 +564,7 @@ async fn rest_and_remote_mcp_forward_live_validation_options() {
     let handle = server.handle();
     tokio::spawn(server);
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let backend = evento::mcp::server::McpBackend::Remote {
+    let backend = atlasuri::mcp::server::McpBackend::Remote {
         server_url: format!("http://{addr}"),
         client,
     };
@@ -577,7 +592,7 @@ async fn rest_and_remote_mcp_forward_live_validation_options() {
 #[actix_web::test]
 async fn observe_warning_is_returned_on_validation_and_submission() {
     let (state, _temp) = create_mock_state(10, 500);
-    let backend = evento::mcp::server::McpBackend::Embedded {
+    let backend = atlasuri::mcp::server::McpBackend::Embedded {
         store: state.store.clone(),
         profiles: state.profiles.clone(),
         testcases: state.testcases.clone(),
@@ -683,7 +698,7 @@ async fn test_admin_ui_html_components() {
         .next()
         .map(|el| el.text().collect::<String>())
         .unwrap_or_default();
-    assert_eq!(title_text.trim(), "Evento Admin Dashboard");
+    assert_eq!(title_text.trim(), "Atlasuri Admin Dashboard");
 
     let root_sel = Selector::parse("#root").unwrap();
     assert!(
@@ -785,7 +800,7 @@ async fn test_admin_api_status() {
     let body = test::read_body(resp).await;
     let json: Value = serde_json::from_slice(&body).expect("Response is not valid JSON");
 
-    assert!(json.get("evento_core").is_some());
+    assert!(json.get("atlasuri_core").is_some());
     assert!(json.get("storage_backend").is_some());
     assert!(json.get("storage_status").is_some());
     assert!(json.get("sled_store").is_some());
@@ -1818,7 +1833,7 @@ scenario:
 
 #[actix_web::test]
 async fn test_admin_api_and_mcp_profiles_crud_conflict_validate_tls_and_env_replay() {
-    use evento::mcp::server::McpBackend;
+    use atlasuri::mcp::server::McpBackend;
     use std::collections::HashMap;
     use std::process::Command;
 
@@ -1918,7 +1933,7 @@ async fn test_admin_api_and_mcp_profiles_crud_conflict_validate_tls_and_env_repl
         .unwrap();
     assert_eq!(
         decrypted.spec,
-        evento::profiles::AuthProfile::Bearer {
+        atlasuri::profiles::AuthProfile::Bearer {
             token: "secret-token-xyz".to_string()
         }
     );
@@ -2306,7 +2321,7 @@ async fn test_server_auth_static_bearer_and_oidc_jwks_route_matrix() {
     let auth_oidc = ServerAuthConfig::from_env_and_cli(
         None,
         Some(issuer.clone()),
-        Some("evento-api".to_string()),
+        Some("atlasuri-api".to_string()),
     )
     .unwrap();
     let (state_oidc, _tmp_oidc) = create_mock_state_with_auth(10, 100, auth_oidc);
@@ -2319,7 +2334,7 @@ async fn test_server_auth_static_bearer_and_oidc_jwks_route_matrix() {
     )
     .await;
 
-    let jwt_valid = sign_jwt("kid-1", &key1, &issuer, "evento-api", 300);
+    let jwt_valid = sign_jwt("kid-1", &key1, &issuer, "atlasuri-api", 300);
     let resp_ok = test::call_service(
         &app_oidc,
         test::TestRequest::get()
@@ -2330,7 +2345,7 @@ async fn test_server_auth_static_bearer_and_oidc_jwks_route_matrix() {
     .await;
     assert_eq!(resp_ok.status(), StatusCode::OK);
 
-    let jwt_expired = sign_jwt("kid-1", &key1, &issuer, "evento-api", -60);
+    let jwt_expired = sign_jwt("kid-1", &key1, &issuer, "atlasuri-api", -60);
     let resp_exp = test::call_service(
         &app_oidc,
         test::TestRequest::get()
@@ -2354,7 +2369,7 @@ async fn test_server_auth_static_bearer_and_oidc_jwks_route_matrix() {
 
     // Rotate JWK to kid-2
     *jwks_state.write().unwrap() = serde_json::json!({ "keys": [make_jwk("kid-2", &key2)] });
-    let jwt_rotated = sign_jwt("kid-2", &key2, &issuer, "evento-api", 300);
+    let jwt_rotated = sign_jwt("kid-2", &key2, &issuer, "atlasuri-api", 300);
     let resp_rot = test::call_service(
         &app_oidc,
         test::TestRequest::get()
@@ -2370,7 +2385,7 @@ async fn test_server_auth_static_bearer_and_oidc_jwks_route_matrix() {
 
 #[actix_web::test]
 async fn test_mcp_sse_auth_proxy_rejects_unauth_and_streams_valid_bearer() {
-    use evento::mcp::server::{McpBackend, McpServer, McpTransport};
+    use atlasuri::mcp::server::{McpBackend, McpServer, McpTransport};
     use futures_util::StreamExt as _;
     use std::net::TcpListener;
 
@@ -2403,7 +2418,7 @@ async fn test_mcp_sse_auth_proxy_rejects_unauth_and_streams_valid_bearer() {
         let _ = server.start().await;
     });
 
-    let client = evento::admin::auth::build_http_client_with_bearer(None).unwrap();
+    let client = atlasuri::admin::auth::build_http_client_with_bearer(None).unwrap();
     let sse_url = format!("http://127.0.0.1:{mcp_port}/sse");
 
     // Wait for proxy port to accept connections
@@ -2430,7 +2445,7 @@ async fn test_mcp_sse_auth_proxy_rejects_unauth_and_streams_valid_bearer() {
     assert_eq!(bad_msg_resp.status().as_u16(), 401);
 
     let authed_client =
-        evento::admin::auth::build_http_client_with_bearer(Some("mcp-secret-tok")).unwrap();
+        atlasuri::admin::auth::build_http_client_with_bearer(Some("mcp-secret-tok")).unwrap();
     let stream_resp = authed_client.get(&sse_url).send().await.unwrap();
     assert_eq!(stream_resp.status().as_u16(), 200);
     let ct = stream_resp
@@ -2457,8 +2472,8 @@ async fn test_mcp_sse_auth_proxy_rejects_unauth_and_streams_valid_bearer() {
 
 #[actix_web::test]
 async fn test_runs_pagination_filtering_and_backwards_compat() {
+    use atlasuri::mcp::server::McpBackend;
     use chrono::Utc;
-    use evento::mcp::server::McpBackend;
     use std::collections::HashMap;
 
     let (state, _tmp) = create_mock_state(10, 100);
@@ -2592,8 +2607,8 @@ async fn test_runs_pagination_filtering_and_backwards_compat() {
 
 #[actix_web::test]
 async fn test_retention_prune_endpoint_protects_active_runs_and_profiles() {
+    use atlasuri::profiles::AuthProfile;
     use chrono::Utc;
-    use evento::profiles::AuthProfile;
 
     let (state, _tmp) = create_mock_state(10, 100);
     let now = Utc::now();
@@ -2766,23 +2781,23 @@ scenario:
     assert_eq!(ct, "text/plain; version=0.0.4; charset=utf-8");
 
     let text = String::from_utf8(test::read_body(metrics_resp).await.to_vec()).unwrap();
-    assert!(text.contains("evento_active_runs 0"));
-    assert!(text.contains("evento_max_concurrent_runs 10"));
-    assert!(text.contains("evento_max_active_vus 100"));
+    assert!(text.contains("atlasuri_active_runs 0"));
+    assert!(text.contains("atlasuri_max_concurrent_runs 10"));
+    assert!(text.contains("atlasuri_max_active_vus 100"));
     assert!(text.contains(
-        "evento_runs_total{state=\"completed\",namespace=\"prom/orders/ok\",env=\"dev\"} 1"
+        "atlasuri_runs_total{state=\"completed\",namespace=\"prom/orders/ok\",env=\"dev\"} 1"
     ));
     assert!(text.contains(
-        "evento_steps_total{protocol=\"https\",status=\"success\",namespace=\"prom/orders/ok\",step=\"step_ok\",env=\"dev\"} 1"
+        "atlasuri_steps_total{protocol=\"https\",status=\"success\",namespace=\"prom/orders/ok\",step=\"step_ok\",env=\"dev\"} 1"
     ));
     assert!(text.contains(
-        "evento_step_duration_seconds_count{protocol=\"https\",namespace=\"prom/orders/ok\",step=\"step_ok\",env=\"dev\"} 1"
+        "atlasuri_step_duration_seconds_count{protocol=\"https\",namespace=\"prom/orders/ok\",step=\"step_ok\",env=\"dev\"} 1"
     ));
     assert!(
-        text.contains("evento_http_requests_total{route=\"/api/v1/tests/run\",status=\"202\"} 1")
+        text.contains("atlasuri_http_requests_total{route=\"/api/v1/tests/run\",status=\"202\"} 1")
     );
-    assert!(text.contains("evento_retention_pruned_runs_total 1"));
-    assert!(text.contains("evento_sled_runs_stored 0"));
+    assert!(text.contains("atlasuri_retention_pruned_runs_total 1"));
+    assert!(text.contains("atlasuri_sled_runs_stored 0"));
     assert!(
         !text.contains("run_id="),
         "high-cardinality run_id must not appear in metrics"
@@ -2865,11 +2880,11 @@ scenario:
         let metrics_resp =
             test::call_service(&app, test::TestRequest::get().uri("/metrics").to_request()).await;
         let text = String::from_utf8(test::read_body(metrics_resp).await.to_vec()).unwrap();
-        if text.contains("evento_active_runs 1")
+        if text.contains("atlasuri_active_runs 1")
             && (text.contains(
-                "evento_steps_total{protocol=\"http\",status=\"success\",namespace=\"prom/live/loop_test\",step=\"fetch_item\",env=\"stage\"} 1",
+                "atlasuri_steps_total{protocol=\"http\",status=\"success\",namespace=\"prom/live/loop_test\",step=\"fetch_item\",env=\"stage\"} 1",
             ) || text.contains(
-                "evento_steps_total{protocol=\"http\",status=\"success\",namespace=\"prom/live/loop_test\",step=\"fetch_item\",env=\"stage\"} 2",
+                "atlasuri_steps_total{protocol=\"http\",status=\"success\",namespace=\"prom/live/loop_test\",step=\"fetch_item\",env=\"stage\"} 2",
             ))
         {
             saw_mid_run_step = true;
@@ -2948,31 +2963,31 @@ scenario:
 
     assert!(
         text.contains(
-            "evento_steps_total{protocol=\"http\",status=\"success\",namespace=\"prom/live/loop_test\",step=\"fetch_item\",env=\"stage\"} 3"
+            "atlasuri_steps_total{protocol=\"http\",status=\"success\",namespace=\"prom/live/loop_test\",step=\"fetch_item\",env=\"stage\"} 3"
         ),
         "metrics:\n{text}"
     );
     assert!(
         text.contains(
-            "evento_step_duration_seconds_count{protocol=\"http\",namespace=\"prom/live/loop_test\",step=\"fetch_item\",env=\"stage\"} 3"
+            "atlasuri_step_duration_seconds_count{protocol=\"http\",namespace=\"prom/live/loop_test\",step=\"fetch_item\",env=\"stage\"} 3"
         ),
         "metrics:\n{text}"
     );
     assert!(
         text.contains(
-            "evento_steps_total{protocol=\"delay\",status=\"success\",namespace=\"prom/live/loop_test\",step=\"pause_between\",env=\"stage\"} 3"
+            "atlasuri_steps_total{protocol=\"delay\",status=\"success\",namespace=\"prom/live/loop_test\",step=\"pause_between\",env=\"stage\"} 3"
         ),
         "metrics:\n{text}"
     );
     assert!(
         text.contains(
-            "evento_steps_total{protocol=\"http\",status=\"failed\",namespace=\"prom/live/fail_test\",step=\"fail_probe\",env=\"stage\"} 1"
+            "atlasuri_steps_total{protocol=\"http\",status=\"failed\",namespace=\"prom/live/fail_test\",step=\"fail_probe\",env=\"stage\"} 1"
         ),
         "metrics:\n{text}"
     );
     assert!(
         text.contains(
-            "evento_runs_total{state=\"failed\",namespace=\"prom/live/fail_test\",env=\"stage\"} 1"
+            "atlasuri_runs_total{state=\"failed\",namespace=\"prom/live/fail_test\",env=\"stage\"} 1"
         ),
         "metrics:\n{text}"
     );
@@ -2990,7 +3005,7 @@ scenario:
 
 #[actix_web::test]
 async fn test_scoped_global_variables_rest_crud_validate_and_security() {
-    use evento::profiles::REDACTED_SENTINEL;
+    use atlasuri::profiles::REDACTED_SENTINEL;
 
     let (state, _temp) = create_mock_state(10, 500);
     let app = test::init_service(
@@ -3198,8 +3213,8 @@ scenario:
 #[actix_web::test]
 async fn test_scoped_global_variables_live_wire_replay_mcp_and_cli() {
     use actix_web::{HttpRequest, HttpResponse, HttpServer};
-    use evento::mcp::server::McpBackend;
-    use evento::profiles::FileProfileLoader;
+    use atlasuri::mcp::server::McpBackend;
+    use atlasuri::profiles::FileProfileLoader;
     use std::collections::HashMap;
     use std::net::TcpListener;
     use std::sync::Mutex;
@@ -3605,7 +3620,7 @@ scenario:
     assert_eq!(mcp_delete["deleted"], true);
 
     // 6. CLI binary end-to-end smoke test (profiles CRUD + validate + run with --profiles & --env)
-    let bin = env!("CARGO_BIN_EXE_evento");
+    let bin = env!("CARGO_BIN_EXE_atlasuri");
     let cli_dir = tempdir().unwrap();
     let cli_data = cli_dir.path().join("data");
 
@@ -3770,8 +3785,8 @@ scenario:
 #[actix_web::test]
 async fn test_mcp_dedicated_variable_tools_embedded_and_remote_live_wire() {
     use actix_web::HttpServer;
-    use evento::mcp::server::{McpBackend, profile_and_variable_tool_definitions};
-    use evento::profiles::REDACTED_SENTINEL;
+    use atlasuri::mcp::server::{McpBackend, profile_and_variable_tool_definitions};
+    use atlasuri::profiles::REDACTED_SENTINEL;
     use std::collections::HashMap;
     use std::net::TcpListener;
 

@@ -1,10 +1,10 @@
 use actix_web::{App, HttpRequest, HttpResponse, HttpServer, web};
-use evento::dsl::dsl_parser::TestPlan;
-use evento::engine::compiler::Compiler;
-use evento::engine::config::StorageConfig;
-use evento::engine::manager::RunManager;
-use evento::engine::state::{RunState, StepResult, StepStatus};
-use evento::engine::storage::SqlStore;
+use atlasuri::dsl::dsl_parser::TestPlan;
+use atlasuri::engine::compiler::Compiler;
+use atlasuri::engine::config::StorageConfig;
+use atlasuri::engine::manager::RunManager;
+use atlasuri::engine::state::{RunState, StepResult, StepStatus};
+use atlasuri::engine::storage::SqlStore;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::net::TcpListener;
@@ -261,7 +261,7 @@ async fn run_recipe(
 async fn run_recipe_with_summary(
     relative_path: &str,
     httpbin_base: Option<&str>,
-) -> (RunState, Vec<StepResult>, evento::metrics::RunSummary) {
+) -> (RunState, Vec<StepResult>, atlasuri::metrics::RunSummary) {
     let mut rewrites: Vec<(&str, &str)> = Vec::new();
     if let Some(base) = httpbin_base {
         rewrites.push(("http://localhost:8082", base));
@@ -284,7 +284,7 @@ async fn run_recipe_inner(
 ) -> (
     RunState,
     Vec<StepResult>,
-    evento::metrics::RunSummary,
+    atlasuri::metrics::RunSummary,
     HashMap<String, String>,
 ) {
     let path = repo_root().join(relative_path);
@@ -322,7 +322,7 @@ async fn run_recipe_inner(
         .collect();
     results.sort_by_key(|r| (r.executed_at, r.vu_id, r.iteration, r.retry_attempt));
 
-    let summary: evento::metrics::RunSummary = store
+    let summary: atlasuri::metrics::RunSummary = store
         .get_run_summary(&run_id)
         .unwrap()
         .and_then(|s| serde_json::from_str(&s).ok())
@@ -331,7 +331,7 @@ async fn run_recipe_inner(
                 .get_run_meta(&run_id)
                 .unwrap()
                 .and_then(|m| serde_json::from_str(&m).ok());
-            evento::metrics::summarize_results_with_meta(&results, meta.as_ref())
+            atlasuri::metrics::summarize_results_with_meta(&results, meta.as_ref())
         });
 
     let task_names: HashMap<String, String> = plan
@@ -366,9 +366,9 @@ fn assert_all_steps_succeeded(recipe: &str, state: &RunState, results: &[StepRes
 
 #[test]
 fn cookbook_all_recipes_validate_strictly() {
-    use evento::dsl::globals::inspect_yaml_header;
-    use evento::engine::compiler::validate_profile_references_with_vars;
-    use evento::profiles::{CompositeSecretResolver, FileProfileLoader, ProfileRegistry};
+    use atlasuri::dsl::globals::inspect_yaml_header;
+    use atlasuri::engine::compiler::validate_profile_references_with_vars;
+    use atlasuri::profiles::{CompositeSecretResolver, FileProfileLoader, ProfileRegistry};
 
     let recipes_dir = repo_root().join("cookbook/recipes");
     let yaml_files = collect_yaml_files(&recipes_dir);
@@ -3427,7 +3427,7 @@ async fn cookbook_chapter_06_recipes_execute_and_assert() {
         &state,
         &results,
     );
-    assert!(evento::engine::grpc::descriptor_cache_len() >= 1);
+    assert!(atlasuri::engine::grpc::descriptor_cache_len() >= 1);
     let stream_confirm = results
         .iter()
         .find(|r| r.step_name == "confirm_streaming_results")
@@ -4257,7 +4257,7 @@ async fn cookbook_chapter_08_recipes_and_module_contracts() {
     // Verify standalone ModuleDefinition fixture parses cleanly under strict schema
     let mod_yaml =
         std::fs::read_to_string(repo_root().join("cookbook/modules/auth_flow.yaml")).unwrap();
-    let mod_def = evento::dsl::dsl_parser::ModuleDefinition::from_yaml_str(&mod_yaml).unwrap();
+    let mod_def = atlasuri::dsl::dsl_parser::ModuleDefinition::from_yaml_str(&mod_yaml).unwrap();
     assert_eq!(mod_def.module, "auth_flow");
     assert_eq!(mod_def.inputs.as_ref().unwrap().len(), 2);
     assert_eq!(mod_def.outputs.as_ref().unwrap().len(), 2);
@@ -4334,7 +4334,7 @@ async fn cookbook_chapter_09_guardrails_and_negative_fixtures() {
     );
 
     let bad_mod_yaml = "module: bad_mod\nunknown_mod_field: true\nscenario: []\n";
-    assert!(evento::dsl::dsl_parser::ModuleDefinition::from_yaml_str(bad_mod_yaml).is_err());
+    assert!(atlasuri::dsl::dsl_parser::ModuleDefinition::from_yaml_str(bad_mod_yaml).is_err());
 
     // Part B: 5 runnable runtime-guardrail recipes under cookbook/recipes/09_negative_guardrails/
     // 1. Strict unresolved variable aborts on attempt 1 (zero retries) -> on_failure
@@ -4546,7 +4546,7 @@ scenario:
 
 #[tokio::test]
 async fn cookbook_chapter_10_profiles_recipes_execute_and_assert() {
-    use evento::profiles::{
+    use atlasuri::profiles::{
         AuthProfile, ConnectionProfile, ConnectionProtocol, HttpCookieMode, OAuth2AuthMethod,
         PoolConfig, ProfileRegistry, SledProfileStore,
     };
@@ -5039,7 +5039,7 @@ async fn cookbook_chapter_10_profiles_recipes_execute_and_assert() {
     let fixture = "cookbook/recipes/10_profiles/08_probe_connections.yaml";
     let yaml = std::fs::read_to_string(repo_root().join(fixture)).unwrap();
     let report =
-        evento::engine::probe::validate_plan(&yaml, None, &reg, None, true, Some("3s")).await;
+        atlasuri::engine::probe::validate_plan(&yaml, None, &reg, None, true, Some("3s")).await;
     assert_eq!(report["valid"], true, "{report}");
     let probes = report["probes"].as_array().unwrap();
     assert_eq!(probes.len(), 2);
@@ -5130,12 +5130,12 @@ async fn cookbook_chapter_10_profiles_recipes_execute_and_assert() {
         "PoolManager must cap HTTP concurrency at <= 2 (observed peak {})",
         peak_in_flight.load(Ordering::SeqCst)
     );
-    let summary5: evento::metrics::RunSummary = store
+    let summary5: atlasuri::metrics::RunSummary = store
         .list_runs()
         .unwrap()
         .into_iter()
         .filter_map(|id| store.get_run_summary(&id).ok().flatten())
-        .filter_map(|raw| serde_json::from_str::<evento::metrics::RunSummary>(&raw).ok())
+        .filter_map(|raw| serde_json::from_str::<atlasuri::metrics::RunSummary>(&raw).ok())
         .find(|s| s.vu_stats.len() == 6 && s.passed_steps == 12)
         .expect("Expected persisted RunSummary with 6 VUs and 12 passed steps for recipe 10.5");
     assert_eq!(summary5.passed_steps, 12);
@@ -5206,8 +5206,8 @@ async fn cookbook_chapter_10_profiles_recipes_execute_and_assert() {
 
 #[tokio::test]
 async fn cookbook_chapter_10_profile_guardrails() {
-    use evento::engine::compiler::validate_profile_references;
-    use evento::profiles::{
+    use atlasuri::engine::compiler::validate_profile_references;
+    use atlasuri::profiles::{
         AuthProfile, ConnectionProfile, ConnectionProtocol, ProfileError, ProfileKind,
         ProfileRegistry, SledProfileStore, TlsProfile,
     };
@@ -5331,9 +5331,9 @@ scenario:
 #[tokio::test]
 async fn cookbook_chapter_11_global_variables_execute_and_assert() {
     use actix_web::{App, HttpRequest, HttpResponse, HttpServer, web};
-    use evento::engine::compiler::{prepare_execution_plan, scrub_plan_for_storage};
-    use evento::engine::state::RunOperationalStats;
-    use evento::profiles::{
+    use atlasuri::engine::compiler::{prepare_execution_plan, scrub_plan_for_storage};
+    use atlasuri::engine::state::RunOperationalStats;
+    use atlasuri::profiles::{
         FileProfileLoader, ProfileRegistry, SledProfileStore, VariableProfile, VariableValue,
     };
     use std::collections::HashMap;
@@ -5581,10 +5581,10 @@ async fn cookbook_chapter_11_global_variables_execute_and_assert() {
 
 #[tokio::test]
 async fn cookbook_chapter_11_global_variables_guardrails() {
-    use evento::dsl::dsl_parser::TestPlan;
-    use evento::dsl::globals::{inspect_yaml_header, resolve_yaml_globals};
-    use evento::engine::compiler::prepare_execution_plan;
-    use evento::profiles::{
+    use atlasuri::dsl::dsl_parser::TestPlan;
+    use atlasuri::dsl::globals::{inspect_yaml_header, resolve_yaml_globals};
+    use atlasuri::engine::compiler::prepare_execution_plan;
+    use atlasuri::profiles::{
         CompositeSecretResolver, FileProfileLoader, MAX_VARIABLE_DEPTH, ProfileRegistry,
         ResolvedVariable, ResolvedVariables, VariableValue,
     };

@@ -8,7 +8,7 @@
 //! `FeistelPermutation` provides a fast keyed pseudorandom permutation from a small family rather
 //! than a uniform sample over all `N!` permutations or cryptographic cipher. Use it for
 //! deterministic load-test feed scheduling, never for statistical or cryptographic applications.
-//! Changing Evento versions or algorithms can change the row selection for a given `seed`.
+//! Changing Atlasuri versions or algorithms can change the row selection for a given `seed`.
 
 use crate::engine::data_source::SamplingMode;
 use anyhow::{Result, bail};

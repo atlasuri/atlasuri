@@ -1,6 +1,6 @@
 #[path = "support/cert.rs"]
 mod cert;
-use evento::{
+use atlasuri::{
     dsl::dsl_parser::TestPlan,
     engine::{
         compiler::Compiler,
@@ -51,7 +51,7 @@ async fn start_server(
     let key = rustls_pemfile::private_key(&mut std::io::Cursor::new(key_bytes))
         .unwrap()
         .unwrap();
-    evento::telemetry::ensure_rustls_crypto_provider();
+    atlasuri::telemetry::ensure_rustls_crypto_provider();
     let builder = rustls::ServerConfig::builder();
     let builder = if require_client {
         let mut roots = rustls::RootCertStore::empty();
@@ -144,7 +144,7 @@ scenario:
 "#;
     let plan = Compiler::compile(&TestPlan::from_yaml_str(yaml).unwrap()).unwrap();
     let report =
-        evento::engine::probe::validate_plan(yaml, None, &registry, None, true, None).await;
+        atlasuri::engine::probe::validate_plan(yaml, None, &registry, None, true, None).await;
     assert_eq!(report["probes"].as_array().unwrap().len(), 1);
     assert!(!report.to_string().contains("test-password"));
     let id = plan.run_id.clone();

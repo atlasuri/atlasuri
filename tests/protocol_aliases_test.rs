@@ -1,9 +1,11 @@
-use evento::dsl::dsl_parser::TestPlan;
-use evento::engine::compiler::{Compiler, validate_profile_references};
-use evento::engine::data_source::{
+use atlasuri::dsl::dsl_parser::TestPlan;
+use atlasuri::engine::compiler::{Compiler, validate_profile_references};
+use atlasuri::engine::data_source::{
     OnExhausted, effective_exhaustion_policy, validate_data_sources,
 };
-use evento::profiles::{ConnectionProfile, ConnectionProtocol, FileProfileLoader, ProfileRegistry};
+use atlasuri::profiles::{
+    ConnectionProfile, ConnectionProtocol, FileProfileLoader, ProfileRegistry,
+};
 use std::sync::Arc;
 
 #[test]
@@ -98,14 +100,14 @@ fn https_connection_alias_uses_http_profile_validation_and_serialization() {
 }
 
 #[tokio::test]
-#[ignore = "requires EVENTO_TEST_POSTGRES_URL for a live PostgreSQL server"]
+#[ignore = "requires ATLASURI_TEST_POSTGRES_URL for a live PostgreSQL server"]
 async fn postgres_source_reads_live_rows_with_both_connection_forms() {
-    use evento::engine::config::StorageConfig;
-    use evento::engine::manager::RunManager;
-    use evento::engine::state::{RunState, StepResult, StepStatus};
-    use evento::engine::storage::SqlStore;
+    use atlasuri::engine::config::StorageConfig;
+    use atlasuri::engine::manager::RunManager;
+    use atlasuri::engine::state::{RunState, StepResult, StepStatus};
+    use atlasuri::engine::storage::SqlStore;
 
-    let url = std::env::var("EVENTO_TEST_POSTGRES_URL").unwrap();
+    let url = std::env::var("ATLASURI_TEST_POSTGRES_URL").unwrap();
     let profile_yaml = format!(
         "environments:\n  default:\n    connections:\n      analytics:\n        protocol: postgres\n        url: '{url}'\n"
     );

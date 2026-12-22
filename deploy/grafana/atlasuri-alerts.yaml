@@ -1,0 +1,43 @@
+groups:
+  - name: atlasuri-data-feeds
+    rules:
+      - alert: AtlasuriDataFeedLeaseLatencyHigh
+        expr: >
+          histogram_quantile(
+            0.95,
+            sum by (le, backend) (rate(atlasuri_data_feed_lease_duration_seconds_bucket[5m]))
+          ) > 0.25
+        for: 3m
+        labels:
+          severity: warning
+          component: data_feeds
+        annotations:
+          summary: "Atlasuri data feed DB lease p95 latency > 250ms ({{ $labels.backend }})"
+          description: "Atomic LeaseDataBatch cursor updates are exceeding 250ms p95; increase lease_batch_size or inspect DB contention."
+
+      - alert: AtlasuriDataFeedWorkerCacheHitRatioLow
+        expr: >
+          (
+            sum(rate(atlasuri_data_feed_cache_requests_total{result=~"hit_shared|hit_local"}[5m]))
+            /
+            clamp_min(sum(rate(atlasuri_data_feed_cache_requests_total[5m])), 1e-9)
+          ) < 0.70
+          and sum(rate(atlasuri_data_feed_cache_requests_total[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+          component: worker_cache
+        annotations:
+          summary: "Atlasuri worker data feed cache hit ratio below 70%"
+          description: "Workers are frequently missing local/shared caches and streaming blobs over gRPC; verify ATLASURI_SHARED_FEEDS_DIR or worker cache persistence."
+
+      - alert: AtlasuriDataFeedHighStreamEgress
+        expr: >
+          sum(rate(atlasuri_data_feed_stream_bytes_total{direction="tx"}[5m])) > 104857600
+        for: 5m
+        labels:
+          severity: warning
+          component: manager_grpc
+        annotations:
+          summary: "Atlasuri Manager gRPC data feed egress > 100 MiB/s"
+          description: "High StreamDataSource network egress detected; consider mounting a ReadOnlyMany/RWX shared PVC at ATLASURI_SHARED_FEEDS_DIR on workers."

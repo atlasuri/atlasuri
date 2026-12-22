@@ -1,4 +1,6 @@
-# <img src="./evento-asset-library/assets/icons/adaptive/yaml-dsl.svg" width="26" height="26" alt="eDSL Cookbook" /> evento eDSL Cookbook
+# <img src="./atlasuri-asset-library/assets/icons/adaptive/yaml-dsl.svg" width="26" height="26" alt="eDSL Cookbook" /> atlasuri eDSL Cookbook
+
+The built-in `atl` command accepts the same options as `atlasuri` in every CLI example.
 
 > **Audience:** Autonomous AI Agents (via MCP / CLI / REST) and Software / QA / SRE Engineers.  
 > **Status:** Complete Verified Library — **12 Chapters** (`101` Runnable Recipes + `1` Module Schema Fixture + `9` Negative Compile/Schema/Guardrail Fixtures + `2` Profiles References across Chapters 1–12).
@@ -9,7 +11,7 @@
 
 ## Why This Cookbook Exists
 
-The [eDSL Specification](./DSL_SPECIFICATION.md) is the authoritative RFC for syntax and semantics, including both implemented capabilities and planned future extensions. However, when an **AI automation agent** or **new engineer** writes an `evento` script from scratch, reading a reference specification alone is not enough — real-world failures almost always happen at the **intersections** of features (for example: `strict_variables` combined with Rhai scripts, `mock_strategy: required` combined with pure script steps, `poll` + `until` combined with stateful `mock.responses`, or `data_sources` combined with `duration` vs multi-VU batches).
+The [eDSL Specification](./DSL_SPECIFICATION.md) is the authoritative RFC for syntax and semantics, including both implemented capabilities and planned future extensions. However, when an **AI automation agent** or **new engineer** writes an `atlasuri` script from scratch, reading a reference specification alone is not enough — real-world failures almost always happen at the **intersections** of features (for example: `strict_variables` combined with Rhai scripts, `mock_strategy: required` combined with pure script steps, `poll` + `until` combined with stateful `mock.responses`, or `data_sources` combined with `duration` vs multi-VU batches).
 
 This Cookbook is both:
 1. **A self-explanatory, layered user guide** (`docs/cookbook/*.md`) that builds from a single request to complex distributed flows.
@@ -27,8 +29,8 @@ This Cookbook is both:
 
 Every recipe promoted from `Planned` to `Verified` in this Cookbook MUST satisfy all four guarantees:
 
-1. **Schema-Valid:** Passes `evento validate` (zero unknown-key or compiler warnings).
-2. **Engine-Executed:** Runs end-to-end against the live `evento` runtime (backed by an automated test in [`tests/cookbook_test.rs`](./tests/cookbook_test.rs)).
+1. **Schema-Valid:** Passes `atlasuri validate` (zero unknown-key or compiler warnings).
+2. **Engine-Executed:** Runs end-to-end against the live `atlasuri` runtime (backed by an automated test in [`tests/cookbook_test.rs`](./tests/cookbook_test.rs)).
 3. **Strict-Safe:** Explicitly states compatibility with `config.strict_variables: true` and `mock_strategy: required | auto | disabled`.
 4. **Telemetry-Documented:** Documents exact `RunState`, `StepStatus`, `context_after`, and `RunSummary` expectations so agents know how to assert success.
 
@@ -49,8 +51,8 @@ Before authoring or modifying any eDSL plan, verify these high-impact rules:
 | 7 | **Bound every `poll` step** | `poll` requires `interval` (`>= 100ms`), `within`, `max_attempts >= 1`, and non-empty `until`. |
 | 8 | **Mock vs Script steps** | Under `mock_strategy: required`, network/protocol steps MUST have a `mock:` block; pure `protocol: script` steps and `delay` steps are exempt. `mock.behavior.latency` accepts a string (`"20ms"`) or `{ distribution, ... }`. |
 | 9 | **Duration vs Timeout** | `config.duration` is steady-state load looping; `config.timeout` is the hard wall-clock ceiling. If both are set, `timeout` MUST be `>= ramp_up + duration`. |
-| 10 | **Validate before running** | Always run `evento validate --plan <file>` (or MCP `validate_dsl`) before `evento run` / `run_test` to catch schema, regex, and graph errors in milliseconds. |
-| 11 | **Validate profiles & TLS before running** | When scripts use `connection`, `auth_profile`, or `tls_profile`, pass `--profiles <file> --env <env>` (or configure server Sled profiles) and verify certs with `evento profiles validate-tls`. |
+| 10 | **Validate before running** | Always run `atlasuri validate --plan <file>` (or MCP `validate_dsl`) before `atlasuri run` / `run_test` to catch schema, regex, and graph errors in milliseconds. |
+| 11 | **Validate profiles & TLS before running** | When scripts use `connection`, `auth_profile`, or `tls_profile`, pass `--profiles <file> --env <env>` (or configure server Sled profiles) and verify certs with `atlasuri profiles validate-tls`. |
 
 ---
 
@@ -228,7 +230,7 @@ When its required payload is absent, `response.ok` is false and the step fails.
 A successful response with an empty JSON object counts as a payload.
 
 This complete scenario demonstrates a missing required payload.
-Save it as `missing-response.yaml` and run it with `evento run --plan missing-response.yaml`.
+Save it as `missing-response.yaml` and run it with `atlasuri run --plan missing-response.yaml`.
 
 ```yaml
 test: cookbook.response.required-payload
@@ -364,7 +366,7 @@ See Chapter 9 for startup environment checks and validation examples.
 4. Select **Delete Environment**.
 5. Confirm deletion.
 
-Evento selects `default` after deletion. The `default` environment is protected.
+Atlasuri selects `default` after deletion. The `default` environment is protected.
 `DELETE /api/v1/environments/{env}` returns HTTP 409 while the environment holds any profiles or variables.
 An empty environment has no stored profile rows. The API returns HTTP 204 for an empty namespace.
 
@@ -417,12 +419,12 @@ The `default` environment supplies `shared_audit`.
 CAUTION — The probe requests a token and sends authenticated HEAD requests to both services.
 
 1. Configure the endpoints and credentials in a local copy of [the sample profiles](./cookbook/data/profiles.sample.yml).
-2. Set `DEV_OAUTH_SECRET` and `EVENTO_ADMIN_API_KEY` in the process environment.
+2. Set `DEV_OAUTH_SECRET` and `ATLASURI_ADMIN_API_KEY` in the process environment.
 3. Set the certificate paths to match your services.
 4. Run the following command from the repository root.
 
 ```sh
-evento validate --plan cookbook/recipes/10_profiles/08_probe_connections.yaml \
+atlasuri validate --plan cookbook/recipes/10_profiles/08_probe_connections.yaml \
   --profiles profiles.yaml --probe --probe-timeout 3s
 ```
 
@@ -440,13 +442,13 @@ Both accounts are in Azure resource group `cptest`. Use the check that matches t
 
 | Account | Check | Observed result |
 |---|---|---|
-| `evento` (Cassandra API) | Run `evento validate --probe` with a Cassandra connection, credentials, and TLS profile. | Certificate verification and authentication passed. The Cassandra session opened in 1,669 ms. |
-| `evento1` (NoSQL API) | Run the #64 HTTP probe against `https://evento1.documents.azure.com:443/` without credentials. | HTTPS certificate verification passed. HEAD returned 401, so Evento reported a failed probe. |
+| `evento` (Cassandra API) | Run `atlasuri validate --probe` with a Cassandra connection, credentials, and TLS profile. | Certificate verification and authentication passed. The Cassandra session opened in 1,669 ms. |
+| `evento1` (NoSQL API) | Run the #64 HTTP probe against `https://evento1.documents.azure.com:443/` without credentials. | HTTPS certificate verification passed. HEAD returned 401, so Atlasuri reported a failed probe. |
 | `evento1` (NoSQL API) | Run the authenticated #64 probe with `protocol: cosmosdb.nosql`. | The certificate-verified database list request returned HTTP 200. An invalid key returned HTTP 401. |
 
 The Cassandra probe opens a native session on port 10350.
 The NoSQL probe sends an account-key signed `GET /dbs` over HTTPS on port 443.
-An empty database list passes. Evento reports the HTTP status without returning database names.
+An empty database list passes. Atlasuri reports the HTTP status without returning database names.
 
 1. Save this validation plan as `cosmos-nosql.yaml`.
 
@@ -468,14 +470,14 @@ environments:
     auth_profiles:
       cosmos_account_key:
         type: bearer
-        token: env://EVENTO_COSMOS_ACCOUNT_KEY
+        token: env://ATLASURI_COSMOS_ACCOUNT_KEY
 ```
 
-3. Set `EVENTO_COSMOS_ACCOUNT_KEY` from your secret store.
-4. Run `evento validate --probe --plan cosmos-nosql.yaml --profiles cosmos-profiles.yaml`.
+3. Set `ATLASURI_COSMOS_ACCOUNT_KEY` from your secret store.
+4. Run `atlasuri validate --probe --plan cosmos-nosql.yaml --profiles cosmos-profiles.yaml`.
 5. Check for `valid: true` and HTTP 200.
 
-The bearer profile supplies the key for request signing. Evento sends the signature in the authorization header.
+The bearer profile supplies the key for request signing. Atlasuri sends the signature in the authorization header.
 Use `cosmosdb.nosql` in validation plans. Scenario execution does not support this protocol.
 See [Cosmos DB request signing](https://learn.microsoft.com/en-us/rest/api/cosmos-db/access-control-on-cosmosdb-resources) and [List Databases](https://learn.microsoft.com/en-us/rest/api/cosmos-db/list-databases).
 
@@ -498,7 +500,7 @@ The [wire tests](./tests/connector_pool_test.rs) check the SQL user and a concur
 #### HTTPS connection profile
 
 A connection profile accepts `protocol: https` as an alias for `http`.
-Evento stores the canonical name `http`.
+Atlasuri stores the canonical name `http`.
 The `base_url` scheme determines whether the client uses HTTPS.
 
 ```yaml
@@ -538,25 +540,25 @@ The recipe uses a mock by default. The chapter also gives live test instructions
 ### Local CLI
 ```bash
 # 1. Validate syntax, schema keys, and compiler invariants
-evento validate --plan cookbook/recipes/01_http/01_basic_http_get.yaml
+atlasuri validate --plan cookbook/recipes/01_http/01_basic_http_get.yaml
 
 # 2. Run locally with machine-readable JSON output
-evento run --plan cookbook/recipes/01_http/01_basic_http_get.yaml --format json
+atlasuri run --plan cookbook/recipes/01_http/01_basic_http_get.yaml --format json
 
 # 3. Enforce strict unresolved-variable checks from CLI
-evento run --plan cookbook/recipes/01_http/01_basic_http_get.yaml --strict-vars --format json
+atlasuri run --plan cookbook/recipes/01_http/01_basic_http_get.yaml --strict-vars --format json
 
 # 4. Validate TLS certs/keys and run environment-namespaced profile plans
-evento profiles validate-tls --ca-cert certs/ca.crt --client-cert certs/client.crt --client-key certs/client.key
-evento validate --profiles cookbook/data/profiles.sample.yml --env dev --plan cookbook/recipes/10_profiles/03_multi_env_dev_stage_switching.yaml
-evento run --profiles cookbook/data/profiles.sample.yml --env stage --plan cookbook/recipes/10_profiles/03_multi_env_dev_stage_switching.yaml
+atlasuri profiles validate-tls --ca-cert certs/ca.crt --client-cert certs/client.crt --client-key certs/client.key
+atlasuri validate --profiles cookbook/data/profiles.sample.yml --env dev --plan cookbook/recipes/10_profiles/03_multi_env_dev_stage_switching.yaml
+atlasuri run --profiles cookbook/data/profiles.sample.yml --env stage --plan cookbook/recipes/10_profiles/03_multi_env_dev_stage_switching.yaml
 ```
 
 ### Connect an MCP client
 
-1. Start Evento with `evento server --host 127.0.0.1 --port 8080 --mcp-port 8090`.
+1. Start Atlasuri with `atlasuri server --host 127.0.0.1 --port 8080 --mcp-port 8090`.
 2. Set the client URL to `http://127.0.0.1:8090/mcp` for Streamable HTTP.
-3. For stdio, set the client command to the absolute path of `evento`.
+3. For stdio, set the client command to the absolute path of `atlasuri`.
 4. Set its arguments to `mcp`, `--transport`, `stdio`, `--server`, and `http://127.0.0.1:8080`.
 5. Omit `--server` to use embedded storage instead of the running Admin server.
 6. Use `/sse` only for clients that require the older HTTP/SSE transport.

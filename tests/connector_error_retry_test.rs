@@ -1,10 +1,10 @@
 use actix_web::{App, HttpRequest, HttpResponse, HttpServer, web};
-use evento::dsl::dsl_parser::TestPlan;
-use evento::engine::compiler::Compiler;
-use evento::engine::config::StorageConfig;
-use evento::engine::manager::RunManager;
-use evento::engine::state::{RunState, StepResult, StepStatus};
-use evento::engine::storage::SqlStore;
+use atlasuri::dsl::dsl_parser::TestPlan;
+use atlasuri::engine::compiler::Compiler;
+use atlasuri::engine::config::StorageConfig;
+use atlasuri::engine::manager::RunManager;
+use atlasuri::engine::state::{RunState, StepResult, StepStatus};
+use atlasuri::engine::storage::SqlStore;
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};

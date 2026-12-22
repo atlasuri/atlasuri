@@ -78,15 +78,15 @@ impl ServerAuthConfig {
         }
     }
 
-    /// Loads auth settings from CLI overrides and `EVENTO_*` environment variables.
+    /// Loads auth settings from CLI overrides and `ATLASURI_*` environment variables.
     pub fn from_env_and_cli(
         cli_token: Option<String>,
         cli_issuer: Option<String>,
         cli_audience: Option<String>,
     ) -> Result<Self> {
-        let raw_tokens = cli_token.or_else(|| std::env::var("EVENTO_AUTH_TOKEN").ok());
-        let raw_issuer = cli_issuer.or_else(|| std::env::var("EVENTO_OIDC_ISSUER").ok());
-        let raw_audience = cli_audience.or_else(|| std::env::var("EVENTO_OIDC_AUDIENCE").ok());
+        let raw_tokens = cli_token.or_else(|| std::env::var("ATLASURI_AUTH_TOKEN").ok());
+        let raw_issuer = cli_issuer.or_else(|| std::env::var("ATLASURI_OIDC_ISSUER").ok());
+        let raw_audience = cli_audience.or_else(|| std::env::var("ATLASURI_OIDC_AUDIENCE").ok());
 
         let static_tokens: Vec<String> = raw_tokens
             .map(|s| {
@@ -118,7 +118,7 @@ impl ServerAuthConfig {
 
         if oidc_audience.is_some() && oidc_issuer.is_none() {
             bail!(
-                "--oidc-audience / EVENTO_OIDC_AUDIENCE requires --oidc-issuer / EVENTO_OIDC_ISSUER"
+                "--oidc-audience / ATLASURI_OIDC_AUDIENCE requires --oidc-issuer / ATLASURI_OIDC_ISSUER"
             );
         }
 
@@ -520,12 +520,12 @@ mod tests {
         let auth = ServerAuthConfig::from_env_and_cli(
             None,
             Some(issuer.clone()),
-            Some("evento-api".to_string()),
+            Some("atlasuri-api".to_string()),
         )
         .unwrap();
 
         // Pass: valid RS256 token
-        let valid_jwt = sign_rs256("kid-1", &key1, &issuer, "evento-api", 300);
+        let valid_jwt = sign_rs256("kid-1", &key1, &issuer, "atlasuri-api", 300);
         assert!(
             auth.verify_bearer(Some(&format!("Bearer {valid_jwt}")))
                 .await
@@ -533,7 +533,7 @@ mod tests {
         );
 
         // Fail: expired token
-        let expired_jwt = sign_rs256("kid-1", &key1, &issuer, "evento-api", -60);
+        let expired_jwt = sign_rs256("kid-1", &key1, &issuer, "atlasuri-api", -60);
         assert!(
             auth.verify_bearer(Some(&format!("Bearer {expired_jwt}")))
                 .await
@@ -549,7 +549,7 @@ mod tests {
         );
 
         // Fail: wrong issuer
-        let wrong_iss_jwt = sign_rs256("kid-1", &key1, "https://evil.example", "evento-api", 300);
+        let wrong_iss_jwt = sign_rs256("kid-1", &key1, "https://evil.example", "atlasuri-api", 300);
         assert!(
             auth.verify_bearer(Some(&format!("Bearer {wrong_iss_jwt}")))
                 .await
@@ -559,7 +559,7 @@ mod tests {
         // Fail: disallowed symmetric HS256 algorithm
         let hs_jwt = encode(
             &Header::new(Algorithm::HS256),
-            &serde_json::json!({ "sub": "x", "iss": issuer, "aud": "evento-api", "exp": Utc::now().timestamp() + 300 }),
+            &serde_json::json!({ "sub": "x", "iss": issuer, "aud": "atlasuri-api", "exp": Utc::now().timestamp() + 300 }),
             &EncodingKey::from_secret(b"symmetric-secret"),
         )
         .unwrap();
@@ -573,7 +573,7 @@ mod tests {
         *jwks_state.write().unwrap() = serde_json::json!({
             "keys": [jwk_from_rsa_pub("kid-2", &key2)]
         });
-        let rotated_jwt = sign_rs256("kid-2", &key2, &issuer, "evento-api", 300);
+        let rotated_jwt = sign_rs256("kid-2", &key2, &issuer, "atlasuri-api", 300);
         assert!(
             auth.verify_bearer(Some(&format!("Bearer {rotated_jwt}")))
                 .await
@@ -581,7 +581,7 @@ mod tests {
         );
 
         // Fail: unknown kid after refresh
-        let unknown_kid_jwt = sign_rs256("kid-999", &key2, &issuer, "evento-api", 300);
+        let unknown_kid_jwt = sign_rs256("kid-999", &key2, &issuer, "atlasuri-api", 300);
         assert!(
             auth.verify_bearer(Some(&format!("Bearer {unknown_kid_jwt}")))
                 .await

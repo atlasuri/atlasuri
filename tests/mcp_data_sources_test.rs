@@ -1,19 +1,19 @@
 use actix_web::{App, test as actix_test, web};
-use chrono::Utc;
-use evento::admin::auth::ServerAuthConfig;
-use evento::admin::metrics::PrometheusMetrics;
-use evento::admin::server::{
+use atlasuri::admin::auth::ServerAuthConfig;
+use atlasuri::admin::metrics::PrometheusMetrics;
+use atlasuri::admin::server::{
     AppState, RunLimiter, SystemMetricSnapshot, SystemStatus, configure_admin_routes,
 };
-use evento::dsl::dsl_parser::TestPlan;
-use evento::dsl::schema_check::find_unknown_test_plan_keys;
-use evento::engine::compiler::Compiler;
-use evento::engine::config::StorageConfig;
-use evento::engine::feed_store::FeedStore;
-use evento::engine::storage::{DataSourceRecord, SqlStore};
-use evento::mcp::server::McpBackend;
-use evento::profiles::SledProfileStore;
-use evento::testcases::store::SledTestCaseStore;
+use atlasuri::dsl::dsl_parser::TestPlan;
+use atlasuri::dsl::schema_check::find_unknown_test_plan_keys;
+use atlasuri::engine::compiler::Compiler;
+use atlasuri::engine::config::StorageConfig;
+use atlasuri::engine::feed_store::FeedStore;
+use atlasuri::engine::storage::{DataSourceRecord, SqlStore};
+use atlasuri::mcp::server::McpBackend;
+use atlasuri::profiles::SledProfileStore;
+use atlasuri::testcases::store::SledTestCaseStore;
+use chrono::Utc;
 use futures_util::stream;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
@@ -59,7 +59,7 @@ fn build_mcp_backend_and_app_state(
 
     let state = web::Data::new(AppState {
         status: Arc::new(RwLock::new(SystemStatus {
-            evento_core: "Active".to_string(),
+            atlasuri_core: "Active".to_string(),
             storage_backend: "sqlite".to_string(),
             storage_status: "Healthy".to_string(),
             cluster_mode: "standalone".to_string(),
@@ -83,9 +83,9 @@ fn build_mcp_backend_and_app_state(
         retention_ttl: None,
         retention_max_runs: None,
         distributed_dispatch: false,
-        run_runtime: evento::engine::manager::multi_thread_runtime_handle(),
-        live_stats_interval: evento::engine::config::LiveStatsInterval::OneMinute,
-        live_registry: Arc::new(evento::metrics::LiveRunRegistry::new()),
+        run_runtime: atlasuri::engine::manager::multi_thread_runtime_handle(),
+        live_stats_interval: atlasuri::engine::config::LiveStatsInterval::OneMinute,
+        live_registry: Arc::new(atlasuri::metrics::LiveRunRegistry::new()),
     });
 
     (backend, state, store, feed_store)
@@ -254,7 +254,7 @@ async fn test_mcp_data_source_discovery_inspect_cap_and_compilable_suggestion() 
     assert!(templates_raw.contains("lease_batch_size"));
     assert!(templates_raw.contains("on_exhausted"));
 
-    // 5. Verify /metrics exposes all 4 new evento_data_feed_* metrics
+    // 5. Verify /metrics exposes all 4 new atlasuri_data_feed_* metrics
     let app =
         actix_test::init_service(App::new().app_data(state).configure(configure_admin_routes))
             .await;
@@ -263,10 +263,10 @@ async fn test_mcp_data_source_discovery_inspect_cap_and_compilable_suggestion() 
     assert_eq!(metrics_resp.status().as_u16(), 200);
     let body = String::from_utf8(actix_test::read_body(metrics_resp).await.to_vec()).unwrap();
     for metric_name in [
-        "evento_data_feed_rows_leased_total",
-        "evento_data_feed_cache_requests_total",
-        "evento_data_feed_lease_duration_seconds_bucket",
-        "evento_data_feed_stream_bytes_total",
+        "atlasuri_data_feed_rows_leased_total",
+        "atlasuri_data_feed_cache_requests_total",
+        "atlasuri_data_feed_lease_duration_seconds_bucket",
+        "atlasuri_data_feed_stream_bytes_total",
     ] {
         assert!(
             body.contains(metric_name),
@@ -279,7 +279,7 @@ async fn test_mcp_data_source_discovery_inspect_cap_and_compilable_suggestion() 
 fn test_grafana_dashboard_json_and_alerts_yaml_valid() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let dash_raw =
-        std::fs::read_to_string(root.join("deploy/grafana/evento-dashboard.json")).unwrap();
+        std::fs::read_to_string(root.join("deploy/grafana/atlasuri-dashboard.json")).unwrap();
     let dash: Value = serde_json::from_str(&dash_raw).unwrap();
     let panels = dash["panels"].as_array().unwrap();
     assert!(
@@ -297,10 +297,10 @@ fn test_grafana_dashboard_json_and_alerts_yaml_valid() {
         .collect::<Vec<_>>()
         .join("\n");
     for metric in [
-        "evento_data_feed_rows_leased_total",
-        "evento_data_feed_cache_requests_total",
-        "evento_data_feed_lease_duration_seconds_bucket",
-        "evento_data_feed_stream_bytes_total",
+        "atlasuri_data_feed_rows_leased_total",
+        "atlasuri_data_feed_cache_requests_total",
+        "atlasuri_data_feed_lease_duration_seconds_bucket",
+        "atlasuri_data_feed_stream_bytes_total",
     ] {
         assert!(
             all_promql.contains(metric),
@@ -309,7 +309,7 @@ fn test_grafana_dashboard_json_and_alerts_yaml_valid() {
     }
 
     let alerts_raw =
-        std::fs::read_to_string(root.join("deploy/grafana/evento-alerts.yaml")).unwrap();
+        std::fs::read_to_string(root.join("deploy/grafana/atlasuri-alerts.yaml")).unwrap();
     let alerts: serde_yaml::Value = serde_yaml::from_str(&alerts_raw).unwrap();
     let rules = alerts["groups"][0]["rules"].as_sequence().unwrap();
     assert!(rules.len() >= 3);

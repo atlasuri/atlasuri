@@ -29,7 +29,7 @@ it('remembers safe inputs for the same case and excludes secret headers', async 
   expect(onRun).toHaveBeenCalledWith({
     variables: { item: 'A123' }, requests: { lookup: { headers: { Authorization: 'Bearer private' } } },
   });
-  expect(stored.get('evento-testcase-parameters:orders')).not.toContain('Bearer private');
+  expect(stored.get('atlasuri-testcase-parameters:orders')).not.toContain('Bearer private');
   unmount();
   render(dialog);
   expect(screen.getByLabelText('Variable value item')).toHaveValue('A123');

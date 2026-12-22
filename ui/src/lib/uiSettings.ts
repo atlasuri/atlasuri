@@ -44,11 +44,11 @@ export function normalizeUiSettings(value: unknown): UiSettings {
 }
 
 function loadSettings() {
-  const stored = readPreference<unknown>('evento-ui-settings', null, (value): value is object =>
+  const stored = readPreference<unknown>('atlasuri-ui-settings', null, (value): value is object =>
     !!value && typeof value === 'object' && !Array.isArray(value));
   if (stored) return normalizeUiSettings(stored);
   try {
-    if (localStorage.getItem('evento-ui-settings') === null && localStorage.getItem('evento-theme') === 'light') {
+    if (localStorage.getItem('atlasuri-ui-settings') === null && localStorage.getItem('atlasuri-theme') === 'light') {
       return { ...DEFAULT_SETTINGS, theme: 'light' } as UiSettings;
     }
   } catch {
@@ -80,7 +80,7 @@ export function useUiSettings() {
     root.style.setProperty('--ui-font-sans', SANS_FONTS[settings.sans]);
     root.style.setProperty('--ui-font-mono', MONO_FONTS[settings.mono]);
     root.style.setProperty('--ui-numeric-variant', settings.tabular ? 'tabular-nums' : 'normal');
-    writePreference('evento-ui-settings', settings);
+    writePreference('atlasuri-ui-settings', settings);
   }, [settings, theme]);
   return { settings, setSettings, theme };
 }

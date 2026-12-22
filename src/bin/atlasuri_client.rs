@@ -6,12 +6,12 @@ use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "evento-client",
+    name = "atlasuri-client",
     version,
-    about = "CLI for interacting with Evento Server"
+    about = "CLI for interacting with Atlasuri Server"
 )]
 struct Cli {
-    /// Optional Bearer auth token for authenticated Evento Server (overrides EVENTO_AUTH_TOKEN)
+    /// Optional Bearer auth token for authenticated Atlasuri Server (overrides ATLASURI_AUTH_TOKEN)
     #[arg(long, global = true, value_name = "TOKEN")]
     auth_token: Option<String>,
 
@@ -23,7 +23,7 @@ struct Cli {
 enum Commands {
     /// Submit a test plan for execution
     Run {
-        /// The URL of the Evento server
+        /// The URL of the Atlasuri server
         #[arg(short, long, default_value = "http://localhost:8080")]
         server: String,
 
@@ -49,17 +49,18 @@ enum Commands {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    let _telemetry_guard = evento::telemetry::init_telemetry(evento::telemetry::TelemetryConfig {
-        service_name: std::env::var("OTEL_SERVICE_NAME")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "evento-client".to_string()),
-        ..Default::default()
-    })?;
+    let _telemetry_guard =
+        atlasuri::telemetry::init_telemetry(atlasuri::telemetry::TelemetryConfig {
+            service_name: std::env::var("OTEL_SERVICE_NAME")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "atlasuri-client".to_string()),
+            ..Default::default()
+        })?;
     let token = cli
         .auth_token
-        .or_else(|| std::env::var("EVENTO_AUTH_TOKEN").ok());
-    let client = evento::admin::auth::build_http_client_with_bearer(token.as_deref())?;
+        .or_else(|| std::env::var("ATLASURI_AUTH_TOKEN").ok());
+    let client = atlasuri::admin::auth::build_http_client_with_bearer(token.as_deref())?;
 
     match cli.command {
         Commands::Run { server, plan } => {

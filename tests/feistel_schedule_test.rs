@@ -1,22 +1,22 @@
 use actix_web::{App, HttpResponse, HttpServer, web};
-use chrono::Utc;
-use evento::admin::metrics::PrometheusMetrics;
-use evento::cluster::coordinator::ClusterCoordinator;
-use evento::cluster::manager_grpc::{
+use atlasuri::admin::metrics::PrometheusMetrics;
+use atlasuri::cluster::coordinator::ClusterCoordinator;
+use atlasuri::cluster::manager_grpc::{
     ManagerGrpcService, enqueue_distributed_run_with_feed_store, serve_manager_grpc,
 };
-use evento::cluster::worker_agent::FailoverClusterClient;
-use evento::dsl::dsl_parser::TestPlan;
-use evento::engine::compiler::{Compiler, prepare_execution_plan};
-use evento::engine::config::StorageConfig;
-use evento::engine::data_source::DataFeedLeaseClient as _;
-use evento::engine::feed_store::{FeedBlobStore, FeedStore, FeedStoreError};
-use evento::engine::manager::{RunManager, ShardExecutionSpec, execute_shard_stateless};
-use evento::engine::state::RunState;
-use evento::engine::storage::SqlStore;
-use evento::engine::worker::BoundedTraceBuffer;
-use evento::metrics::StepTelemetryCollector;
-use evento::profiles::{ProfileRegistry, ResolvedVariables, SledProfileStore};
+use atlasuri::cluster::worker_agent::FailoverClusterClient;
+use atlasuri::dsl::dsl_parser::TestPlan;
+use atlasuri::engine::compiler::{Compiler, prepare_execution_plan};
+use atlasuri::engine::config::StorageConfig;
+use atlasuri::engine::data_source::DataFeedLeaseClient as _;
+use atlasuri::engine::feed_store::{FeedBlobStore, FeedStore, FeedStoreError};
+use atlasuri::engine::manager::{RunManager, ShardExecutionSpec, execute_shard_stateless};
+use atlasuri::engine::state::RunState;
+use atlasuri::engine::storage::SqlStore;
+use atlasuri::engine::worker::BoundedTraceBuffer;
+use atlasuri::metrics::StepTelemetryCollector;
+use atlasuri::profiles::{ProfileRegistry, ResolvedVariables, SledProfileStore};
+use chrono::Utc;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::net::TcpListener;
@@ -591,7 +591,8 @@ scenario:
         }
     }
     assert_eq!(bounded_spans.len(), 160);
-    let ds_2k = evento::engine::mapped_data_source::MappedDataSource::open(&csv_2k, "csv").unwrap();
+    let ds_2k =
+        atlasuri::engine::mapped_data_source::MappedDataSource::open(&csv_2k, "csv").unwrap();
     let mut counts_a: HashMap<String, usize> = HashMap::new();
     for sp in bounded_spans {
         let row = ds_2k.parse_span(sp).unwrap();
@@ -613,7 +614,8 @@ scenario:
         epoch_spans.extend(b.spans);
     }
     assert_eq!(epoch_spans.len(), 100);
-    let ds_50 = evento::engine::mapped_data_source::MappedDataSource::open(&csv_50, "csv").unwrap();
+    let ds_50 =
+        atlasuri::engine::mapped_data_source::MappedDataSource::open(&csv_50, "csv").unwrap();
     let ep0: Vec<String> = epoch_spans[0..50]
         .iter()
         .map(|&sp| {

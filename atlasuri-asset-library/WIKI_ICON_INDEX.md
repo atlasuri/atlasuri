@@ -1,9 +1,9 @@
-# evento Icon & Visual Asset Index
+# atlasuri Icon & Visual Asset Index
 
 All 48 icons follow a unified 24×24 optical grid and ship as:
 - **Adaptive GitHub SVGs** (`./assets/icons/adaptive/*.svg`) — auto-switching light/dark via `prefers-color-scheme`
 - **Light / Dark / Badge SVGs** (`./assets/icons/light`, `dark`, `badges`)
-- **shadcn/ui React Components** (`components/icons/evento-icons.tsx`) — drop-in Lucide-compatible API
+- **shadcn/ui React Components** (`components/icons/atlasuri-icons.tsx`) — drop-in Lucide-compatible API
 
 ## Brand & Core Engine
 
@@ -11,7 +11,7 @@ Primary brand mark, YAML DSL parser, ExecutionCompiler, VuWorker runtime, VuCont
 
 | Icon | Name | React Component | DSL / Tech | Phase | Description |
 | :---: | :--- | :--- | :--- | :--- | :--- |
-| <img src="./assets/icons/adaptive/evento-mark.svg" width="24" height="24" alt="evento Brand Mark" /> | **evento Brand Mark** | `EventoMarkIcon` | `evento` | Implemented | Primary evento emblem depicting directed causal DAG nodes converging into a verified execution loop. |
+| <img src="./assets/icons/adaptive/atlasuri-mark.svg" width="24" height="24" alt="atlasuri Brand Mark" /> | **atlasuri Brand Mark** | `AtlasuriMarkIcon` | `atlasuri` | Implemented | Primary atlasuri emblem depicting directed causal DAG nodes converging into a verified execution loop. |
 | <img src="./assets/icons/adaptive/yaml-dsl.svg" width="24" height="24" alt="YAML DSL Spec" /> | **YAML DSL Spec** | `YamlDslIcon` | `test: / scenario:` | Implemented | Declarative eDSL document parser supporting scenario steps, nested configs, extractors, and validators. |
 | <img src="./assets/icons/adaptive/execution-compiler.svg" width="24" height="24" alt="Execution Compiler" /> | **Execution Compiler** | `ExecutionCompilerIcon` | `DSL -> ExecutionPlan` | Implemented | Transforms parsed YAML DSL into a dependency-resolved ExecutionPlan graph of ExecutionTask nodes. |
 | <img src="./assets/icons/adaptive/run-manager.svg" width="24" height="24" alt="Run Manager" /> | **Run Manager** | `RunManagerIcon` | `RunManager` | Implemented | Central orchestrator coordinating plan compilation, VuWorker pool dispatch, run lifecycle, and completion state. |
@@ -79,7 +79,7 @@ Autonomous verification loops, machine-readable YAML/JSON I/O, context_before/af
 | <img src="./assets/icons/adaptive/ai-agent.svg" width="24" height="24" alt="AI Coding Agent" /> | **AI Coding Agent** | `AiAgentIcon` | `Primary User #1` | Implemented | First-class autonomous user persona generating YAML test plans, querying results, and patching distributed systems. |
 | <img src="./assets/icons/adaptive/context-diff.svg" width="24" height="24" alt="Context Snapshot Diff" /> | **Context Snapshot Diff** | `ContextDiffIcon` | `context_before / after` | Implemented | Structured comparison of context_before and context_after variable snapshots for deterministic root-cause analysis. |
 | <img src="./assets/icons/adaptive/machine-io.svg" width="24" height="24" alt="Machine-Readable I/O" /> | **Machine-Readable I/O** | `MachineIoIcon` | `YAML -> JSON` | Implemented | Programmatic contract pairing declarative YAML plans in with structured, causally-rich JSON telemetry out. |
-| <img src="./assets/icons/adaptive/mcp-tooling.svg" width="24" height="24" alt="MCP Integration" /> | **MCP Integration** | `McpToolingIcon` | `MCP Server` | Implemented | Model Context Protocol (`sse` & `stdio`) server exposing evento test submission, validation, and failure diagnostics directly to AI IDEs. |
+| <img src="./assets/icons/adaptive/mcp-tooling.svg" width="24" height="24" alt="MCP Integration" /> | **MCP Integration** | `McpToolingIcon` | `MCP Server` | Implemented | Model Context Protocol (`sse` & `stdio`) server exposing atlasuri test submission, validation, and failure diagnostics directly to AI IDEs. |
 | <img src="./assets/icons/adaptive/insight-engine.svg" width="24" height="24" alt="Causal Insight Engine" /> | **Causal Insight Engine** | `InsightEngineIcon` | `Insight Engine` | Planned | Automated failure analysis correlating multi-step latency spikes, 503 cascades, and root-cause code locations. |
 
 ---
@@ -102,12 +102,12 @@ Step-level telemetry traces, latency percentiles, RPS throughput, ramp-up scalin
 
 ## Infrastructure & Extensibility
 
-Actix-web REST API, evento-client CLI, distributed workers, subflow modules, Rust trait plugins, CRON scheduling, and traffic replay.
+Actix-web REST API, atlasuri-client CLI, distributed workers, subflow modules, Rust trait plugins, CRON scheduling, and traffic replay.
 
 | Icon | Name | React Component | DSL / Tech | Phase | Description |
 | :---: | :--- | :--- | :--- | :--- | :--- |
 | <img src="./assets/icons/adaptive/admin-api.svg" width="24" height="24" alt="Admin REST API (:8080)" /> | **Admin REST API (:8080)** | `AdminApiIcon` | `actix-web :8080` | Implemented | High-performance Actix-web REST server exposing /api/v1/tests/run, run listings, status, and step results. |
-| <img src="./assets/icons/adaptive/evento-client-cli.svg" width="24" height="24" alt="evento-client CLI" /> | **evento-client CLI** | `EventoCliIcon` | `evento-client run` | Implemented | Clap-powered command-line tool for submitting YAML plans, inspecting run status, and listing executions. |
+| <img src="./assets/icons/adaptive/atlasuri-client-cli.svg" width="24" height="24" alt="atlasuri-client CLI" /> | **atlasuri-client CLI** | `AtlasuriCliIcon` | `atlasuri-client run` | Implemented | Clap-powered command-line tool for submitting YAML plans, inspecting run status, and listing executions. |
 | <img src="./assets/icons/adaptive/distributed-workers.svg" width="24" height="24" alt="Distributed Workers" /> | **Distributed Workers** | `DistributedWorkersIcon` | `Cluster Workers` | Planned | Manager-worker cluster architecture scaling multi-machine load generation across nodes. |
 | <img src="./assets/icons/adaptive/subflow-module.svg" width="24" height="24" alt="Subflow Module" /> | **Subflow Module** | `SubflowModuleIcon` | `subflow / extends` | Planned | Reusable composable test fragments with typed inputs, outputs, and inheritance overrides. |
 | <img src="./assets/icons/adaptive/plugin-trait.svg" width="24" height="24" alt="Rust Trait Plugin" /> | **Rust Trait Plugin** | `PluginTraitIcon` | `Trait / WASM` | Planned | Rust trait and WASM extension interface for custom protocols, validators, and synthetic data generators. |

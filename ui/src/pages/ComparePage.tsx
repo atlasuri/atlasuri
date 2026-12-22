@@ -101,7 +101,7 @@ function formatMetricVal(val: number | null | undefined, unit?: string | null): 
 
 function renderReportMarkdown(report: RunComparisonReport): string {
   const lines: string[] = [
-    `# Evento Comparison Report (${report.kind} — Verdict: \`${report.overall_verdict}\`)`,
+    `# Atlasuri Comparison Report (${report.kind} — Verdict: \`${report.overall_verdict}\`)`,
     '',
     `- **Left:** ${report.left.label} (\`${report.left.state}\`)`,
     `- **Right:** ${report.right.label} (\`${report.right.state}\`)`,
@@ -150,12 +150,12 @@ function downloadFile(filename: string, content: string, mime: string) {
 }
 
 export function ComparePage({ runs, preset = null }: ComparePageProps) {
-  const [kind, setKind] = usePreference<ComparisonKind>('evento-compare-kind', 'run', oneOf('run', 'test_case', 'suite'));
-  const [leftId, setLeftId] = usePreference('evento-compare-left', '', isText);
-  const [rightId, setRightId] = usePreference('evento-compare-right', '', isText);
-  const [leftVersion, setLeftVersion] = usePreference('evento-compare-left-version', '', isText);
-  const [rightVersion, setRightVersion] = usePreference('evento-compare-right-version', '', isText);
-  const [includeAi, setIncludeAi] = usePreference('evento-compare-ai-summary', true, isBoolean);
+  const [kind, setKind] = usePreference<ComparisonKind>('atlasuri-compare-kind', 'run', oneOf('run', 'test_case', 'suite'));
+  const [leftId, setLeftId] = usePreference('atlasuri-compare-left', '', isText);
+  const [rightId, setRightId] = usePreference('atlasuri-compare-right', '', isText);
+  const [leftVersion, setLeftVersion] = usePreference('atlasuri-compare-left-version', '', isText);
+  const [rightVersion, setRightVersion] = usePreference('atlasuri-compare-right-version', '', isText);
+  const [includeAi, setIncludeAi] = usePreference('atlasuri-compare-ai-summary', true, isBoolean);
 
   const [testCases, setTestCases] = React.useState<TestCaseRecord[]>([]);
   const [suiteRuns, setSuiteRuns] = React.useState<SuiteRunRecord[]>([]);

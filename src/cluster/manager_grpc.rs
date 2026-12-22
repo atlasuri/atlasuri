@@ -61,7 +61,7 @@ use tracing::{info, warn};
 
 /// Run-scoped decrypted profile bundle & resolved variables shipped to a Worker claiming a shard.
 ///
-/// Never includes `DATABASE_URL` or `EVENTO_MASTER_KEY`.
+/// Never includes `DATABASE_URL` or `ATLASURI_MASTER_KEY`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunScopedBundle {
     pub profiles: ProfilesFile,
@@ -280,7 +280,7 @@ impl ManagerGrpcService {
         worker_token: Option<String>,
         prometheus: Option<Arc<PrometheusMetrics>>,
     ) -> Self {
-        let max_stored_traces = std::env::var("EVENTO_MAX_STORED_TRACES_PER_RUN")
+        let max_stored_traces = std::env::var("ATLASURI_MAX_STORED_TRACES_PER_RUN")
             .ok()
             .and_then(|s| s.trim().parse::<usize>().ok())
             .unwrap_or(MAX_STORED_TRACES_PER_RUN);
@@ -1569,6 +1569,8 @@ fn sanitize_pct(v: f64) -> f64 {
 /// Checks whether a `RunScopedBundle` JSON string contains any forbidden control-plane secrets.
 #[must_use]
 pub fn bundle_contains_forbidden_keys(bundle_json: &str) -> bool {
-    let forbidden: HashSet<&str> = ["DATABASE_URL", "EVENTO_MASTER_KEY"].into_iter().collect();
+    let forbidden: HashSet<&str> = ["DATABASE_URL", "ATLASURI_MASTER_KEY"]
+        .into_iter()
+        .collect();
     forbidden.iter().any(|k| bundle_json.contains(k))
 }

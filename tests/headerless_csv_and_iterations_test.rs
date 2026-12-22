@@ -1,20 +1,20 @@
 use actix_web::{App, HttpRequest, HttpResponse, HttpServer, web};
-use chrono::Utc;
-use evento::admin::metrics::PrometheusMetrics;
-use evento::cluster::coordinator::ClusterCoordinator;
-use evento::cluster::manager_grpc::{
+use atlasuri::admin::metrics::PrometheusMetrics;
+use atlasuri::cluster::coordinator::ClusterCoordinator;
+use atlasuri::cluster::manager_grpc::{
     ManagerGrpcService, enqueue_distributed_run_with_feed_store, serve_manager_grpc,
 };
-use evento::cluster::worker_agent::{WorkerAgent, WorkerAgentConfig};
-use evento::dsl::dsl_parser::TestPlan;
-use evento::dsl::schema_check::find_unknown_test_plan_keys;
-use evento::engine::compiler::{Compiler, prepare_execution_plan};
-use evento::engine::config::StorageConfig;
-use evento::engine::feed_store::FeedStore;
-use evento::engine::manager::RunManager;
-use evento::engine::state::{RunState, StepResult, StepStatus};
-use evento::engine::storage::{ControlPlaneStore, SqlStore};
-use evento::profiles::{ProfileRegistry, SledProfileStore};
+use atlasuri::cluster::worker_agent::{WorkerAgent, WorkerAgentConfig};
+use atlasuri::dsl::dsl_parser::TestPlan;
+use atlasuri::dsl::schema_check::find_unknown_test_plan_keys;
+use atlasuri::engine::compiler::{Compiler, prepare_execution_plan};
+use atlasuri::engine::config::StorageConfig;
+use atlasuri::engine::feed_store::FeedStore;
+use atlasuri::engine::manager::RunManager;
+use atlasuri::engine::state::{RunState, StepResult, StepStatus};
+use atlasuri::engine::storage::{ControlPlaneStore, SqlStore};
+use atlasuri::profiles::{ProfileRegistry, SledProfileStore};
+use chrono::Utc;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::io::Write as _;
@@ -979,7 +979,7 @@ scenario:
     );
     assert!(
         !prom_404
-            .render(&evento::admin::server::RunLimiter::new(1, 10))
+            .render(&atlasuri::admin::server::RunLimiter::new(1, 10))
             .contains("cb.business_404_continues")
     );
     h_404.stop(false).await;
@@ -1033,8 +1033,8 @@ scenario:
     );
     assert!(
         prom_500
-            .render(&evento::admin::server::RunLimiter::new(1, 10))
-            .contains("evento_circuit_breaker_trips_total")
+            .render(&atlasuri::admin::server::RunLimiter::new(1, 10))
+            .contains("atlasuri_circuit_breaker_trips_total")
     );
     h_500.stop(false).await;
 

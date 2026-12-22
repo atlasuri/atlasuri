@@ -17,7 +17,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY Cargo.toml Cargo.lock ./
+COPY Cargo.toml Cargo.lock build.rs ./
 COPY vendor ./vendor
 COPY src ./src
 COPY benches ./benches
@@ -25,7 +25,7 @@ COPY proto ./proto
 COPY DSL_SPECIFICATION.md ./DSL_SPECIFICATION.md
 COPY --from=ui-builder /ui/dist ./ui/dist
 
-RUN cargo build --release --bin evento --bin evento-client
+RUN cargo build --locked --release --bins
 
 FROM debian:bookworm-slim
 
@@ -34,21 +34,22 @@ RUN apt-get update && apt-get install -y \
     libssl3 \
     curl \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --create-home --shell /bin/bash evento
+    && useradd --create-home --shell /bin/bash atlasuri
 
-USER evento
-WORKDIR /home/evento
+USER atlasuri
+WORKDIR /home/atlasuri
 
-COPY --from=builder /app/target/release/evento /usr/local/bin/evento
-COPY --from=builder /app/target/release/evento-client /usr/local/bin/evento-client
+COPY --from=builder /app/target/release/atlasuri /usr/local/bin/atlasuri
+COPY --from=builder /app/target/release/atl /usr/local/bin/atl
+COPY --from=builder /app/target/release/atlasuri-client /usr/local/bin/atlasuri-client
 
-RUN mkdir -p /home/evento/.evento/data
-VOLUME /home/evento/.evento/data
+RUN mkdir -p /home/atlasuri/.atlasuri/data
+VOLUME /home/atlasuri/.atlasuri/data
 
 EXPOSE 8080 8081 8090 50051
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD curl -fsS http://127.0.0.1:8080/api/status || exit 1
 
-ENTRYPOINT ["evento"]
+ENTRYPOINT ["atlasuri"]
 CMD ["server", "--host", "0.0.0.0", "--port", "8080", "--mcp-port", "8090"]

@@ -1,4 +1,4 @@
-# <img src="./evento-asset-library/assets/icons/adaptive/control-flow-dag.svg" width="26" height="26" alt="evento architecture" /> evento: System Architecture (C1 Level)
+# <img src="./atlasuri-asset-library/assets/icons/adaptive/control-flow-dag.svg" width="26" height="26" alt="atlasuri architecture" /> atlasuri: System Architecture (C1 Level)
 
 ## Date: July 18, 2026
 
@@ -6,18 +6,18 @@
 
 ## Overview
 
-<img src="./evento-asset-library/assets/icons/adaptive/evento-mark.svg" width="18" height="18" alt="evento" /> evento is an AI-first distributed testing and validation platform designed for agentic software development. This document provides the C1 (Context Level 1) architecture showing the major system components and their interactions.
+<img src="./atlasuri-asset-library/assets/icons/adaptive/atlasuri-mark.svg" width="18" height="18" alt="atlasuri" /> atlasuri is an AI-first distributed testing and validation platform designed for agentic software development. This document provides the C1 (Context Level 1) architecture showing the major system components and their interactions.
 
 ### Core Subsystems at a Glance
 
 | Component | Icon | Responsibility |
 | :--- | :---: | :--- |
-| **DSL Parser & Compiler** | <img src="./evento-asset-library/assets/icons/adaptive/execution-compiler.svg" width="20" height="20" alt="Execution Compiler" /> | Parses `eDSL` YAML and compiles dependency-resolved `ExecutionPlan` graphs |
-| **Run Manager & VuWorker** | <img src="./evento-asset-library/assets/icons/adaptive/run-manager.svg" width="20" height="20" alt="Run Manager" /> | Dispatches Tokio virtual user pools and evaluates business rules |
-| **Unified SQL Storage (`SQLite` / `PostgreSQL`)** | <img src="./evento-asset-library/assets/icons/adaptive/sled-storage.svg" width="20" height="20" alt="SQL Storage" /> | Persists plans, YAML, cluster leases/shards, `data_sources` + `data_feed_leases`, summaries, and bounded step telemetry |
-| **Memory-Mapped Feed Store (`FeedStore` / `MappedDataSource`)** | <img src="./evento-asset-library/assets/icons/adaptive/execution-compiler.svg" width="20" height="20" alt="Feed Store" /> | Content-addressed (`<sha256>.data`) local/RWX/S3/Azure Blob storage, zero-copy `mmap` byte-span indexing, and gRPC `StreamDataSource` + `LeaseDataBatch` |
-| **Protocol Executors** | <img src="./evento-asset-library/assets/icons/adaptive/protocol-http.svg" width="20" height="20" alt="Protocol Executors" /> | Executes HTTP/HTTPS, gRPC, LDAP, PostgreSQL, Cassandra, Kafka, and Rhai |
-| **Admin UI, API & MCP** | <img src="./evento-asset-library/assets/icons/adaptive/admin-api.svg" width="20" height="20" alt="Admin API" /> | Serves air-gapped `shadcn/ui` dashboard + Cluster view, Run Replay APIs, gRPC Cluster Service, and MCP SSE/stdio |
+| **DSL Parser & Compiler** | <img src="./atlasuri-asset-library/assets/icons/adaptive/execution-compiler.svg" width="20" height="20" alt="Execution Compiler" /> | Parses `eDSL` YAML and compiles dependency-resolved `ExecutionPlan` graphs |
+| **Run Manager & VuWorker** | <img src="./atlasuri-asset-library/assets/icons/adaptive/run-manager.svg" width="20" height="20" alt="Run Manager" /> | Dispatches Tokio virtual user pools and evaluates business rules |
+| **Unified SQL Storage (`SQLite` / `PostgreSQL`)** | <img src="./atlasuri-asset-library/assets/icons/adaptive/sled-storage.svg" width="20" height="20" alt="SQL Storage" /> | Persists plans, YAML, cluster leases/shards, `data_sources` + `data_feed_leases`, summaries, and bounded step telemetry |
+| **Memory-Mapped Feed Store (`FeedStore` / `MappedDataSource`)** | <img src="./atlasuri-asset-library/assets/icons/adaptive/execution-compiler.svg" width="20" height="20" alt="Feed Store" /> | Content-addressed (`<sha256>.data`) local/RWX/S3/Azure Blob storage, zero-copy `mmap` byte-span indexing, and gRPC `StreamDataSource` + `LeaseDataBatch` |
+| **Protocol Executors** | <img src="./atlasuri-asset-library/assets/icons/adaptive/protocol-http.svg" width="20" height="20" alt="Protocol Executors" /> | Executes HTTP/HTTPS, gRPC, LDAP, PostgreSQL, Cassandra, Kafka, and Rhai |
+| **Admin UI, API & MCP** | <img src="./atlasuri-asset-library/assets/icons/adaptive/admin-api.svg" width="20" height="20" alt="Admin API" /> | Serves air-gapped `shadcn/ui` dashboard + Cluster view, Run Replay APIs, gRPC Cluster Service, and MCP SSE/stdio |
 
 ---
 
@@ -25,7 +25,7 @@
 
 ```
 ┌─────────────────────────────────────────────────────────────────────┐
-│                         evento Platform                              │
+│                         atlasuri Platform                              │
 │                                                                       │
 │  ┌─────────────────┐         ┌──────────────────┐                  │
 │  │   DSL Parser    │────────▶│  Test Executor   │                  │
@@ -144,7 +144,7 @@ Validation and run submission return the warnings. CLI runs print them to standa
 
 **Technology:**
 - Rust: `tokio` for async runtime
-- gRPC: `tonic` + `prost` crate (`proto/evento_cluster.proto`, optional shared `EVENTO_WORKER_TOKEN`)
+- gRPC: `tonic` + `prost` crate (`proto/atlasuri_cluster.proto`, optional shared `ATLASURI_WORKER_TOKEN`)
 - Job queue & shard leases: `ControlPlaneStore` over unified `SqlStore` (`SQLite` local WAL or `PostgreSQL` `FOR UPDATE SKIP LOCKED`)
 - Leader election: DB-backed `cluster_leases` (`scheduler`, `reaper`, `dispatcher`)
 
@@ -159,7 +159,7 @@ Validation and run submission return the warnings. CLI runs print them to standa
 - Execute test steps (protocol requests, `loop.continue_on_failure`, and `do`-block sibling `on_failure`/`on_success` recovery)
 - Expose read-only run metadata to templates and Rhai scripts. Pace steps without adding latency samples or step results.
 - Generate test data (faker, database sampling, headerless/headered zero-copy feeds)
-- Collect step-level metrics (`failure_class` and typed `error_kind`) and enforce moving-window **System vs Business Failure Circuit Breaker** (`SystemFailureCircuitBreaker`, classifying HTTP/Kafka/EventHub `5xx`, gRPC/LDAP server errors, and `transport`/`timeout`/`rate_limited` errors as `system`, reporting `evento_circuit_breaker_trips_total` on outage trips)
+- Collect step-level metrics (`failure_class` and typed `error_kind`) and enforce moving-window **System vs Business Failure Circuit Breaker** (`SystemFailureCircuitBreaker`, classifying HTTP/Kafka/EventHub `5xx`, gRPC/LDAP server errors, and `transport`/`timeout`/`rate_limited` errors as `system`, reporting `atlasuri_circuit_breaker_trips_total` on outage trips)
 - Enforce centralized secret redaction (`src/profiles/secret_value.rs`): `SecretString` (zeroized on drop, redacting `Debug`/`Display`/`Serialize`), `EnforceSecret` policy, canonical `SENSITIVE_KEY_FRAGMENTS`, and unconditional `sanitize_trace_and_status` scrubbing across URLs, headers, JSON/form/XML/SQL bodies, `validations`, `poll_diagnostics`, logs, panic messages, `failure_groups`, and stored replay YAML
 - Stream results back to manager
 - Handle cancellable step retries, `ConnectorError` fail-fast classification, and `on_failure` error recovery
@@ -227,7 +227,7 @@ pub trait ProtocolExecutor {
 **Responsibility:** Persist test definitions, versioned test cases/suites/schedules, AES-256-GCM encrypted profiles/variables, cluster coordination tables, compressed `data_sources` bundles (`run_artifacts`), streaming `RunSummary` aggregates, and bounded step telemetry.
 
 **Strategy: Single Unified `SqlStore` Engine**
-- **Local Single-Node (`SQLite` WAL mode, default):** Zero external dependencies at `<data_dir>/evento.db` using `sqlx` (`SqlitePool`), ideal for local development, CI, and CLI workflows.
+- **Local Single-Node (`SQLite` WAL mode, default):** Zero external dependencies at `<data_dir>/atlasuri.db` using `sqlx` (`SqlitePool`), ideal for local development, CI, and CLI workflows.
 - **Distributed Multi-Manager & Kubernetes (`PostgreSQL` via `DATABASE_URL`):** Shared ACID state across stateless `Manager` replicas with `FOR UPDATE SKIP LOCKED` shard claiming and advisory/table-backed `cluster_leases`.
 
 **Control-Plane & Telemetry Tables:**
@@ -237,14 +237,14 @@ pub trait ProtocolExecutor {
 - `cluster_managers`, `cluster_workers`, `cluster_leases`, `run_shards`, `shard_summaries`
 
 **Memory-Mapped Data Feeds, Elias-Fano Sidecar Indexing & Multi-Manager HA Failover (`FeedStore` + `MappedDataSource`):**
-- **Content-Addressed `FeedBlobStore` & `<sha256>.ef.v1` Sidecars:** Datasets uploaded via `POST /api/v1/data-sources` (up to `EVENTO_MAX_FEED_BYTES`, default `2 GiB`) or local file paths are streamed once to `<EVENTO_FEEDS_DIR>/<sha256>.data` (`0444` read-only via temp + `fsync` + atomic rename) alongside an immutable checksummed Elias-Fano index sidecar `<sha256>.ef.v1`, and both are replicated to the configured durable backend (`file://` local/RWX PVC, `s3://` AWS S3, or `az://`/`abfs://` Azure Blob Storage via `EVENTO_FEED_STORE_URL`). Missing, corrupt, truncated, or version-mismatched sidecars degrade gracefully via a logged single-pass rebuild and atomic self-heal on writable Manager caches without failing runs.
+- **Content-Addressed `FeedBlobStore` & `<sha256>.ef.v1` Sidecars:** Datasets uploaded via `POST /api/v1/data-sources` (up to `ATLASURI_MAX_FEED_BYTES`, default `2 GiB`) or local file paths are streamed once to `<ATLASURI_FEEDS_DIR>/<sha256>.data` (`0444` read-only via temp + `fsync` + atomic rename) alongside an immutable checksummed Elias-Fano index sidecar `<sha256>.ef.v1`, and both are replicated to the configured durable backend (`file://` local/RWX PVC, `s3://` AWS S3, or `az://`/`abfs://` Azure Blob Storage via `ATLASURI_FEED_STORE_URL`). Missing, corrupt, truncated, or version-mismatched sidecars degrade gracefully via a logged single-pass rebuild and atomic self-heal on writable Manager caches without failing runs.
 - **Zero-Copy `MappedDataSource` (`src/engine/elias_fano.rs`) & Zero-Memory `FeistelSchedule`:** Indexes RFC-4180 CSV (headered or headerless via `has_header: false`, `columns` ordered/mapped lists, positional `col_0..` keys, and strict uniform row-width checks), JSON arrays, and NDJSON into pure-Rust broadword **Elias-Fano** monotone byte-offset sequences (`~2 + ceil(log2(U/n))` bits/row with `O(1)` `select1` and contiguous range iteration) over `Arc<Mmap>`, parsing one row slice per VU iteration and dropping immediately without loading multi-million-row files into worker RAM. `FeistelSchedule` (`src/engine/feistel.rs`, unified across both `MappedSchedule` and in-memory `LoadedTabularSource`) evaluates `sample_size` subsets, per-epoch `shuffle`, `max_uses` permutations, and `random` draws in `O(1)` heap memory and expected `O(1)` time via cycle-walking balanced Feistel bijections.
-- **Deterministic HA Leasing (`StreamDataSource` + `LeaseDataBatch`):** On `ClaimShard`, Workers check `EVENTO_SHARED_FEEDS_DIR` (`hit_shared`) then local `/tmp/evento-feeds` (`hit_local`), streaming missing `.data` blobs and best-effort `.ef.v1` sidecars (`sidecar: true`) in `64 KiB` chunks with SHA-256 verification (`miss`). Workers claim `(start_byte, byte_len)` batches atomically via `LeaseDataBatch` (`FeistelSchedule` + PostgreSQL `data_feed_leases.next_cursor`). Manager Prometheus `/metrics` exposes `evento_data_feed_index_bytes{format}`, `evento_data_feed_index_build_seconds`, and `evento_data_feed_sidecar_total{result}` (`hit`, `miss`, `corrupt`, `version_mismatch`). If the Primary Manager dies mid-run, any Secondary Manager hydrates `<sha256>.data` and `<sha256>.ef.v1` from `FeedBlobStore`, reconstructs the `FeistelSchedule` from the persisted `rng_seed` with zero CSV rescan and zero array allocation, and resumes at `O(1)` cost from `next_cursor` with zero duplicate dispatches.
+- **Deterministic HA Leasing (`StreamDataSource` + `LeaseDataBatch`):** On `ClaimShard`, Workers check `ATLASURI_SHARED_FEEDS_DIR` (`hit_shared`) then local `/tmp/atlasuri-feeds` (`hit_local`), streaming missing `.data` blobs and best-effort `.ef.v1` sidecars (`sidecar: true`) in `64 KiB` chunks with SHA-256 verification (`miss`). Workers claim `(start_byte, byte_len)` batches atomically via `LeaseDataBatch` (`FeistelSchedule` + PostgreSQL `data_feed_leases.next_cursor`). Manager Prometheus `/metrics` exposes `atlasuri_data_feed_index_bytes{format}`, `atlasuri_data_feed_index_build_seconds`, and `atlasuri_data_feed_sidecar_total{result}` (`hit`, `miss`, `corrupt`, `version_mismatch`). If the Primary Manager dies mid-run, any Secondary Manager hydrates `<sha256>.data` and `<sha256>.ef.v1` from `FeedBlobStore`, reconstructs the `FeistelSchedule` from the persisted `rng_seed` with zero CSV rescan and zero array allocation, and resumes at `O(1)` cost from `next_cursor` with zero duplicate dispatches.
 
 **Streaming Collector & Bounded Persistence:**
 - Workers aggregate per-step metrics into a streaming `HDRHistogram`, bounded `BoundedTraceBuffer`, and bounded `FailureGroupAggregator` (`src/metrics/failure_summary.rs`, capped at `MAX_FAILURE_GROUPS = 200` unique normalized groups with `"Other errors (<N> distinct)"` overflow) inside RAM without holding raw `StepResult` vectors for multi-million-step runs.
 - `RunSummary.failure_groups` records `(signature, step_name, count, affected_vu_count, sample_vu_ids, first_seen, last_seen, sample_message)` across all `trace_mode` settings (`full`, `failures_only`, `off`), non-step VU panics/timeouts, circuit breaker trips, business rules, and distributed shards (`CompleteShardRequest.failure_groups_json` / `ShardLiveStateProto.failure_groups_json`), while top-level `RunState::Failed` is capped to a single-line headline (`X/Y VUs failed (A/B steps passed) — <top 3 groups>; +M more error group(s)`).
-- Persisted `StepResult` rows follow `trace_mode` (`full` default for small functional runs, `failures_only` default for load/duration runs, or `off`) and enforce a `10,000`-row cap (`EVENTO_MAX_STORED_TRACES_PER_RUN`), flagging `step_traces_truncated: true` when reached while preserving exact percentiles, custom metrics, and `failure_groups`.
+- Persisted `StepResult` rows follow `trace_mode` (`full` default for small functional runs, `failures_only` default for load/duration runs, or `off`) and enforce a `10,000`-row cap (`ATLASURI_MAX_STORED_TRACES_PER_RUN`), flagging `step_traces_truncated: true` when reached while preserving exact percentiles, custom metrics, and `failure_groups`.
 
 ---
 
@@ -316,24 +316,24 @@ POST   /api/v1/plugins/register    # Register custom plugin
 
 #### CLI
 ```bash
-# Start the persistent Evento Server (API, UI, Engine, MCP)
-evento server --port 8080
+# Start the persistent Atlasuri Server (API, UI, Engine, MCP)
+atlasuri server --port 8080
 
 # Execute a test locally (convenience wrapper)
-evento run test.yaml
+atlasuri run test.yaml
 
-# External Client (evento-client) interacting with server
-evento-client run --server http://localhost:8080 --plan test.yaml
-evento-client status --server http://localhost:8080 --run-id {uuid}
-evento-client list --server http://localhost:8080
-evento-client results {run-id} --format json|yaml|html
-evento-client schedule test.yaml --cron "0 2 * * *"
+# External Client (atlasuri-client) interacting with server
+atlasuri-client run --server http://localhost:8080 --plan test.yaml
+atlasuri-client status --server http://localhost:8080 --run-id {uuid}
+atlasuri-client list --server http://localhost:8080
+atlasuri-client results {run-id} --format json|yaml|html
+atlasuri-client schedule test.yaml --cron "0 2 * * *"
 ```
 
 #### SDK (for AI Agents)
 ```rust
 // Rust SDK
-let client = EventoClient::new("http://evento:8080");
+let client = AtlasuriClient::new("http://atlasuri:8080");
 let test = Test::from_yaml("test.yaml")?;
 let run = client.submit_test(test).await?;
 let results = run.wait_for_completion().await?;
@@ -342,9 +342,9 @@ let insights = results.insights();
 
 ```python
 # Python SDK (for AI agents)
-from evento_sdk import EventoClient
+from atlasuri_sdk import AtlasuriClient
 
-client = EventoClient("http://evento:8080")
+client = AtlasuriClient("http://atlasuri:8080")
 run = client.run_test("test.yaml")
 results = run.wait()
 insights = results.insights()
@@ -499,7 +499,7 @@ Test Context State & Coordination
 
 ## Simulation & Mocking Architecture
 
-evento includes a first-class mocking engine that acts as a **simulation interceptor** at the executor layer. It does *not* spin up actual mock servers on local ports. Instead, it intercepts outbound requests based on the step configuration and immediately returns synthesized responses.
+atlasuri includes a first-class mocking engine that acts as a **simulation interceptor** at the executor layer. It does *not* spin up actual mock servers on local ports. Instead, it intercepts outbound requests based on the step configuration and immediately returns synthesized responses.
 
 ### Real Protocol vs Simulation
 
@@ -509,7 +509,7 @@ The `mock_strategy` controls the simulation boundary:
 
 ### Mock Lifecycle Management (MockRuntime)
 
-Because mocks can be stateful (e.g. sequences of responses, failure injection tracking, call counts), the mock state is not global. To handle this, evento introduces the **MockRuntime** component, which strictly ties mock simulation state to the lifecycle of a specific test run.
+Because mocks can be stateful (e.g. sequences of responses, failure injection tracking, call counts), the mock state is not global. To handle this, atlasuri introduces the **MockRuntime** component, which strictly ties mock simulation state to the lifecycle of a specific test run.
 
 ```
                     Test Run Lifecycle
@@ -550,7 +550,7 @@ Because mocks can be stateful (e.g. sequences of responses, failure injection tr
 
 ```
 ┌─────────────────────────────────────┐
-│    evento server (Single Process)   │
+│    atlasuri server (Single Process)   │
 │                                     │
 │  ┌──────────┐    ┌───────────────┐  │
 │  │ Manager  │◄───│ Embedded      │  │
@@ -590,7 +590,7 @@ Because mocks can be stateful (e.g. sequences of responses, failure injection tr
               │ gRPC (:50051, Bearer token, resource heartbeats,      │
               │       dead-man switch, zero DB/master-key access)     │
    ┌──────────┴──────────┐     ┌──────────┴──────────┐     ┌──────────┴──────────┐
-   │  evento worker 1    │     │  evento worker 2    │     │  evento worker N    │
+   │  atlasuri worker 1    │     │  atlasuri worker 2    │     │  atlasuri worker N    │
    │  (--max-vus N)      │     │  (--max-vus N)      │     │  (--max-vus N)      │
    └─────────────────────┘     └─────────────────────┘     └─────────────────────┘
 ```
@@ -598,8 +598,8 @@ Because mocks can be stateful (e.g. sequences of responses, failure injection tr
 ### Kubernetes Deployment (Cloud-Native, `k8s/`)
 
 Shipped as Kustomize manifests under `k8s/base/` and `k8s/overlays/kind-local/`:
-- **Stateless `Deployment/evento-manager`** (`replicas: 2+`, `--manager-only --grpc-port 50051`): reads `DATABASE_URL`, `EVENTO_MASTER_KEY`, and `EVENTO_WORKER_TOKEN` from `Secret/evento-secrets`.
-- **Auto-scalable `Deployment/evento-worker`** (`replicas: 3+`, `worker --manager http://evento-manager:50051`): mounts ONLY `EVENTO_WORKER_TOKEN` (never `DATABASE_URL` or `EVENTO_MASTER_KEY`), reports CPU/RAM/VU capacity every 5s, runs resource-aware VU shards, and stops active runs if all Managers become unreachable for >30s (dead-man's switch).
+- **Stateless `Deployment/atlasuri-manager`** (`replicas: 2+`, `--manager-only --grpc-port 50051`): reads `DATABASE_URL`, `ATLASURI_MASTER_KEY`, and `ATLASURI_WORKER_TOKEN` from `Secret/atlasuri-secrets`.
+- **Auto-scalable `Deployment/atlasuri-worker`** (`replicas: 3+`, `worker --manager http://atlasuri-manager:50051`): mounts ONLY `ATLASURI_WORKER_TOKEN` (never `DATABASE_URL` or `ATLASURI_MASTER_KEY`), reports CPU/RAM/VU capacity every 5s, runs resource-aware VU shards, and stops active runs if all Managers become unreachable for >30s (dead-man's switch).
 - **Admin navigation:** The sidebar groups Test Runs, Test Cases, and Compare under Test. Data Sources and Profiles appear under Profile. Cluster and Dashboard appear under Operations.
 - **Storage status:** The Dashboard recognizes both PostgreSQL and postgres storage backend values.
 - **Observability:** Admin UI **Cluster** tab displays Manager cards (`Leader` badge, cluster capacity KPIs) with color-coded Worker availability pills (`Available` green, `Busy` amber, `Saturated` slate/blue, `Offline` red). Manager and Worker telemetry use distinct labels and higher-contrast values. The UI orders online managers first, with the online scheduler leader at the top. Stale managers follow online managers. Offline managers appear last. Within each liveness group, the most recent heartbeat appears first, with node IDs breaking ties. Associated and unassigned worker lists use the same liveness and heartbeat ordering. Sorting is applied to display copies and runs again after each topology refresh.
@@ -615,7 +615,7 @@ Shipped as Kustomize manifests under `k8s/base/` and `k8s/overlays/kind-local/`:
 
 ### Databases
 - **Unified Control-Plane & Telemetry Store (`SqlStore` via `sqlx`):**
-  - **Local Single-Node:** Embedded `SQLite` (`WAL` mode) at `<data_dir>/evento.db`
+  - **Local Single-Node:** Embedded `SQLite` (`WAL` mode) at `<data_dir>/atlasuri.db`
   - **Multi-Manager & Kubernetes:** `PostgreSQL` (`DATABASE_URL` / `--database-url`) with `FOR UPDATE SKIP LOCKED` shard claiming
 
 ### Networking & Protocols
@@ -629,7 +629,7 @@ Shipped as Kustomize manifests under `k8s/base/` and `k8s/overlays/kind-local/`:
 ### APIs & Interfaces
 - **REST API & Admin UI:** Actix-web (`:8080`) + Simulator HTTP server (`:8081`) + gRPC ClusterService (`:50051`)
 - **AI agent interface** uses MCP Streamable HTTP on port 8090, legacy SSE, or stdio.
-- **CLI:** `clap` (`evento` with `server`/`worker`, and `evento-client`)
+- **CLI:** `clap` (`atlasuri` with `server`/`worker`, and `atlasuri-client`)
 
 ### Observability
 - **Metrics:** Step-level latency percentiles (`p50`/`p95`/`p99`), error rate, `sysinfo` host telemetry
@@ -703,13 +703,13 @@ Shipped as Kustomize manifests under `k8s/base/` and `k8s/overlays/kind-local/`:
 **Data Partitioning & Bounded Telemetry:**
 - Metrics, shard summaries, and `run_artifacts` partitioned by `run_id`
 - `HDRHistogram` streaming aggregation in Worker RAM with bounded `trace_mode` persistence (`10,000`-row per-run safety cap)
-- Configurable run retention pruning (`EVENTO_RETENTION_TTL`, `EVENTO_RETENTION_MAX_RUNS`)
+- Configurable run retention pruning (`ATLASURI_RETENTION_TTL`, `ATLASURI_RETENTION_MAX_RUNS`)
 
 ---
 
 ## Observability & Monitoring
 
-### Internal Metrics (evento self-monitoring)
+### Internal Metrics (atlasuri self-monitoring)
 - Manager queue depth
 - Worker utilization
 - Database write throughput
@@ -718,7 +718,7 @@ Shipped as Kustomize manifests under `k8s/base/` and `k8s/overlays/kind-local/`:
 
 ### Export Integrations
 ```
-evento Metrics
+atlasuri Metrics
     │
     ├─→ Prometheus (pull/push)
     ├─→ Grafana (dashboards)
@@ -733,23 +733,23 @@ evento Metrics
 - **Centralized:** Forward to ELK, Loki, CloudWatch
 
 ### Live In-Run Telemetry & Test Run Progress
-- **Configurable Snapshot Interval:** `EVENTO_LIVE_STATS_INTERVAL` / `--live-stats-interval` (`1m` default, `5m`, or `10m`); invalid values fail loudly at `evento server` startup. Operators can override the refresh interval per view in the Admin UI Run Inspector (`1 min`, `5 min`, `10 min`).
+- **Configurable Snapshot Interval:** `ATLASURI_LIVE_STATS_INTERVAL` / `--live-stats-interval` (`1m` default, `5m`, or `10m`); invalid values fail loudly at `atlasuri server` startup. Operators can override the refresh interval per view in the Admin UI Run Inspector (`1 min`, `5 min`, `10 min`).
 - **Live Snapshot & Push Streaming:** `LiveRunRegistry` (`src/metrics/live.rs`) samples streaming `StepTelemetryCollector` HDRHistograms, `sysinfo` `ResourceSampler` handles, `VuStats`, and `DataSourceRegistry` / `data_feed_leases` usage at each interval tick, persists active-run snapshots in `run_live_snapshots` + conditional `runs.summary_json`, and pushes updates via SSE (`GET /api/v1/tests/runs/{run_id}/stream`) and polling (`GET /api/v1/tests/runs/{run_id}/summary?live=true&interval=...`). Live snapshots cascade automatically with parent runs under global retention settings (`--retention-ttl`, `--retention-max-runs`, `--retention-sweep-interval`) via `ON DELETE CASCADE`.
 - **Cluster Merging & RunProgress ETA:** In distributed runs, Workers report `ShardLiveStateProto` deltas on heartbeat (`src/cluster/manager_grpc.rs` -> `shard_live:*` run artifacts), and `build_live_summary_from_store` merges shard buckets, resources, VU states (`pending`, `active`, `completed`, `failed`, `stopped`, `cancelled`), and data-feed row consumption cluster-wide. `compute_run_progress` calculates `phase` (`ramp_up`, `steady_state`, `draining`), `overall_percent`, and `eta_ms` as the earlier of duration end and finite data-feed exhaustion (`sample_size * max_uses`).
-- **Prometheus, Grafana & Graceful Degradation:** Bounded active-run gauges `evento_run_progress_ratio{namespace,env}` and `evento_data_feed_rows_remaining{namespace,source}` (zero `run_id` labels) drive new panels in `deploy/grafana/evento-dashboard.json`. In the Admin UI, `RunInspector` shows `LIVE`/`STALE` badges, snapshot age, and `#run-progress-card`, automatically falls back to polling if SSE disconnects, and refreshes `/summary`, `/results`, and `/shards` cleanly on terminal state transitions without page reload. Live snapshot errors never stop or throttle test execution.
+- **Prometheus, Grafana & Graceful Degradation:** Bounded active-run gauges `atlasuri_run_progress_ratio{namespace,env}` and `atlasuri_data_feed_rows_remaining{namespace,source}` (zero `run_id` labels) drive panels in the [Grafana dashboard](./deploy/grafana/atlasuri-dashboard.json). In the Admin UI, `RunInspector` shows `LIVE`/`STALE` badges, snapshot age, and `#run-progress-card`, automatically falls back to polling if SSE disconnects, and refreshes `/summary`, `/results`, and `/shards` cleanly on terminal state transitions without page reload. Live snapshot errors never stop or throttle test execution.
 
 ### In-Process Profiling (`tokio-console`, Manager & Worker `pprof`)
-- **Opt-In `tokio-console`:** Enabled at compile time with `--features tokio-console` and `RUSTFLAGS="--cfg tokio_unstable"`, and activated at runtime via `--tokio-console`, `EVENTO_TOKIO_CONSOLE=true`, or `TOKIO_CONSOLE_BIND=<addr:port>` (`src/telemetry.rs`). Both Manager and Worker binaries fail-warn clearly if requested without the compile-time feature/`cfg`.
+- **Opt-In `tokio-console`:** Enabled at compile time with `--features tokio-console` and `RUSTFLAGS="--cfg tokio_unstable"`, and activated at runtime via `--tokio-console`, `ATLASURI_TOKIO_CONSOLE=true`, or `TOKIO_CONSOLE_BIND=<addr:port>` (`src/telemetry.rs`). Both Manager and Worker binaries fail-warn clearly if requested without the compile-time feature/`cfg`.
 - **Manager & Worker `pprof` Endpoints (`src/admin/pprof.rs`):**
   - `GET /debug/pprof/profile?seconds=30&frequency=99&format=proto|flamegraph` captures on-demand Unix CPU profiles (gzipped protobuf `profile.pb.gz` or SVG flamegraph).
   - `GET /debug/pprof/heap?format=proto|stats` returns `501 Not Implemented` with build/runtime instructions in default builds, or jemalloc heap pprof dumps when compiled with `--features profiling-heap` and `_RJEM_MALLOC_CONF=prof:true`; `?format=stats` returns JSON process RSS/virtual memory stats in all builds.
-- **Zero-Trust Worker Debug Server (`src/cluster/worker_debug.rs`):** `evento worker --debug-port <PORT>` (default `--debug-host 127.0.0.1`) runs an isolated Actix listener serving `/health`, bounded `/metrics` (`evento_worker_*` gauges/counters without `run_id`), and `/debug/pprof/*` without touching `DATABASE_URL` or `EVENTO_MASTER_KEY`.
-- **Security Considerations:** Manager `/debug/*` is excluded from public bypass routes in `is_public_http_path` (`src/admin/auth.rs`) and enforced by `ServerAuthConfig` Bearer/OIDC auth when enabled. Worker binds loopback (`127.0.0.1`) by default, keeps `/health` and `/metrics` open for cluster probes/Prometheus, requires `Authorization: Bearer <EVENTO_WORKER_TOKEN>` on `/debug/pprof/*` when configured, bounds CPU capture parameters (`seconds` in `1..=300`, `frequency` in `1..=1000`), and enforces a single-flight `Semaphore(1)` lock returning `409 Conflict` on concurrent CPU captures.
+- **Zero-Trust Worker Debug Server (`src/cluster/worker_debug.rs`):** `atlasuri worker --debug-port <PORT>` (default `--debug-host 127.0.0.1`) runs an isolated Actix listener serving `/health`, bounded `/metrics` (`atlasuri_worker_*` gauges/counters without `run_id`), and `/debug/pprof/*` without touching `DATABASE_URL` or `ATLASURI_MASTER_KEY`.
+- **Security Considerations:** Manager `/debug/*` is excluded from public bypass routes in `is_public_http_path` (`src/admin/auth.rs`) and enforced by `ServerAuthConfig` Bearer/OIDC auth when enabled. Worker binds loopback (`127.0.0.1`) by default, keeps `/health` and `/metrics` open for cluster probes/Prometheus, requires `Authorization: Bearer <ATLASURI_WORKER_TOKEN>` on `/debug/pprof/*` when configured, bounds CPU capture parameters (`seconds` in `1..=300`, `frequency` in `1..=1000`), and enforces a single-flight `Semaphore(1)` lock returning `409 Conflict` on concurrent CPU captures.
 
 ### Runtime-Editable Server Concurrency Limits
 - **Atomic Admission Control (`src/admin/server.rs`):** `RunLimiter` stores `max_concurrent_runs` (`AtomicUsize`, `1..=10_000`, default `10`) and `max_active_vus` (`AtomicU32`, `1..=100_000`, default `500`) using `Acquire`/`Release` ordering under `guard` so live updates take effect immediately on `try_acquire` without killing or interrupting active test runs.
-- **Persistence & Multi-Manager Sync (`src/engine/storage/sql_store.rs`):** Runtime updates are persisted fail-closed in `server_settings` (`key = "concurrency_limits"`) for both SQLite and PostgreSQL before mutating in-memory atomics (`503 Service Unavailable` on DB write error). Managers load persisted limits on startup (with explicit CLI `--max-concurrent-runs`/`--max-active-vus` or `EVENTO_MAX_CONCURRENT_RUNS`/`EVENTO_MAX_ACTIVE_VUS` taking startup precedence) and sync newer writes every `5s` and on `GET`.
-- **REST, Prometheus, MCP & Admin UI:** Authenticated endpoints `GET /api/v1/admin/settings/concurrency` and `PUT /api/v1/admin/settings/concurrency`, MCP tools `get_concurrency_limits` and `update_concurrency_limits`, immediate Prometheus gauge reflection (`evento_max_concurrent_runs`, `evento_max_active_vus`), and the Dashboard **Server Concurrency Limits** card (`ui/src/pages/DashboardPage.tsx`) surface current vs configured caps and an `Over Limit` indicator when active usage exceeds lowered caps.
+- **Persistence & Multi-Manager Sync (`src/engine/storage/sql_store.rs`):** Runtime updates are persisted fail-closed in `server_settings` (`key = "concurrency_limits"`) for both SQLite and PostgreSQL before mutating in-memory atomics (`503 Service Unavailable` on DB write error). Managers load persisted limits on startup (with explicit CLI `--max-concurrent-runs`/`--max-active-vus` or `ATLASURI_MAX_CONCURRENT_RUNS`/`ATLASURI_MAX_ACTIVE_VUS` taking startup precedence) and sync newer writes every `5s` and on `GET`.
+- **REST, Prometheus, MCP & Admin UI:** Authenticated endpoints `GET /api/v1/admin/settings/concurrency` and `PUT /api/v1/admin/settings/concurrency`, MCP tools `get_concurrency_limits` and `update_concurrency_limits`, immediate Prometheus gauge reflection (`atlasuri_max_concurrent_runs`, `atlasuri_max_active_vus`), and the Dashboard **Server Concurrency Limits** card (`ui/src/pages/DashboardPage.tsx`) surface current vs configured caps and an `Over Limit` indicator when active usage exceeds lowered caps.
 
 ### Standardized Run, Test Case & Suite Comparison + AI Provider Config
 - **Comparison Engine (`src/metrics/compare.rs`):** Produces `RunComparisonReport` comparing any two `run`, `test_case` (`id[@version]` or explicit `left_version`/`right_version` plus optional `left_run_id`/`right_run_id` overrides with mismatch `400` and zero-run `404`), or `suite` (`suite_run_id`) targets across throughput, HDRHistogram latency percentiles (`min`/`avg`/`p50`/`p95`/`p99`/`max`), error rate, `unrecovered_failures`, `custom_metrics` (with `by_dimension` breakdowns), `validation.business_rules`, VU latency/state summaries, host `resources`, redacted `config_diffs`, and per-member `suite_members` diffs (`added`, `removed`, `regressed`, `improved`, `unchanged`).
@@ -795,7 +795,7 @@ pub trait ProtocolPlugin: Send + Sync {
 
 // Register plugin
 #[no_mangle]
-pub extern "C" fn evento_plugin_register() -> Box<dyn ProtocolPlugin> {
+pub extern "C" fn atlasuri_plugin_register() -> Box<dyn ProtocolPlugin> {
     Box::new(MyCustomProtocol::new())
 }
 ```
@@ -820,21 +820,21 @@ pub extern "C" fn evento_plugin_register() -> Box<dyn ProtocolPlugin> {
          │ 1. Generate test from code
          ▼
 ┌─────────────────┐
-│ evento SDK      │
+│ atlasuri SDK      │
 │ (Python/Rust)   │
 └────────┬────────┘
          │
          │ 2. Submit test
          ▼
 ┌─────────────────┐
-│ evento API      │
+│ atlasuri API      │
 │ (REST/gRPC)     │
 └────────┬────────┘
          │
          │ 3. Execute
          ▼
 ┌─────────────────┐
-│ evento Platform │
+│ atlasuri Platform │
 └────────┬────────┘
          │
          │ 4. Stream results
@@ -1001,7 +1001,7 @@ pub extern "C" fn evento_plugin_register() -> Box<dyn ProtocolPlugin> {
 **Mitigation:** Version plugins, provide migration tools
 
 **Risk:** High write volume during extreme load tests impacting shared PostgreSQL
-**Mitigation:** Default `trace_mode: failures_only` on load runs, stream `HDRHistogram` buckets once at shard completion (plus periodic heartbeats), and enforce the `10,000`-row per-run step trace cap (`EVENTO_MAX_STORED_TRACES_PER_RUN`)
+**Mitigation:** Default `trace_mode: failures_only` on load runs, stream `HDRHistogram` buckets once at shard completion (plus periodic heartbeats), and enforce the `10,000`-row per-run step trace cap (`ATLASURI_MAX_STORED_TRACES_PER_RUN`)
 
 **Risk:** Insight Engine quality (false positives)
 **Mitigation:** Start conservative (rule-based), add confidence scores, user feedback loop
@@ -1069,7 +1069,7 @@ The local patch adds the TLS server name to the session builder.
 ### Event Hubs workload identity and LDAP TLS
 
 Event Hubs workload identity uses the Azure SDK and the projected service account token.
-Evento acquires a token before it connects to Kafka.
+Atlasuri acquires a token before it connects to Kafka.
 The Kafka client caches tokens and reports token acquisition failures.
 
 LDAP resolves a TLS profile before it creates a connection.

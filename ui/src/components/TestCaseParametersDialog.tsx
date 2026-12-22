@@ -26,7 +26,7 @@ export function TestCaseParametersDialog({
   onClose: () => void;
   onRun: (inputs: Inputs) => Promise<boolean>;
 }) {
-  const key = `evento-testcase-parameters:${caseId}`;
+  const key = `atlasuri-testcase-parameters:${caseId}`;
   const [rows, setRows] = React.useState(() => {
     const saved = fields(readPreference<unknown>(key, {}, (value): value is object =>
       !!value && typeof value === 'object' && !Array.isArray(value)));

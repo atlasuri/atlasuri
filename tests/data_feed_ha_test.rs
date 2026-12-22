@@ -1,29 +1,29 @@
 use actix_web::{App, HttpResponse, test as actix_test, web};
-use chrono::Utc;
-use evento::admin::auth::ServerAuthConfig;
-use evento::admin::metrics::PrometheusMetrics;
-use evento::admin::server::{
+use atlasuri::admin::auth::ServerAuthConfig;
+use atlasuri::admin::metrics::PrometheusMetrics;
+use atlasuri::admin::server::{
     AppState, RunLimiter, SystemMetricSnapshot, SystemStatus, configure_admin_routes,
 };
-use evento::cluster::coordinator::ClusterCoordinator;
-use evento::cluster::manager_grpc::{
+use atlasuri::cluster::coordinator::ClusterCoordinator;
+use atlasuri::cluster::manager_grpc::{
     ManagerGrpcService, enqueue_distributed_run_with_feed_store, serve_manager_grpc,
 };
-use evento::cluster::worker_agent::{
+use atlasuri::cluster::worker_agent::{
     FailoverClusterClient, WorkerAgent, WorkerAgentConfig, WorkerFeedCache,
 };
-use evento::dsl::dsl_parser::TestPlan;
-use evento::dsl::schema_check::find_unknown_test_plan_keys;
-use evento::engine::compiler::{Compiler, prepare_execution_plan};
-use evento::engine::config::StorageConfig;
-use evento::engine::data_source::{DataFeedLeaseClient, DataSourceRegistry, MAX_RHAI_ALL_ROWS};
-use evento::engine::feed_store::{FeedBlobStore, FeedStore};
-use evento::engine::manager::RunManager;
-use evento::engine::mapped_data_source::MappedDataSource;
-use evento::engine::state::{RunState, StepResult, StepStatus};
-use evento::engine::storage::{DataFeedLeaseRecord, SqlStore};
-use evento::profiles::{ProfileRegistry, SledProfileStore};
-use evento::testcases::store::SledTestCaseStore;
+use atlasuri::dsl::dsl_parser::TestPlan;
+use atlasuri::dsl::schema_check::find_unknown_test_plan_keys;
+use atlasuri::engine::compiler::{Compiler, prepare_execution_plan};
+use atlasuri::engine::config::StorageConfig;
+use atlasuri::engine::data_source::{DataFeedLeaseClient, DataSourceRegistry, MAX_RHAI_ALL_ROWS};
+use atlasuri::engine::feed_store::{FeedBlobStore, FeedStore};
+use atlasuri::engine::manager::RunManager;
+use atlasuri::engine::mapped_data_source::MappedDataSource;
+use atlasuri::engine::state::{RunState, StepResult, StepStatus};
+use atlasuri::engine::storage::{DataFeedLeaseRecord, SqlStore};
+use atlasuri::profiles::{ProfileRegistry, SledProfileStore};
+use atlasuri::testcases::store::SledTestCaseStore;
+use chrono::Utc;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::TcpListener;
@@ -49,7 +49,7 @@ impl FeedBlobStore for SharedDirBlobStore {
         &self,
         sha256: &str,
         local_path: &std::path::Path,
-    ) -> Result<(), evento::engine::feed_store::FeedStoreError> {
+    ) -> Result<(), atlasuri::engine::feed_store::FeedStoreError> {
         tokio::fs::create_dir_all(&self.dir).await?;
         let target = self.dir.join(format!("{sha256}.data"));
         if !target.exists() {
@@ -63,7 +63,7 @@ impl FeedBlobStore for SharedDirBlobStore {
         sha256: &str,
         file: &mut tokio::fs::File,
         hasher: &mut sha2::Sha256,
-    ) -> Result<u64, evento::engine::feed_store::FeedStoreError> {
+    ) -> Result<u64, atlasuri::engine::feed_store::FeedStoreError> {
         use sha2::Digest as _;
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -86,7 +86,7 @@ impl FeedBlobStore for SharedDirBlobStore {
     async fn delete_blob(
         &self,
         sha256: &str,
-    ) -> Result<(), evento::engine::feed_store::FeedStoreError> {
+    ) -> Result<(), atlasuri::engine::feed_store::FeedStoreError> {
         let _ = tokio::fs::remove_file(self.dir.join(format!("{sha256}.data"))).await;
         Ok(())
     }
@@ -94,7 +94,7 @@ impl FeedBlobStore for SharedDirBlobStore {
     async fn exists(
         &self,
         sha256: &str,
-    ) -> Result<bool, evento::engine::feed_store::FeedStoreError> {
+    ) -> Result<bool, atlasuri::engine::feed_store::FeedStoreError> {
         Ok(self.dir.join(format!("{sha256}.data")).exists())
     }
 }
@@ -114,7 +114,7 @@ fn build_app_state(
     let testcases = Arc::new(SledTestCaseStore::new(Arc::clone(&store)));
     let state = web::Data::new(AppState {
         status: Arc::new(RwLock::new(SystemStatus {
-            evento_core: "Active".to_string(),
+            atlasuri_core: "Active".to_string(),
             storage_backend: "sqlite".to_string(),
             storage_status: "Healthy".to_string(),
             cluster_mode: "standalone".to_string(),
@@ -138,9 +138,9 @@ fn build_app_state(
         retention_ttl: None,
         retention_max_runs: None,
         distributed_dispatch: false,
-        run_runtime: evento::engine::manager::multi_thread_runtime_handle(),
-        live_stats_interval: evento::engine::config::LiveStatsInterval::OneMinute,
-        live_registry: Arc::new(evento::metrics::LiveRunRegistry::new()),
+        run_runtime: atlasuri::engine::manager::multi_thread_runtime_handle(),
+        live_stats_interval: atlasuri::engine::config::LiveStatsInterval::OneMinute,
+        live_registry: Arc::new(atlasuri::metrics::LiveRunRegistry::new()),
     });
     (state, store, feed_store)
 }
@@ -288,7 +288,7 @@ async fn test_layer2_3_6_rest_upload_dataset_uri_live_wire_and_409_413_security(
     assert_eq!(big_resp.status().as_u16(), 413);
 
     // 3. Valid multipart upload with leading zeros, RFC-4180 quotes, and Unicode
-    let boundary = "----eventoBoundary123";
+    let boundary = "----atlasuriBoundary123";
     let csv_body = "\u{feff}id,company,city\n\"00123\",\"Acme, Inc.\",\"café-日本語\"\n";
     let multipart_payload = format!(
         "--{boundary}\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nusers_prod\r\n\
@@ -818,10 +818,10 @@ scenario:
 
     // Check Prometheus metrics recorded on Manager 2
     let metrics_text = prom2.render(&RunLimiter::new(10, 500));
-    assert!(metrics_text.contains("evento_data_feed_rows_leased_total"));
-    assert!(metrics_text.contains("evento_data_feed_lease_duration_seconds_count"));
-    assert!(metrics_text.contains("evento_data_feed_cache_requests_total"));
-    assert!(metrics_text.contains("evento_data_feed_stream_bytes_total"));
+    assert!(metrics_text.contains("atlasuri_data_feed_rows_leased_total"));
+    assert!(metrics_text.contains("atlasuri_data_feed_lease_duration_seconds_count"));
+    assert!(metrics_text.contains("atlasuri_data_feed_cache_requests_total"));
+    assert!(metrics_text.contains("atlasuri_data_feed_stream_bytes_total"));
 
     cancel2.cancel();
     sut_handle.stop(true).await;

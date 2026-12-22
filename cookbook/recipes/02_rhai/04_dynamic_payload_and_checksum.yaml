@@ -60,8 +60,8 @@ scenario:
     endpoint: http://localhost:8082/post
     method: POST
     headers:
-      x-evento-signature: "${x_signature}"
-      x-evento-nonce: "${nonce}"
+      x-atlasuri-signature: "${x_signature}"
+      x-atlasuri-nonce: "${nonce}"
     body: "${signed_envelope}"
     extract:
       echo_body: response.body
@@ -87,9 +87,9 @@ scenario:
       let parsed = as_json(context.echo_body);
       let meta = parsed.json.meta;
       let recomputed = fnv1a_32("POST|/post|" + meta.nonce + "|" + meta.account_id);
-      let echoed_sig = parsed.headers["X-Evento-Signature"];
+      let echoed_sig = parsed.headers["X-Atlasuri-Signature"];
       if echoed_sig == () {
-        echoed_sig = parsed.headers["x-evento-signature"];
+        echoed_sig = parsed.headers["x-atlasuri-signature"];
       }
       if recomputed != echoed_sig {
         throw `Signature mismatch: expected ${recomputed}, got ${echoed_sig}`;

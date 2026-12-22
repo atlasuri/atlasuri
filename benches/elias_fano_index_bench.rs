@@ -1,10 +1,10 @@
-use criterion::{Criterion, criterion_group, criterion_main};
-use evento::engine::data_source::SamplingMode;
-use evento::engine::elias_fano::{
+use atlasuri::engine::data_source::SamplingMode;
+use atlasuri::engine::elias_fano::{
     EliasFanoSpanIndex, FLAG_HAS_HEADER, MappedIndexSidecar, parse_sha256_bytes,
 };
-use evento::engine::feistel::FeistelSchedule;
-use evento::engine::mapped_data_source::{MappedDataSource, MappedFormat, RowSpan};
+use atlasuri::engine::feistel::FeistelSchedule;
+use atlasuri::engine::mapped_data_source::{MappedDataSource, MappedFormat, RowSpan};
+use criterion::{Criterion, criterion_group, criterion_main};
 use sha2::{Digest, Sha256};
 use std::hint::black_box;
 use std::io::Write as _;

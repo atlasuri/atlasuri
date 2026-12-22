@@ -1,12 +1,12 @@
-# `evento` Engineering & Testing Guidelines
+# `atlasuri` Engineering & Testing Guidelines
 
-This document captures the architectural postmortem from `v0.2.1`–`v0.2.2` and defines the mandatory testing matrix for all future work on `evento`.
+This document captures the architectural postmortem from `v0.2.1`–`v0.2.2` and defines the mandatory testing matrix for all future work on `atlasuri`.
 
 ---
 
 ## 1. Deep-Study Postmortem: Why the Script → Loop → HTTP Chain Failed in the Field
 
-During real-world validation, a customer scenario (`seed_accounts` in Rhai → `loop` `over`/`from` → real `https` GET with header substitution → `extract` `response.status` & `response.body` → Rhai assertion) exposed **five interlocking blind spots** in how we had tested `evento`:
+During real-world validation, a customer scenario (`seed_accounts` in Rhai → `loop` `over`/`from` → real `https` GET with header substitution → `extract` `response.status` & `response.body` → Rhai assertion) exposed **five interlocking blind spots** in how we had tested `atlasuri`:
 
 ### 1.1 Parser Tests Masqueraded as Runtime Coverage
 - `60` of `71` library unit tests (`src/dsl/tests.rs`) only called `TestPlan::from_yaml_str(yaml)` to verify AST deserialization. They never compiled an `ExecutionPlan` or executed a single step through `RunManager` / `VuWorker`.
@@ -58,7 +58,7 @@ Before merging a feature or cutting a release:
 2. **Negative & Boundary Cases**: At least one negative test verifies the feature fails loudly with a clear message on bad input (missing var, bad type, offline target, failed assertion).
 3. **Edge-Case & Multi-VU Coverage**: Verify leading-zero strings, Unicode/escaping, non-JSON payloads where applicable, and multi-VU isolation when modifying `VuContext`, loops, or extractors.
 4. **Real Wire Verification**: Protocol or HTTP client changes include a `mock_strategy: disabled` live-transport test.
-5. **Clean Verification Gate**: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all-targets`, and release binary smoke checks (`evento --version`, `evento run`) all pass after the final edit.
+5. **Clean Verification Gate**: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all-targets`, and release binary smoke checks (`atlasuri --version`, `atlasuri run`) all pass after the final edit.
 
 ### Live connector regression tests
 
@@ -77,7 +77,7 @@ MCP `validate_dsl` defaults to static validation. Set `probe: true` to check con
 
 ## 4. Agent development and verification loop
 
-Use managed Evento test cases as the review record for application behavior. A test case preserves the scenario and its versions. A test run records one execution of a test case version.
+Use managed Atlasuri test cases as the review record for application behavior. A test case preserves the scenario and its versions. A test run records one execution of a test case version.
 
 ### Name the test case
 
@@ -88,7 +88,7 @@ Use managed Evento test cases as the review record for application behavior. A t
 5. Keep the same namespace for all versions and runs of a test case.
 6. Put the user story ID in the managed test case's `story_ref` field.
 7. Put the target environment in `env`.
-8. Use the Evento run ID to identify a test run.
+8. Use the Atlasuri run ID to identify a test run.
 
 | Field | RDT example |
 |---|---|
@@ -96,8 +96,8 @@ Use managed Evento test cases as the review record for application behavior. A t
 | Test case and run namespace | `rdt/device-change/same-tier-skips-order` |
 | Display name | Same-tier device change skips order creation |
 | Managed `story_ref` | `US-02` |
-| Test case identity | Evento test case UUID |
-| Test run identity | Evento run UUID |
+| Test case identity | Atlasuri test case UUID |
+| Test run identity | Atlasuri run UUID |
 
 ### Describe the scenario
 
@@ -142,7 +142,7 @@ description: |
 15. Rerun the same test case version to verify the fix.
 16. Run the related test cases to check for regressions.
 17. Record the test case namespace, UUID, version, and red and green run IDs.
-18. Verify that a reviewer can find the case by namespace and its runs by ID in Evento.
+18. Verify that a reviewer can find the case by namespace and its runs by ID in Atlasuri.
 
 Use direct `run_test` for a temporary investigation. Save and run a managed test case when you use its result as acceptance evidence. If the baseline already passes, record that result and the behavior it proves.
 

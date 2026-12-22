@@ -1,4 +1,4 @@
-# <img src="./evento-asset-library/assets/icons/adaptive/evento-mark.svg" width="26" height="26" alt="evento" /> evento: Vision and Requirements
+# <img src="./atlasuri-asset-library/assets/icons/adaptive/atlasuri-mark.svg" width="26" height="26" alt="atlasuri" /> atlasuri: Vision and Requirements
 
 ## Date: July 27, 2026 (Updated)
 ### Original: July 18, 2026
@@ -17,15 +17,15 @@ That world no longer exists.
 
 When an AI agent generates a microservice that publishes to Kafka, writes to PostgreSQL, triggers a CDC event, and expects a downstream Cassandra materialized view to be eventually consistent within 5 seconds — what tool validates that? When the agent needs to understand *why* a checkout flow fails under load at the exact moment the inventory service starts returning 503s — what tool provides that causal analysis? When the same agent needs to run the test again with modified chaos parameters, parse the structured results, fix the code, and re-validate — all without a human touching a keyboard — what tool closes that loop?
 
-**Nothing does. That is why evento exists.**
+**Nothing does. That is why atlasuri exists.**
 
-### What evento Is
+### What atlasuri Is
 
-**evento is an intelligent, multi-protocol validation and optimization platform designed from the ground up for the age of agentic software development.**
+**atlasuri is an intelligent, multi-protocol validation and optimization platform designed from the ground up for the age of agentic software development.**
 
 It is not a load testing tool with extra features bolted on. It is not an API testing framework that happens to support Kafka. It is a fundamentally new kind of system that treats test execution as a **directed graph of stateful, protocol-agnostic steps** orchestrated through a declarative DSL, executed by a Rust-native engine, and designed to produce **machine-readable, causally-rich output** that both humans and AI agents can act on.
 
-evento's core thesis is simple: **the testing tool and the code-generation agent must speak the same language.** If an AI agent can read a YAML file to understand what a test does, modify it to test a different hypothesis, submit it to an API, receive structured failure diagnostics with suggested fixes tied to specific code locations, and iterate until quality gates pass — then software development has crossed a threshold. The agent is no longer just writing code. It is *validating* code. It is *understanding* systems. It is closing the loop from intent to verified behavior, autonomously.
+atlasuri's core thesis is simple: **the testing tool and the code-generation agent must speak the same language.** If an AI agent can read a YAML file to understand what a test does, modify it to test a different hypothesis, submit it to an API, receive structured failure diagnostics with suggested fixes tied to specific code locations, and iterate until quality gates pass — then software development has crossed a threshold. The agent is no longer just writing code. It is *validating* code. It is *understanding* systems. It is closing the loop from intent to verified behavior, autonomously.
 
 ### Core Principles
 
@@ -33,7 +33,7 @@ evento's core thesis is simple: **the testing tool and the code-generation agent
 
 2. **Protocol-Agnostic Orchestration.** A single test can span HTTP, Kafka, PostgreSQL, Cassandra, EventHub, gRPC, and embedded scripts. The DSL abstracts away protocol differences; the engine handles the wiring. A step is a step, whether it sends an HTTP POST or inserts a row into a database.
 
-3. **Temporal and Causal Awareness.** evento doesn't just check that things happened — it checks that things happened *in the right order, within the right time window, and with the right causal relationships.* Temporal assertions like `within: 5s`, async observation patterns, and CDC tracking are first-class DSL constructs, not afterthoughts.
+3. **Temporal and Causal Awareness.** atlasuri doesn't just check that things happened — it checks that things happened *in the right order, within the right time window, and with the right causal relationships.* Temporal assertions like `within: 5s`, async observation patterns, and CDC tracking are first-class DSL constructs, not afterthoughts.
 
 4. **Declarative Power, Scripting Escape Hatch.** 80% of testing scenarios are expressible in pure YAML: send a request, extract a value, validate a response, loop over a collection, branch on success or failure. For the remaining 20% — payload transformation, complex math, custom hashing — the Rhai embedded scripting engine provides a zero-overhead, sandboxed, Rust-native escape hatch, directly inside the YAML.
 
@@ -46,7 +46,7 @@ evento's core thesis is simple: **the testing tool and the code-generation agent
 ## Primary Users
 
 1. **AI Agents** (first-class citizen) — autonomous software development agents that generate, execute, analyze, and iterate on tests programmatically via the REST API
-2. **Developers** — using evento to validate multi-service flows during development with a simple CLI and YAML files
+2. **Developers** — using atlasuri to validate multi-service flows during development with a simple CLI and YAML files
 3. **QA Engineers** — building comprehensive functional and performance validation suites with the full DSL
 4. **DevOps/SRE** — production readiness, chaos engineering, and reliability testing
 
@@ -86,7 +86,7 @@ evento's core thesis is simple: **the testing tool and the code-generation agent
 #### Infrastructure
 - **Admin REST API** — Actix-web server on port 8080 with endpoints for submitting runs (`POST /api/v1/tests/run`), listing runs, querying status, fetching step-level results, system metrics history, and an async audit demo.
 - **Admin Dashboard UI** — Single-page HTML dashboard with real-time run monitoring, step-level telemetry inspection, namespace filtering, system metrics visualization, and execution history.
-- **CLI Client** (`evento-client`) — Command-line tool for submitting YAML test plans, querying run status, and listing runs.
+- **CLI Client** (`atlasuri-client`) — Command-line tool for submitting YAML test plans, querying run status, and listing runs.
 - **Sled Embedded Storage** — All run plans, execution states, step-level telemetry (context_before, context_after, latency, status), and VU context are persisted to an embedded Sled key-value store.
 - **Docker Support** — Dockerfile and `docker-compose.yaml` for containerized deployment with PostgreSQL, Cassandra, and Kafka infrastructure.
 - **Simulator Server** — Built-in mock HTTP server on port 8081 for testing without external dependencies.
@@ -185,7 +185,7 @@ scenario:
 
 ### Control Flow as a Graph
 
-**Not just linear steps** — evento supports complex execution patterns:
+**Not just linear steps** — atlasuri supports complex execution patterns:
 
 ```yaml
 scenario:
@@ -239,11 +239,11 @@ scenario:
 
 ### Architecture
 
-evento uses a **single-binary server** architecture (with distributed workers planned for future phases):
+atlasuri uses a **single-binary server** architecture (with distributed workers planned for future phases):
 
 ```
 ┌─────────────────────────────────────────────────┐
-│                  evento server                  │
+│                  atlasuri server                  │
 │  ┌──────────┐  ┌──────────┐  ┌──────────────┐  │
 │  │ REST API │  │ Admin UI │  │ Simulator    │  │
 │  │ :8080    │  │ :8080    │  │ Mock :8081   │  │
@@ -271,7 +271,7 @@ evento uses a **single-binary server** architecture (with distributed workers pl
 └─────────────────────────────────────────────────┘
 
 ┌─────────────────────────────────────────────────┐
-│              evento-client (CLI)                 │
+│              atlasuri-client (CLI)                 │
 │  run --plan test.yaml                           │
 │  status --run-id <uuid>                         │
 │  list                                           │
@@ -317,7 +317,7 @@ evento uses a **single-binary server** architecture (with distributed workers pl
 
 ### Machine-Readable I/O
 
-The entire evento interface is designed for programmatic consumption:
+The entire atlasuri interface is designed for programmatic consumption:
 
 **Input:** Declarative YAML — parseable, generatable, diffable
 **Output:** Structured JSON — step-level telemetry with full context snapshots
@@ -348,11 +348,11 @@ The entire evento interface is designed for programmatic consumption:
 ```
 1. AI Agent reads user story or code change
    ↓
-2. Agent generates evento YAML test
+2. Agent generates atlasuri YAML test
    ↓
 3. Agent submits via REST API: POST /api/v1/tests/run
    ↓
-4. evento compiles, executes, records telemetry
+4. atlasuri compiles, executes, records telemetry
    ↓
 5. Agent queries results: GET /api/v1/tests/runs/{id}/results
    ↓
@@ -372,7 +372,7 @@ Current AI coding agents can generate code, but they cannot **close the verifica
 - Test that a payment retry mechanism recovers from a 503 after 2 attempts
 - Confirm that an eventually-consistent system converges within an SLA window
 
-evento gives agents the ability to **reason about distributed behavior across time, across protocols, and across service boundaries.** This is the missing piece between "AI writes code" and "AI validates systems."
+atlasuri gives agents the ability to **reason about distributed behavior across time, across protocols, and across service boundaries.** This is the missing piece between "AI writes code" and "AI validates systems."
 
 ---
 
@@ -445,10 +445,10 @@ Every step execution records:
 ## Success Criteria
 
 ### For AI Agents
-- Agent can generate valid evento YAML from code analysis
+- Agent can generate valid atlasuri YAML from code analysis
 - Agent can submit tests via REST API and parse structured JSON results
 - Agent can identify root cause from `context_before` / `context_after` diffs
-- Agent can iteratively improve software based on evento feedback
+- Agent can iteratively improve software based on atlasuri feedback
 - 90% of agent-generated tests run without human intervention
 
 ### For Human Users
@@ -471,13 +471,13 @@ Every step execution records:
 2. **Data Generation:** Should faker integration be built-in or provided via Rhai script libraries?
 3. **Insight Engine:** How deep should automated failure analysis go? (Pattern matching? Statistical? ML-based?)
 4. **Plugin Distribution:** Package manager, Git-based registry, or WASM module store?
-5. **MCP Integration:** How should evento expose itself to AI agents via Model Context Protocol tooling?
+5. **MCP Integration:** How should atlasuri expose itself to AI agents via Model Context Protocol tooling?
 
 ---
 
 ## Competitive Positioning
 
-| Capability | JMeter | Gatling | k6 | Locust | **evento** |
+| Capability | JMeter | Gatling | k6 | Locust | **atlasuri** |
 |------------|--------|---------|----|---------|----|
 | Multi-protocol in single test | ❌ | ❌ | ❌ | ❌ | ✅ |
 | Temporal assertions (`within`) | ❌ | ❌ | ❌ | ❌ | ✅ |
@@ -492,4 +492,4 @@ Every step execution records:
 
 ---
 
-*This document reflects the state of evento as of July 27, 2026. It is a living document that will be updated as new capabilities are implemented and validated.*
+*This document reflects the state of atlasuri as of July 27, 2026. It is a living document that will be updated as new capabilities are implemented and validated.*

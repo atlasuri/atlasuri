@@ -1,8 +1,8 @@
-# Competitive Analysis: evento vs Existing Load Testing Tools
+# Competitive Analysis: atlasuri vs Existing Load Testing Tools
 
 ## Date: July 18, 2026
 
-This document captures our analysis of existing load testing tools and how `evento` can differentiate itself in the market.
+This document captures our analysis of existing load testing tools and how `atlasuri` can differentiate itself in the market.
 
 ---
 
@@ -69,7 +69,7 @@ This document captures our analysis of existing load testing tools and how `even
 
 ---
 
-## evento Differentiation Strategy
+## atlasuri Differentiation Strategy
 
 ### 1. True Protocol Abstraction in DSL
 
@@ -124,7 +124,7 @@ steps:
 
 **Current tools:** Require manual scripting to extract and pass values between steps. JMeter's "correlation" is notoriously painful and error-prone.
 
-**evento advantage:** First-class context management built into the DSL with type-safe variable passing.
+**atlasuri advantage:** First-class context management built into the DSL with type-safe variable passing.
 
 ---
 
@@ -200,7 +200,7 @@ protocols:
 
 **Gap in market:** JMeter, Gatling, k6, and Locust are HTTP-first tools. Enterprise systems use JMS, mainframe protocols, database queries, and proprietary messaging systems. These are afterthoughts in existing tools.
 
-**evento positioning:** Enterprise integration testing platform, not just HTTP load tester.
+**atlasuri positioning:** Enterprise integration testing platform, not just HTTP load tester.
 
 ---
 
@@ -228,7 +228,7 @@ protocols:
 - Gatling forces you into Scala
 - JMeter's scripting is ugly Groovy embedded in XML
 - k6 forces everything into JavaScript
-- evento gives you an escape hatch without leaving the tool ecosystem
+- atlasuri gives you an escape hatch without leaving the tool ecosystem
 
 ---
 
@@ -262,13 +262,13 @@ metrics:
 - k6 has good HTTP metrics but lacks protocol-specific observability
 - JMeter's reporting is from the early 2000s
 - Gatling has decent reporting but not real-time streaming
-- evento could have modern observability as a first-class citizen from day one
+- atlasuri could have modern observability as a first-class citizen from day one
 
 ---
 
-## Summary: evento's Competitive Moat
+## Summary: atlasuri's Competitive Moat
 
-### What Makes evento 10x Better
+### What Makes atlasuri 10x Better
 
 1. **One DSL, all protocols** - competitors are HTTP tools with protocol extensions bolted on
 2. **Enterprise protocols first-class** - JMS, mainframe, legacy systems (massive underserved market)
@@ -282,7 +282,7 @@ metrics:
 
 ## The Elevator Pitch
 
-> **"JMeter and Gatling are HTTP load testers. evento is an enterprise integration testing platform."**
+> **"JMeter and Gatling are HTTP load testers. atlasuri is an enterprise integration testing platform."**
 > 
 > Test your complete business flows: Kafka → gRPC → Database → HTTP with one unified script, real production data patterns, and business-level assertions - not just response codes.
 

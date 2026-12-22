@@ -1,27 +1,27 @@
 use actix_web::{App, HttpResponse, HttpServer, middleware::from_fn, test as actix_test, web};
-use chrono::{Duration as ChronoDuration, Utc};
-use evento::admin::auth::{ServerAuthConfig, server_auth_middleware};
-use evento::admin::metrics::{PrometheusMetrics, http_metrics_middleware};
-use evento::admin::pprof::configure_pprof_routes;
-use evento::admin::server::{
+use atlasuri::admin::auth::{ServerAuthConfig, server_auth_middleware};
+use atlasuri::admin::metrics::{PrometheusMetrics, http_metrics_middleware};
+use atlasuri::admin::pprof::configure_pprof_routes;
+use atlasuri::admin::server::{
     AppState, RunLimiter, SystemMetricSnapshot, SystemStatus, configure_admin_routes,
 };
-use evento::cluster::coordinator::ClusterCoordinator;
-use evento::cluster::manager_grpc::{
+use atlasuri::cluster::coordinator::ClusterCoordinator;
+use atlasuri::cluster::manager_grpc::{
     ManagerGrpcService, enqueue_distributed_run_with_feed_store, serve_manager_grpc,
 };
-use evento::cluster::worker_agent::{WorkerAgent, WorkerAgentConfig};
-use evento::cluster::worker_debug::{WorkerMetricsState, start_worker_debug_server};
-use evento::dsl::dsl_parser::TestPlan;
-use evento::engine::compiler::Compiler;
-use evento::engine::config::{LiveStatsInterval, StorageConfig};
-use evento::engine::feed_store::FeedStore;
-use evento::engine::state::RunState;
-use evento::engine::storage::{ControlPlaneStore, SqlStore};
-use evento::mcp::server::McpBackend;
-use evento::metrics::{LiveRunRegistry, RunSummary};
-use evento::profiles::SledProfileStore;
-use evento::testcases::store::SledTestCaseStore;
+use atlasuri::cluster::worker_agent::{WorkerAgent, WorkerAgentConfig};
+use atlasuri::cluster::worker_debug::{WorkerMetricsState, start_worker_debug_server};
+use atlasuri::dsl::dsl_parser::TestPlan;
+use atlasuri::engine::compiler::Compiler;
+use atlasuri::engine::config::{LiveStatsInterval, StorageConfig};
+use atlasuri::engine::feed_store::FeedStore;
+use atlasuri::engine::state::RunState;
+use atlasuri::engine::storage::{ControlPlaneStore, SqlStore};
+use atlasuri::mcp::server::McpBackend;
+use atlasuri::metrics::{LiveRunRegistry, RunSummary};
+use atlasuri::profiles::SledProfileStore;
+use atlasuri::testcases::store::SledTestCaseStore;
+use chrono::{Duration as ChronoDuration, Utc};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
@@ -53,7 +53,7 @@ fn build_app_state_with_auth(
     let live_registry = Arc::new(LiveRunRegistry::new());
     let state = web::Data::new(AppState {
         status: Arc::new(RwLock::new(SystemStatus {
-            evento_core: "Active".to_string(),
+            atlasuri_core: "Active".to_string(),
             storage_backend: "sqlite".to_string(),
             storage_status: "Healthy".to_string(),
             cluster_mode: "standalone".to_string(),
@@ -77,7 +77,7 @@ fn build_app_state_with_auth(
         retention_ttl: config_default_ttl(),
         retention_max_runs: Some(100),
         distributed_dispatch: false,
-        run_runtime: evento::engine::manager::multi_thread_runtime_handle(),
+        run_runtime: atlasuri::engine::manager::multi_thread_runtime_handle(),
         live_stats_interval: live_interval,
         live_registry: Arc::clone(&live_registry),
     });
@@ -357,18 +357,19 @@ async fn test_backlog_25_profiling_endpoints_auth_bounds_concurrency_and_worker_
         .unwrap();
     assert_eq!(w_metrics.status().as_u16(), 200);
     let w_metrics_text = w_metrics.text().await.unwrap();
-    assert!(w_metrics_text.contains("evento_worker_max_vus{worker_id=\"worker-dbg-1\"} 16"));
-    assert!(w_metrics_text.contains("evento_worker_active_vus{worker_id=\"worker-dbg-1\"} 4"));
+    assert!(w_metrics_text.contains("atlasuri_worker_max_vus{worker_id=\"worker-dbg-1\"} 16"));
+    assert!(w_metrics_text.contains("atlasuri_worker_active_vus{worker_id=\"worker-dbg-1\"} 4"));
     assert!(
-        w_metrics_text
-            .contains("evento_worker_steps_total{worker_id=\"worker-dbg-1\",status=\"passed\"} 42")
+        w_metrics_text.contains(
+            "atlasuri_worker_steps_total{worker_id=\"worker-dbg-1\",status=\"passed\"} 42"
+        )
     );
     assert!(
         !w_metrics_text.contains("run_id="),
         "worker /metrics must not export high-cardinality run_id labels"
     );
 
-    // /debug/pprof/* on worker enforces EVENTO_WORKER_TOKEN
+    // /debug/pprof/* on worker enforces ATLASURI_WORKER_TOKEN
     let w_unauth = client
         .get(format!("{w_base}/debug/pprof/heap?format=stats"))
         .send()
@@ -535,8 +536,8 @@ scenario:
         .await
         .unwrap();
     assert!(
-        metrics_text.contains("evento_run_progress_ratio{"),
-        "expected evento_run_progress_ratio in /metrics:\n{metrics_text}"
+        metrics_text.contains("atlasuri_run_progress_ratio{"),
+        "expected atlasuri_run_progress_ratio in /metrics:\n{metrics_text}"
     );
     assert!(
         !metrics_text.contains("run_id="),
@@ -715,7 +716,7 @@ scenario:
     assert!(feeds[0]["rows_used"].as_u64().unwrap_or(0) > 0);
     assert!(feeds[0]["percent_complete"].as_f64().is_some());
 
-    // Scrape /metrics while data feed run is active to verify evento_data_feed_rows_remaining
+    // Scrape /metrics while data feed run is active to verify atlasuri_data_feed_rows_remaining
     let feed_metrics = client
         .get(format!("{base_url}/metrics"))
         .send()
@@ -725,8 +726,8 @@ scenario:
         .await
         .unwrap();
     assert!(
-        feed_metrics.contains("evento_data_feed_rows_remaining{"),
-        "expected evento_data_feed_rows_remaining in /metrics"
+        feed_metrics.contains("atlasuri_data_feed_rows_remaining{"),
+        "expected atlasuri_data_feed_rows_remaining in /metrics"
     );
 
     let feed_term = wait_for_run_terminal(&store, &feed_run_id).await;
@@ -853,7 +854,7 @@ scenario:
         &store,
         &state.feed_store,
         &exec_plan,
-        &evento::profiles::ResolvedVariables::default(),
+        &atlasuri::profiles::ResolvedVariables::default(),
         &yaml,
         Utc::now(),
     )

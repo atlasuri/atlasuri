@@ -363,12 +363,12 @@ pub struct WorkerFeedCache {
 impl WorkerFeedCache {
     #[must_use]
     pub fn from_env(worker_id: &str) -> Self {
-        let shared_dir = std::env::var("EVENTO_SHARED_FEEDS_DIR")
+        let shared_dir = std::env::var("ATLASURI_SHARED_FEEDS_DIR")
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
-        let local_dir = std::env::var("EVENTO_WORKER_FEEDS_DIR")
+        let local_dir = std::env::var("ATLASURI_WORKER_FEEDS_DIR")
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
@@ -384,7 +384,7 @@ impl WorkerFeedCache {
                         }
                     })
                     .collect();
-                std::env::temp_dir().join("evento-feeds").join(sanitized)
+                std::env::temp_dir().join("atlasuri-feeds").join(sanitized)
             });
         Self::new(shared_dir, local_dir)
     }

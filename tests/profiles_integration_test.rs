@@ -1,11 +1,11 @@
 use actix_web::{App, HttpRequest, HttpResponse, HttpServer, web};
-use evento::dsl::dsl_parser::TestPlan;
-use evento::engine::compiler::Compiler;
-use evento::engine::config::StorageConfig;
-use evento::engine::manager::RunManager;
-use evento::engine::state::{RunState, StepResult};
-use evento::engine::storage::SqlStore;
-use evento::profiles::{FileProfileLoader, ProfileRegistry, SledProfileStore};
+use atlasuri::dsl::dsl_parser::TestPlan;
+use atlasuri::engine::compiler::Compiler;
+use atlasuri::engine::config::StorageConfig;
+use atlasuri::engine::manager::RunManager;
+use atlasuri::engine::state::{RunState, StepResult};
+use atlasuri::engine::storage::SqlStore;
+use atlasuri::profiles::{FileProfileLoader, ProfileRegistry, SledProfileStore};
 use serde_json::json;
 use std::net::TcpListener;
 use std::sync::Arc;
@@ -490,8 +490,8 @@ scenario:
 
 #[tokio::test]
 async fn cassandra_tls_rejects_invalid_configuration_before_connecting() {
-    use evento::engine::pool::{PoolManager, PoolScope};
-    use evento::profiles::TlsProfile;
+    use atlasuri::engine::pool::{PoolManager, PoolScope};
+    use atlasuri::profiles::TlsProfile;
     let registry = Arc::new(ProfileRegistry::new(None, None));
     let manager = PoolManager::new(PoolScope::PerRun, "default".into(), registry);
     let nodes = vec!["127.0.0.1:9042".to_string()];
@@ -525,17 +525,17 @@ async fn cassandra_tls_rejects_invalid_configuration_before_connecting() {
 }
 
 #[tokio::test]
-#[ignore = "requires EVENTO_TEST_CASSANDRA_TLS_NODE and EVENTO_TEST_CASSANDRA_TLS_NAME"]
+#[ignore = "requires ATLASURI_TEST_CASSANDRA_TLS_NODE and ATLASURI_TEST_CASSANDRA_TLS_NAME"]
 async fn cassandra_tls_live_connection_and_name_validation() {
-    use evento::engine::pool::{PoolManager, PoolScope};
-    use evento::profiles::TlsProfile;
-    let node = std::env::var("EVENTO_TEST_CASSANDRA_TLS_NODE").expect("TLS node");
-    let ca = std::env::var("EVENTO_TEST_CASSANDRA_TLS_CA").ok();
+    use atlasuri::engine::pool::{PoolManager, PoolScope};
+    use atlasuri::profiles::TlsProfile;
+    let node = std::env::var("ATLASURI_TEST_CASSANDRA_TLS_NODE").expect("TLS node");
+    let ca = std::env::var("ATLASURI_TEST_CASSANDRA_TLS_CA").ok();
     let name =
-        std::env::var("EVENTO_TEST_CASSANDRA_TLS_NAME").unwrap_or_else(|_| "localhost".into());
+        std::env::var("ATLASURI_TEST_CASSANDRA_TLS_NAME").unwrap_or_else(|_| "localhost".into());
     let credentials = match (
-        std::env::var("EVENTO_TEST_CASSANDRA_TLS_USER"),
-        std::env::var("EVENTO_TEST_CASSANDRA_TLS_PASSWORD"),
+        std::env::var("ATLASURI_TEST_CASSANDRA_TLS_USER"),
+        std::env::var("ATLASURI_TEST_CASSANDRA_TLS_PASSWORD"),
     ) {
         (Ok(user), Ok(password)) => Some((user, password)),
         (Err(_), Err(_)) => None,
@@ -549,8 +549,8 @@ async fn cassandra_tls_live_connection_and_name_validation() {
     let profile = TlsProfile {
         ca_cert_path: ca,
         domain_name: Some(name),
-        client_cert_path: std::env::var("EVENTO_TEST_CASSANDRA_TLS_CLIENT").ok(),
-        client_key_path: std::env::var("EVENTO_TEST_CASSANDRA_TLS_CLIENT").ok(),
+        client_cert_path: std::env::var("ATLASURI_TEST_CASSANDRA_TLS_CLIENT").ok(),
+        client_key_path: std::env::var("ATLASURI_TEST_CASSANDRA_TLS_CLIENT").ok(),
         ..Default::default()
     };
     let session = manager
@@ -599,20 +599,20 @@ async fn cassandra_tls_live_connection_and_name_validation() {
 }
 
 #[tokio::test]
-#[ignore = "requires a live Cosmos DB Cassandra account and EVENTO_TEST_CASSANDRA_TLS_* credentials"]
+#[ignore = "requires a live Cosmos DB Cassandra account and ATLASURI_TEST_CASSANDRA_TLS_* credentials"]
 async fn cosmos_cassandra_run_manager_tls_table_read() {
-    use evento::engine::state::StepStatus;
+    use atlasuri::engine::state::StepStatus;
     let profiles = r#"
 environments:
   default:
     tls_profiles:
       cosmos_tls:
-        domain_name: env://EVENTO_TEST_CASSANDRA_TLS_NAME
+        domain_name: env://ATLASURI_TEST_CASSANDRA_TLS_NAME
     auth_profiles:
       cosmos_auth:
         type: credentials
-        username: env://EVENTO_TEST_CASSANDRA_TLS_USER
-        password: env://EVENTO_TEST_CASSANDRA_TLS_PASSWORD
+        username: env://ATLASURI_TEST_CASSANDRA_TLS_USER
+        password: env://ATLASURI_TEST_CASSANDRA_TLS_PASSWORD
     connections:
       cosmos:
         protocol: cassandra
@@ -620,7 +620,7 @@ environments:
         auth_profile: cosmos_auth
         tls_profile: cosmos_tls
 "#;
-    let node = std::env::var("EVENTO_TEST_CASSANDRA_TLS_NODE").expect("Cassandra node");
+    let node = std::env::var("ATLASURI_TEST_CASSANDRA_TLS_NODE").expect("Cassandra node");
     let profiles = profiles.replace("evento1.cassandra.cosmos.azure.com:10350", &node);
     let overlay = Arc::new(FileProfileLoader::from_yaml_str(&profiles).unwrap());
     let registry = Arc::new(ProfileRegistry::new(None, Some(overlay)));

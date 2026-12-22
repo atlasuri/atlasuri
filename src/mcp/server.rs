@@ -1946,7 +1946,7 @@ scenario:
 
   - name: verify_postgres
     protocol: postgres
-    connection: "postgres://user:pass@localhost:5432/evento_db"
+    connection: "postgres://user:pass@localhost:5432/atlasuri_db"
     query: "SELECT 1 AS ok"
     validate:
       - json.row_count > 0
@@ -2264,7 +2264,7 @@ impl McpServer {
     pub async fn start(&self) -> Result<()> {
         let get_spec_tool = Tool {
             name: "get_dsl_specification".to_string(),
-            description: Some("Retrieve the full Evento eDSL specification (RFC) to generate valid functional, load, and pre-implementation mocked tests.".to_string()),
+            description: Some("Retrieve the full Atlasuri eDSL specification (RFC) to generate valid functional, load, and pre-implementation mocked tests.".to_string()),
             input_schema: json!({
                 "type": "object",
                 "properties": {}
@@ -2290,13 +2290,13 @@ impl McpServer {
 
         let validate_dsl_tool = Tool {
             name: "validate_dsl".to_string(),
-            description: Some("Validate an Evento YAML plan. Static by default. Set probe=true to check live connectivity and credentials without running scenario operations.".to_string()),
+            description: Some("Validate an Atlasuri YAML plan. Static by default. Set probe=true to check live connectivity and credentials without running scenario operations.".to_string()),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "yaml_content": {
                         "type": "string",
-                        "description": "Raw YAML string representing the Evento test plan."
+                        "description": "Raw YAML string representing the Atlasuri test plan."
                     },
                     "env": {
                         "type": "string",
@@ -2321,13 +2321,13 @@ impl McpServer {
 
         let run_test_tool = Tool {
             name: "run_test".to_string(),
-            description: Some("Submit and execute an Evento YAML test plan (functional, load, or pre-implementation mocked) and return run_id, summary metrics, and step-level context telemetry.".to_string()),
+            description: Some("Submit and execute an Atlasuri YAML test plan (functional, load, or pre-implementation mocked) and return run_id, summary metrics, and step-level context telemetry.".to_string()),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "yaml_content": {
                         "type": "string",
-                        "description": "Raw YAML string representing the Evento test plan."
+                        "description": "Raw YAML string representing the Atlasuri test plan."
                     },
                     "wait": {
                         "type": "boolean",
@@ -2482,7 +2482,7 @@ impl McpServer {
         *backend_slot().write().await = Some(self.backend.clone());
 
         let mut builder = Server::builder(
-            "evento-mcp".to_string(),
+            "atlasuri-mcp".to_string(),
             env!("CARGO_PKG_VERSION").to_string(),
             mcp_core::types::LATEST_PROTOCOL_VERSION,
         )
@@ -2528,7 +2528,7 @@ impl McpServer {
                 .await?;
             }
             McpTransport::Stdio => {
-                info!("Starting Evento MCP Stdio server");
+                info!("Starting Atlasuri MCP Stdio server");
                 start_stdio(protocol).await?;
             }
         }
@@ -2809,7 +2809,7 @@ async fn start_authenticated_sse_proxy(
     });
 
     info!(
-        "Starting Evento MCP HTTP server on http://{}:{}/mcp (legacy /sse available)",
+        "Starting Atlasuri MCP HTTP server on http://{}:{}/mcp (legacy /sse available)",
         host, port
     );
 

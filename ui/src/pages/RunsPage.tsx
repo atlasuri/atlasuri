@@ -13,7 +13,7 @@ import {
 import { replayRun } from '@/api/client';
 import type { BatchReplayItemResult, LiveStatsInterval, RunDetail } from '@/api/types';
 import type { ActiveTab } from '@/components/AppShell';
-import { ReplayTrafficIcon } from '@/components/icons/evento-icons';
+import { ReplayTrafficIcon } from '@/components/icons/atlasuri-icons';
 import { ReplayDialog } from '@/components/ReplayDialog';
 import { RunInspector } from '@/components/RunInspector';
 import { RunStatusBadge } from '@/components/RunStatusBadge';
@@ -73,9 +73,9 @@ export function RunsPage({
   onNavigateTab,
   onCompareRuns,
 }: RunsPageProps) {
-  const [searchQuery, setSearchQuery] = usePreference('evento-runs-search', '', isText);
-  const [namespaceFilter, setNamespaceFilter] = usePreference('evento-runs-namespace', 'all', isText);
-  const [statusFilter, setStatusFilter] = usePreference<string>('evento-runs-status', 'all', oneOf('all', 'active', 'completed', 'failed', 'cancelled'));
+  const [searchQuery, setSearchQuery] = usePreference('atlasuri-runs-search', '', isText);
+  const [namespaceFilter, setNamespaceFilter] = usePreference('atlasuri-runs-namespace', 'all', isText);
+  const [statusFilter, setStatusFilter] = usePreference<string>('atlasuri-runs-status', 'all', oneOf('all', 'active', 'completed', 'failed', 'cancelled'));
   const [currentPage, setCurrentPage] = React.useState(1);
   const [copiedRunId, setCopiedRunId] = React.useState<string | null>(null);
   const [selectedIds, setSelectedIds] = React.useState<Set<string>>(new Set());

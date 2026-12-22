@@ -1,6 +1,6 @@
 #[path = "support/cert.rs"]
 mod cert;
-use evento::{
+use atlasuri::{
     dsl::dsl_parser::TestPlan,
     engine::{
         compiler::Compiler,
@@ -108,7 +108,7 @@ impl Service<http::Request<BoxBody>> for Health {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn grpc_mtls_and_single_flight_refresh() {
-    evento::telemetry::ensure_rustls_crypto_provider();
+    atlasuri::telemetry::ensure_rustls_crypto_provider();
     let dir = cert::identity();
     let root = dir.path().display();
     let cert = std::fs::read(dir.path().join("ca.pem")).unwrap();
@@ -208,7 +208,7 @@ scenario:
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
     let report =
-        evento::engine::probe::validate_plan(yaml, None, &registry(&profiles), None, true, None)
+        atlasuri::engine::probe::validate_plan(yaml, None, &registry(&profiles), None, true, None)
             .await;
     assert_eq!(report["valid"], true, "{report}");
     assert_eq!(
@@ -318,7 +318,7 @@ scenario:
         "SELECT current_user::text AS who",
         "SELECT nonexistent_column FROM absent_table",
     );
-    let report = evento::engine::probe::validate_plan(
+    let report = atlasuri::engine::probe::validate_plan(
         &probe_yaml,
         None,
         &registry(&profiles),
@@ -329,7 +329,7 @@ scenario:
     .await;
     assert_eq!(report["valid"], true, "{report}");
     assert_eq!(report["probes"].as_array().unwrap().len(), 2);
-    let report = evento::engine::probe::validate_plan(
+    let report = atlasuri::engine::probe::validate_plan(
         &probe_yaml.replace("auth_profile: bob", "auth_profile: bad"),
         None,
         &registry(&profiles),
@@ -357,7 +357,7 @@ scenario:
 "#
     );
     let report =
-        evento::engine::probe::validate_plan(&feed, None, &registry(&profiles), None, true, None)
+        atlasuri::engine::probe::validate_plan(&feed, None, &registry(&profiles), None, true, None)
             .await;
     assert_eq!(report["valid"], true, "{report}");
     assert_eq!(report["probes"][0]["step"], "data_sources.records");

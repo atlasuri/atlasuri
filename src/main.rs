@@ -37,7 +37,7 @@ struct EphemeralDir(std::path::PathBuf);
 
 impl EphemeralDir {
     fn new() -> Result<Self> {
-        let path = std::env::temp_dir().join(format!("evento-run-{}", uuid::Uuid::new_v4()));
+        let path = std::env::temp_dir().join(format!("atlasuri-run-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&path)?;
         Ok(Self(path))
     }
@@ -297,7 +297,7 @@ async fn main() -> Result<()> {
             data_dir,
             auth_token,
         } => {
-            let effective_token = auth_token.or_else(|| std::env::var("EVENTO_AUTH_TOKEN").ok());
+            let effective_token = auth_token.or_else(|| std::env::var("ATLASURI_AUTH_TOKEN").ok());
             let transport_cfg = match transport {
                 McpTransportArg::Sse | McpTransportArg::StreamableHttp => {
                     McpTransport::Sse { host, port }
@@ -410,7 +410,7 @@ async fn main() -> Result<()> {
             if let Some(ttl_str) = retention_ttl {
                 config.retention_ttl = engine::config::parse_retention_ttl(&ttl_str)
                     .map_err(|e| anyhow::anyhow!(e))?;
-            } else if let Ok(env_ttl) = std::env::var("EVENTO_RETENTION_TTL") {
+            } else if let Ok(env_ttl) = std::env::var("ATLASURI_RETENTION_TTL") {
                 config.retention_ttl = engine::config::parse_retention_ttl(&env_ttl)
                     .map_err(|e| anyhow::anyhow!(e))?;
             }
@@ -445,7 +445,7 @@ async fn main() -> Result<()> {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .or_else(|| {
-                    std::env::var("EVENTO_MANAGER_ID")
+                    std::env::var("ATLASURI_MANAGER_ID")
                         .ok()
                         .map(|s| s.trim().to_string())
                         .filter(|s| !s.is_empty())
@@ -455,7 +455,7 @@ async fn main() -> Result<()> {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .or_else(|| {
-                    std::env::var("EVENTO_WORKER_TOKEN")
+                    std::env::var("ATLASURI_WORKER_TOKEN")
                         .ok()
                         .map(|s| s.trim().to_string())
                         .filter(|s| !s.is_empty())
@@ -491,17 +491,17 @@ async fn main() -> Result<()> {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .or_else(|| {
-                    std::env::var("EVENTO_MANAGER_URL")
+                    std::env::var("ATLASURI_MANAGER_URL")
                         .ok()
                         .map(|s| s.trim().to_string())
                         .filter(|s| !s.is_empty())
                 })
                 .ok_or_else(|| {
-                    anyhow::anyhow!("--manager <URL> (or EVENTO_MANAGER_URL) is required")
+                    anyhow::anyhow!("--manager <URL> (or ATLASURI_MANAGER_URL) is required")
                 })?;
             let resolved_max_vus = max_vus
                 .or_else(|| {
-                    std::env::var("EVENTO_WORKER_MAX_VUS")
+                    std::env::var("ATLASURI_WORKER_MAX_VUS")
                         .ok()
                         .and_then(|s| s.trim().parse::<u32>().ok())
                 })
@@ -515,7 +515,7 @@ async fn main() -> Result<()> {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .or_else(|| {
-                    std::env::var("EVENTO_WORKER_ID")
+                    std::env::var("ATLASURI_WORKER_ID")
                         .ok()
                         .map(|s| s.trim().to_string())
                         .filter(|s| !s.is_empty())
@@ -527,17 +527,17 @@ async fn main() -> Result<()> {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .or_else(|| {
-                    std::env::var("EVENTO_WORKER_TOKEN")
+                    std::env::var("ATLASURI_WORKER_TOKEN")
                         .ok()
                         .map(|s| s.trim().to_string())
                         .filter(|s| !s.is_empty())
                 });
             cfg.debug_port = debug_port.or_else(|| {
-                std::env::var("EVENTO_WORKER_DEBUG_PORT")
+                std::env::var("ATLASURI_WORKER_DEBUG_PORT")
                     .ok()
                     .and_then(|s| s.trim().parse::<u16>().ok())
             });
-            if let Ok(env_host) = std::env::var("EVENTO_WORKER_DEBUG_HOST")
+            if let Ok(env_host) = std::env::var("ATLASURI_WORKER_DEBUG_HOST")
                 && !env_host.trim().is_empty()
                 && debug_host == "127.0.0.1"
             {
@@ -684,7 +684,7 @@ async fn handle_profiles_cli(
 ) -> Result<()> {
     let resolved_token = auth_token
         .map(str::to_string)
-        .or_else(|| std::env::var("EVENTO_AUTH_TOKEN").ok());
+        .or_else(|| std::env::var("ATLASURI_AUTH_TOKEN").ok());
     if let ProfileCommands::ValidateTls {
         file,
         ca_cert,

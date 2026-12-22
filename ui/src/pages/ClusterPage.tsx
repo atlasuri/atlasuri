@@ -421,7 +421,7 @@ export function ClusterPage({ autoRefresh, onInspectRun }: ClusterPageProps) {
       ) : topology && topology.managers.length === 0 ? (
         <Card>
           <CardContent className="py-8 text-center text-sm text-muted-foreground">
-            No managers registered yet. Start Evento in server mode to register a control-plane
+            No managers registered yet. Start Atlasuri in server mode to register a control-plane
             node.
           </CardContent>
         </Card>

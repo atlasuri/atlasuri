@@ -1,10 +1,10 @@
-use evento::dsl::dsl_parser::TestPlan;
-use evento::engine::compiler::Compiler;
-use evento::engine::config::StorageConfig;
-use evento::engine::context::VuContext;
-use evento::engine::manager::RunManager;
-use evento::engine::state::{RunState, StepResult, StepStatus};
-use evento::engine::storage::SqlStore;
+use atlasuri::dsl::dsl_parser::TestPlan;
+use atlasuri::engine::compiler::Compiler;
+use atlasuri::engine::config::StorageConfig;
+use atlasuri::engine::context::VuContext;
+use atlasuri::engine::manager::RunManager;
+use atlasuri::engine::state::{RunState, StepResult, StepStatus};
+use atlasuri::engine::storage::SqlStore;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tempfile::tempdir;
@@ -274,7 +274,7 @@ scenario:
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancellation_interrupts_think_time() {
-    use evento::engine::worker::VuWorker;
+    use atlasuri::engine::worker::VuWorker;
     use tokio_util::sync::CancellationToken;
     let plan = Compiler::compile(&TestPlan::from_yaml_str("test: pacing.cancel\nconfig: {mock_strategy: required, think_time: 5s}\nscenario:\n  - name: send\n    protocol: http\n    mock: {response: {status: 200}}\n").unwrap()).unwrap();
     let run_id = plan.run_id.clone();
@@ -313,7 +313,7 @@ async fn cancellation_interrupts_think_time() {
 
 #[tokio::test]
 async fn rhai_metadata_is_read_only() {
-    use evento::engine::protocol::{ProtocolExecutor, ScriptExecutor};
+    use atlasuri::engine::protocol::{ProtocolExecutor, ScriptExecutor};
     let mut ctx = VuContext::new("run-original".into(), 4);
     for script in [
         "vu.id = 12;",
@@ -403,7 +403,7 @@ scenario:
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelling_final_async_pace_aborts_pending_request() {
-    use evento::engine::worker::VuWorker;
+    use atlasuri::engine::worker::VuWorker;
     use tokio_util::sync::CancellationToken;
     let yaml = "test: pacing.async_cancel\nconfig: {mock_strategy: required, think_time: 5s}\nscenario:\n  - name: send\n    protocol: http\n    async: true\n    mock: {response: {status: 200, latency: 3s}}\n";
     let plan = Compiler::compile(&TestPlan::from_yaml_str(yaml).unwrap()).unwrap();
@@ -433,7 +433,7 @@ async fn cancelling_final_async_pace_aborts_pending_request() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancellation_stops_parallel_branch_before_the_next_step() {
-    use evento::engine::worker::VuWorker;
+    use atlasuri::engine::worker::VuWorker;
     use tokio_util::sync::CancellationToken;
     let yaml = r#"
 test: pacing.parallel_cancel

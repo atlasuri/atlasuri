@@ -1,6 +1,6 @@
 syntax = "proto3";
 
-package evento.cluster.v1;
+package atlasuri.cluster.v1;
 
 service ClusterService {
   rpc RegisterWorker(RegisterWorkerRequest) returns (RegisterWorkerResponse);

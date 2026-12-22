@@ -18,8 +18,8 @@ import {
 import {
   AdminApiIcon,
   ControlFlowDagIcon,
-  EventoMarkIcon,
-} from '@/components/icons/evento-icons';
+  AtlasuriMarkIcon,
+} from '@/components/icons/atlasuri-icons';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -70,7 +70,7 @@ export function AppShell({
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState<boolean>(() => {
     try {
-      return localStorage.getItem('evento-sidebar-collapsed') === 'true';
+      return localStorage.getItem('atlasuri-sidebar-collapsed') === 'true';
     } catch {
       return false;
     }
@@ -80,7 +80,7 @@ export function AppShell({
     setSidebarCollapsed((prev) => {
       const next = !prev;
       try {
-        localStorage.setItem('evento-sidebar-collapsed', String(next));
+        localStorage.setItem('atlasuri-sidebar-collapsed', String(next));
       } catch {
         // Ignore storage failures
       }
@@ -145,11 +145,11 @@ export function AppShell({
                 sidebarCollapsed ? 'size-7' : 'size-8',
               )}
             >
-              <EventoMarkIcon className="size-4" />
+              <AtlasuriMarkIcon className="size-4" />
             </div>
             {!sidebarCollapsed && (
               <div className="truncate">
-                <span className="text-base font-bold tracking-tight">Evento</span>
+                <span className="text-base font-bold tracking-tight">Atlasuri</span>
                 <span className="ml-1.5 text-ui-10 font-medium uppercase tracking-wider text-muted-foreground">
                   Admin
                 </span>
@@ -282,18 +282,18 @@ export function AppShell({
           </Tooltip>
           <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} settings={settings} onChange={onSettingsChange} />
           <div
-            data-testid="evento-version"
+            data-testid="atlasuri-version"
             className={cn(
               'text-ui-11 font-mono text-muted-foreground tabular-nums px-1',
               sidebarCollapsed ? 'text-center' : 'flex items-center justify-between',
             )}
-            title={`Evento v${version}`}
+            title={`Atlasuri v${version}`}
           >
             {sidebarCollapsed ? (
               <span>v{version}</span>
             ) : (
               <>
-                <span>Evento</span>
+                <span>Atlasuri</span>
                 <span>v{version}</span>
               </>
             )}
@@ -321,22 +321,22 @@ export function AppShell({
                 'Profiles & Connections'
               ) : activeTab === 'cluster' ? (
                 <>
-                  <span className="font-normal text-[var(--text-muted)]">Evento / </span>
+                  <span className="font-normal text-[var(--text-muted)]">Atlasuri / </span>
                   <span>Cluster</span>
                 </>
               ) : activeTab === 'compare' ? (
                 <>
-                  <span className="font-normal text-[var(--text-muted)]">Evento / </span>
+                  <span className="font-normal text-[var(--text-muted)]">Atlasuri / </span>
                   <span>Compare</span>
                 </>
               ) : activeTab === 'testcases' ? (
                 <>
-                  <span className="font-normal text-[var(--text-muted)]">Evento / </span>
+                  <span className="font-normal text-[var(--text-muted)]">Atlasuri / </span>
                   <span>Test Cases</span>
                 </>
               ) : activeTab === 'datasources' ? (
                 <>
-                  <span className="font-normal text-[var(--text-muted)]">Evento / </span>
+                  <span className="font-normal text-[var(--text-muted)]">Atlasuri / </span>
                   <span>Data Sources</span>
                 </>
               ) : (
@@ -374,7 +374,7 @@ export function AppShell({
               <AlertTitle>Backend Connection Degraded</AlertTitle>
               <AlertDescription>
                 Unable to reach `/api/status` ({statusError}). Previously loaded telemetry remains
-                visible while Evento retries automatically.
+                visible while Atlasuri retries automatically.
               </AlertDescription>
             </Alert>
           )}

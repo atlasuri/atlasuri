@@ -1,6 +1,6 @@
-use evento::dsl::dsl_parser::TestPlan;
-use evento::engine::compiler::Compiler;
-use evento::mcp::server::validate_dsl_payload;
+use atlasuri::dsl::dsl_parser::TestPlan;
+use atlasuri::engine::compiler::Compiler;
+use atlasuri::mcp::server::validate_dsl_payload;
 
 #[test]
 fn rejects_grpc_body_at_each_scenario_depth() {
@@ -54,7 +54,7 @@ fn rejects_grpc_body_at_each_scenario_depth() {
             error.contains(name) && error.contains("Did you mean 'message'?"),
             "{error}"
         );
-        let globals = evento::profiles::ResolvedVariables::default();
+        let globals = atlasuri::profiles::ResolvedVariables::default();
         let resolved = TestPlan::from_yaml_str_with_globals(&yaml, &globals, Some(true)).unwrap();
         assert!(
             Compiler::compile(&resolved)

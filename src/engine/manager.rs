@@ -190,7 +190,7 @@ impl ResourceAccumulator {
 }
 
 fn configured_sample_interval() -> Duration {
-    let ms = std::env::var("EVENTO_RESOURCE_SAMPLE_MS")
+    let ms = std::env::var("ATLASURI_RESOURCE_SAMPLE_MS")
         .ok()
         .and_then(|s| s.trim().parse::<u64>().ok())
         .map(|v| v.max(50))
@@ -295,10 +295,10 @@ pub fn multi_thread_runtime_handle() -> tokio::runtime::Handle {
             .unwrap_or(4);
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(workers)
-            .thread_name("evento-run-mt")
+            .thread_name("atlasuri-run-mt")
             .enable_all()
             .build()
-            .expect("failed to initialize evento multi-threaded run runtime")
+            .expect("failed to initialize atlasuri multi-threaded run runtime")
     })
     .handle()
     .clone()
@@ -365,7 +365,7 @@ impl RunManager {
 
     fn resolved_max_stored_traces(&self) -> usize {
         self.max_stored_traces.unwrap_or_else(|| {
-            std::env::var("EVENTO_MAX_STORED_TRACES_PER_RUN")
+            std::env::var("ATLASURI_MAX_STORED_TRACES_PER_RUN")
                 .ok()
                 .and_then(|s| s.trim().parse::<usize>().ok())
                 .unwrap_or(MAX_STORED_TRACES_PER_RUN)
@@ -454,7 +454,7 @@ impl RunManager {
     }
 
     #[tracing::instrument(
-        name = "evento.run",
+        name = "atlasuri.run",
         skip(self),
         fields(
             run_id = %self.plan.run_id,

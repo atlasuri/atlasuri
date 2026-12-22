@@ -42,7 +42,7 @@ impl Identity {
             // The cache expires before the actual token. The broker receives the full lifetime.
             return Ok(OAuthToken {
                 token: token.clone(),
-                principal_name: "evento".into(),
+                principal_name: "atlasuri".into(),
                 lifetime_ms: *expires,
             });
         }
@@ -56,7 +56,7 @@ impl Identity {
         *cache = Some((token.clone(), expires, now + (expires - now) / 4 * 3));
         Ok(OAuthToken {
             token,
-            principal_name: "evento".into(),
+            principal_name: "atlasuri".into(),
             lifetime_ms: expires,
         })
     }
@@ -104,7 +104,7 @@ impl KafkaClient {
         let mut cfg = self.config.clone();
         // The high-level assignment API requires a local group id. With assign()
         // and commits disabled, no JoinGroup or OffsetCommit request is sent.
-        cfg.set("group.id", format!("evento-{}", uuid::Uuid::new_v4()))
+        cfg.set("group.id", format!("atlasuri-{}", uuid::Uuid::new_v4()))
             .set("enable.auto.commit", "false")
             .set("enable.auto.offset.store", "false")
             .set("allow.auto.create.topics", "false")

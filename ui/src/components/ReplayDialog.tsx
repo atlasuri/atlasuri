@@ -15,7 +15,7 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
-import { ReplayTrafficIcon } from '@/components/icons/evento-icons';
+import { ReplayTrafficIcon } from '@/components/icons/atlasuri-icons';
 import {
   batchReplayRuns,
   fetchEnvironments,

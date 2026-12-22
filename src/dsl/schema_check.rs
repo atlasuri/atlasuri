@@ -1,4 +1,4 @@
-//! Recursive schema key validation and typo suggestions for Evento eDSL YAML documents.
+//! Recursive schema key validation and typo suggestions for Atlasuri eDSL YAML documents.
 
 use anyhow::{Context, Result};
 use serde::Serialize;

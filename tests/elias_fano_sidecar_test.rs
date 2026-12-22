@@ -1,28 +1,28 @@
 use actix_web::{App, HttpResponse, HttpServer, test as actix_test, web};
-use chrono::Utc;
-use evento::admin::auth::ServerAuthConfig;
-use evento::admin::metrics::PrometheusMetrics;
-use evento::admin::server::{
+use atlasuri::admin::auth::ServerAuthConfig;
+use atlasuri::admin::metrics::PrometheusMetrics;
+use atlasuri::admin::server::{
     AppState, RunLimiter, SystemMetricSnapshot, SystemStatus, configure_admin_routes,
 };
-use evento::cluster::coordinator::ClusterCoordinator;
-use evento::cluster::manager_grpc::{
+use atlasuri::cluster::coordinator::ClusterCoordinator;
+use atlasuri::cluster::manager_grpc::{
     ManagerGrpcService, enqueue_distributed_run_with_feed_store, serve_manager_grpc,
 };
-use evento::cluster::worker_agent::{
+use atlasuri::cluster::worker_agent::{
     FailoverClusterClient, WorkerAgent, WorkerAgentConfig, WorkerFeedCache,
 };
-use evento::dsl::dsl_parser::TestPlan;
-use evento::engine::compiler::{Compiler, prepare_execution_plan};
-use evento::engine::config::StorageConfig;
-use evento::engine::feed_store::{FeedBlobStore, FeedStore, FeedStoreError};
-use evento::engine::manager::RunManager;
-use evento::engine::mapped_data_source::{CsvParseOptions, MappedDataSource};
-use evento::engine::state::RunState;
-use evento::engine::storage::{ControlPlaneStore as _, SqlStore};
-use evento::mcp::server::McpBackend;
-use evento::profiles::{ProfileRegistry, SledProfileStore};
-use evento::testcases::store::SledTestCaseStore;
+use atlasuri::dsl::dsl_parser::TestPlan;
+use atlasuri::engine::compiler::{Compiler, prepare_execution_plan};
+use atlasuri::engine::config::StorageConfig;
+use atlasuri::engine::feed_store::{FeedBlobStore, FeedStore, FeedStoreError};
+use atlasuri::engine::manager::RunManager;
+use atlasuri::engine::mapped_data_source::{CsvParseOptions, MappedDataSource};
+use atlasuri::engine::state::RunState;
+use atlasuri::engine::storage::{ControlPlaneStore as _, SqlStore};
+use atlasuri::mcp::server::McpBackend;
+use atlasuri::profiles::{ProfileRegistry, SledProfileStore};
+use atlasuri::testcases::store::SledTestCaseStore;
+use chrono::Utc;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::net::TcpListener;
@@ -163,7 +163,7 @@ fn build_state(
 
     let state = web::Data::new(AppState {
         status: Arc::new(RwLock::new(SystemStatus {
-            evento_core: "Active".to_string(),
+            atlasuri_core: "Active".to_string(),
             storage_backend: "sqlite".to_string(),
             storage_status: "Healthy".to_string(),
             cluster_mode: "standalone".to_string(),
@@ -187,9 +187,9 @@ fn build_state(
         retention_ttl: None,
         retention_max_runs: None,
         distributed_dispatch: false,
-        run_runtime: evento::engine::manager::multi_thread_runtime_handle(),
-        live_stats_interval: evento::engine::config::LiveStatsInterval::OneMinute,
-        live_registry: Arc::new(evento::metrics::LiveRunRegistry::new()),
+        run_runtime: atlasuri::engine::manager::multi_thread_runtime_handle(),
+        live_stats_interval: atlasuri::engine::config::LiveStatsInterval::OneMinute,
+        live_registry: Arc::new(atlasuri::metrics::LiveRunRegistry::new()),
     });
 
     (state, store, feed_store, prometheus, mcp)
@@ -401,8 +401,8 @@ scenario:
         guard.clear();
     }
     let metrics_text1 = prom.render(&state.limiter);
-    assert!(metrics_text1.contains("evento_data_feed_sidecar_total{result=\"hit\"} 2"));
-    assert!(metrics_text1.contains("evento_data_feed_index_bytes{format=\"elias_fano\"}"));
+    assert!(metrics_text1.contains("atlasuri_data_feed_sidecar_total{result=\"hit\"} 2"));
+    assert!(metrics_text1.contains("atlasuri_data_feed_index_bytes{format=\"elias_fano\"}"));
 
     // 3a. Corrupt sidecar bytes -> completes & self-heals & records corrupt
     let orig_sidecar_bytes = std::fs::read(&local_sidecar).unwrap();
@@ -466,12 +466,12 @@ scenario:
     assert!(remote_sc.exists());
 
     let metrics_text2 = prom.render(&state.limiter);
-    assert!(metrics_text2.contains("evento_data_feed_sidecar_total{result=\"corrupt\"} 2"));
+    assert!(metrics_text2.contains("atlasuri_data_feed_sidecar_total{result=\"corrupt\"} 2"));
     assert!(
-        metrics_text2.contains("evento_data_feed_sidecar_total{result=\"version_mismatch\"} 1")
+        metrics_text2.contains("atlasuri_data_feed_sidecar_total{result=\"version_mismatch\"} 1")
     );
-    assert!(metrics_text2.contains("evento_data_feed_sidecar_total{result=\"miss\"} 2"));
-    assert!(metrics_text2.contains("evento_data_feed_index_build_seconds_count 5"));
+    assert!(metrics_text2.contains("atlasuri_data_feed_sidecar_total{result=\"miss\"} 2"));
+    assert!(metrics_text2.contains("atlasuri_data_feed_index_build_seconds_count 5"));
 
     // 3e. Read-only directory mount with corrupt sidecar never fails or panics
     #[cfg(unix)]
@@ -664,7 +664,7 @@ scenario:
             .unwrap();
     assert_eq!(
         worker_ds.sidecar_outcome(),
-        evento::engine::elias_fano::SidecarOutcome::Hit
+        atlasuri::engine::elias_fano::SidecarOutcome::Hit
     );
     worker_cache
         .release_local_feeds(std::slice::from_ref(&sha))
@@ -727,7 +727,7 @@ scenario:
     // Secondary Manager hydrated both .data and .ef.v1 from SharedDirBlobStore with a sidecar HIT!
     assert!(mgr2_feeds.sidecar_path(&sha).unwrap().exists());
     let mgr2_metrics = prom2.render(&RunLimiter::new(10, 500));
-    assert!(mgr2_metrics.contains("evento_data_feed_sidecar_total{result=\"hit\"} 2"));
+    assert!(mgr2_metrics.contains("atlasuri_data_feed_sidecar_total{result=\"hit\"} 2"));
     assert_eq!(seen.lock().unwrap().len(), 16);
 
     worker_cancel.cancel();

@@ -1,11 +1,11 @@
-use evento::admin::server::RunLimiter;
-use evento::dsl::dsl_parser::TestPlan;
-use evento::engine::compiler::Compiler;
-use evento::engine::config::StorageConfig;
-use evento::engine::manager::RunManager;
-use evento::engine::state::{ContextChange, RunState, StepResult, StepStatus};
-use evento::engine::storage::SqlStore;
-use evento::mcp::server::McpBackend;
+use atlasuri::admin::server::RunLimiter;
+use atlasuri::dsl::dsl_parser::TestPlan;
+use atlasuri::engine::compiler::Compiler;
+use atlasuri::engine::config::StorageConfig;
+use atlasuri::engine::manager::RunManager;
+use atlasuri::engine::state::{ContextChange, RunState, StepResult, StepStatus};
+use atlasuri::engine::storage::SqlStore;
+use atlasuri::mcp::server::McpBackend;
 use serde_json::{Map, Value};
 use std::sync::Arc;
 use tempfile::tempdir;
@@ -256,8 +256,8 @@ scenario:
 async fn test_mcp_backend_full_agent_workflow() {
     let (store, _tmp) = make_temp_store();
     let backend = McpBackend::Embedded {
-        profiles: Arc::new(evento::profiles::SledProfileStore::new(store.clone()).unwrap()),
-        testcases: Arc::new(evento::testcases::store::SledTestCaseStore::new(
+        profiles: Arc::new(atlasuri::profiles::SledProfileStore::new(store.clone()).unwrap()),
+        testcases: Arc::new(atlasuri::testcases::store::SledTestCaseStore::new(
             store.clone(),
         )),
         store,
@@ -373,7 +373,7 @@ async fn test_unreachable_database_url_fails_loudly_and_sqlite_default_works() {
     let temp = tempdir().unwrap();
     let bad_cfg = StorageConfig {
         data_dir: temp.path().to_path_buf(),
-        database_url: Some("postgres://user:pass@127.0.0.1:59999/evento_db".to_string()),
+        database_url: Some("postgres://user:pass@127.0.0.1:59999/atlasuri_db".to_string()),
         ..Default::default()
     };
 
@@ -579,7 +579,7 @@ scenario:
 
 #[tokio::test]
 async fn test_trace_mode_failures_only_and_off() {
-    use evento::metrics::RunSummary;
+    use atlasuri::metrics::RunSummary;
 
     let (store, _tmp) = make_temp_store();
     // Automatic default for virtual_users: 6 -> failures_only (0 passing rows, capped failures)
@@ -665,8 +665,8 @@ scenario:
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_streaming_collector_trace_cap_truncation_and_cancellation() {
-    use evento::engine::state::RunOperationalStats;
-    use evento::metrics::RunSummary;
+    use atlasuri::engine::state::RunOperationalStats;
+    use atlasuri::metrics::RunSummary;
 
     let (store, _tmp) = make_temp_store();
 
@@ -1083,7 +1083,7 @@ scenario:
           cg-account-id: "${{$current_account}}"
           cg-topics: "individuals,accounts,subscribers"
           service-type: "WIRELESS"
-          x-att-clientid: "evento-validation-test"
+          x-att-clientid: "atlasuri-validation-test"
         extract:
           responseStatus: response.status
           responseBody: response.body
@@ -1142,7 +1142,7 @@ scenario:
             assert_eq!(h.get("service-type").map(String::as_str), Some("WIRELESS"));
             assert_eq!(
                 h.get("x-att-clientid").map(String::as_str),
-                Some("evento-validation-test")
+                Some("atlasuri-validation-test")
             );
         }
     }
@@ -1667,7 +1667,7 @@ scenario:
     endpoint: "http://127.0.0.1:{port}/api/v1/accounts"
     method: GET
     headers:
-      x-client-id: evento-wire-test
+      x-client-id: atlasuri-wire-test
       x-test-mode: ok_404
     params:
       filter: "${{$q_val}}"
@@ -1704,7 +1704,7 @@ scenario:
         );
         assert_eq!(
             wire[0].1.get("x-client-id").map(String::as_str),
-            Some("evento-wire-test")
+            Some("atlasuri-wire-test")
         );
     }
 
@@ -1883,7 +1883,7 @@ async fn test_real_grpc_proto_reflection_metadata_and_error_status() {
     std::fs::write(
         &proto_path,
         r#"syntax = "proto3";
-package evento.test.v1;
+package atlasuri.test.v1;
 
 service EchoService {
   rpc CheckOrder (CheckOrderRequest) returns (CheckOrderReply);
@@ -1906,7 +1906,7 @@ message CheckOrderReply {
     let fds_bytes = fds.encode_to_vec();
     let pool = DescriptorPool::decode(fds_bytes.as_slice()).unwrap();
     let svc_desc = pool
-        .get_service_by_name("evento.test.v1.EchoService")
+        .get_service_by_name("atlasuri.test.v1.EchoService")
         .unwrap();
     let method_desc = svc_desc
         .methods()
@@ -2004,7 +2004,7 @@ message CheckOrderReply {
     }
 
     impl tonic::server::NamedService for DynamicEchoService {
-        const NAME: &'static str = "evento.test.v1.EchoService";
+        const NAME: &'static str = "atlasuri.test.v1.EchoService";
     }
 
     impl tonic::codegen::Service<tonic::codegen::http::Request<tonic::body::BoxBody>>
@@ -2071,7 +2071,7 @@ scenario:
   - name: call_grpc_proto
     protocol: grpc
     endpoint: "http://127.0.0.1:{port}"
-    service: evento.test.v1.EchoService/CheckOrder
+    service: atlasuri.test.v1.EchoService/CheckOrder
     proto: "{proto_str}"
     metadata:
       authorization: "Bearer grpc-secret"
@@ -2123,7 +2123,7 @@ scenario:
   - name: call_grpc_reflect
     protocol: grpc
     endpoint: "http://127.0.0.1:{port}"
-    service: evento.test.v1.EchoService/CheckOrder
+    service: atlasuri.test.v1.EchoService/CheckOrder
     message:
       orderId: "ord-77"
     extract:
@@ -2148,7 +2148,7 @@ scenario:
   - name: call_missing_order
     protocol: grpc
     endpoint: "http://127.0.0.1:{port}"
-    service: evento.test.v1.EchoService/CheckOrder
+    service: atlasuri.test.v1.EchoService/CheckOrder
     message:
       orderId: "999"
 "#
@@ -2171,7 +2171,7 @@ scenario:
   - name: call_missing_order_expected
     protocol: grpc
     endpoint: "http://127.0.0.1:{port}"
-    service: evento.test.v1.EchoService/CheckOrder
+    service: atlasuri.test.v1.EchoService/CheckOrder
     message:
       orderId: "999"
     expected_status: 5
@@ -2231,7 +2231,7 @@ async fn test_real_grpc_streaming_config_defaults_cache_details_and_tls_validati
         &proto_path,
         r#"
 syntax = "proto3";
-package evento.test.v2;
+package atlasuri.test.v2;
 
 service StreamService {
   rpc CheckOrder (OrderRequest) returns (OrderReply);
@@ -2268,7 +2268,7 @@ message OrderErrorDetail {
 
     let pool = DescriptorPool::decode(fds_bytes.as_slice()).unwrap();
     let svc_desc = pool
-        .get_service_by_name("evento.test.v2.StreamService")
+        .get_service_by_name("atlasuri.test.v2.StreamService")
         .unwrap();
     let check_method = svc_desc
         .methods()
@@ -2279,7 +2279,7 @@ message OrderErrorDetail {
         .find(|m| m.name() == "StreamOrderEvents")
         .unwrap();
     let detail_desc = pool
-        .get_message_by_name("evento.test.v2.OrderErrorDetail")
+        .get_message_by_name("atlasuri.test.v2.OrderErrorDetail")
         .unwrap();
 
     #[derive(Clone)]
@@ -2364,7 +2364,7 @@ message OrderErrorDetail {
                         code: 9,
                         message: "Order cannot ship".to_string(),
                         details: vec![prost_reflect::prost_types::Any {
-                            type_url: "type.googleapis.com/evento.test.v2.OrderErrorDetail"
+                            type_url: "type.googleapis.com/atlasuri.test.v2.OrderErrorDetail"
                                 .to_string(),
                             value: detail_msg.encode_to_vec(),
                         }],
@@ -2435,7 +2435,7 @@ message OrderErrorDetail {
     }
 
     impl tonic::server::NamedService for DynamicStreamService {
-        const NAME: &'static str = "evento.test.v2.StreamService";
+        const NAME: &'static str = "atlasuri.test.v2.StreamService";
     }
 
     impl tonic::codegen::Service<tonic::codegen::http::Request<tonic::body::BoxBody>>
@@ -2504,7 +2504,7 @@ config:
     endpoint: "http://127.0.0.1:{port}"
     descriptor_set: "{desc_str}"
     metadata:
-      x-global-client: "evento-suite"
+      x-global-client: "atlasuri-suite"
       authorization: "Bearer default-secret"
 scenario:
   - name: seed_orders
@@ -2519,7 +2519,7 @@ scenario:
     do:
       - name: call_check
         protocol: grpc
-        service: evento.test.v2.StreamService/CheckOrder
+        service: atlasuri.test.v2.StreamService/CheckOrder
         metadata:
           authorization: "Bearer step-secret"
         message:
@@ -2533,7 +2533,7 @@ scenario:
     let (_id_a1, state_a1, results_a1) = execute_yaml(&yaml_defaults_loop, store.clone()).await;
     assert_eq!(state_a1, RunState::Completed);
     assert!(results_a1.iter().all(|r| r.status == StepStatus::Success));
-    let cache_after_first = evento::engine::grpc::descriptor_cache_len();
+    let cache_after_first = atlasuri::engine::grpc::descriptor_cache_len();
     assert!(cache_after_first >= 1);
 
     // Delete descriptor file on disk; second run (and Sub-case C) must succeed solely from DESCRIPTOR_CACHE.
@@ -2548,7 +2548,7 @@ scenario:
         assert_eq!(log[0].0, "A1");
         assert_eq!(
             log[0].1.get("x-global-client").map(String::as_str),
-            Some("evento-suite")
+            Some("atlasuri-suite")
         );
         assert_eq!(
             log[0].1.get("authorization").map(String::as_str),
@@ -2585,7 +2585,7 @@ config:
 scenario:
   - name: stream_events
     protocol: grpc.server_streaming
-    service: evento.test.v2.StreamService/StreamOrderEvents
+    service: atlasuri.test.v2.StreamService/StreamOrderEvents
     message:
       orderId: "ORD-STREAM-77"
     extract:
@@ -2630,7 +2630,7 @@ config:
 scenario:
   - name: upload_events
     protocol: grpc
-    service: evento.test.v2.StreamService/UploadEvents
+    service: atlasuri.test.v2.StreamService/UploadEvents
     message:
       orderId: "ORD-1"
 "#
@@ -2658,7 +2658,7 @@ config:
 scenario:
   - name: check_detail_err
     protocol: grpc
-    service: evento.test.v2.StreamService/CheckOrder
+    service: atlasuri.test.v2.StreamService/CheckOrder
     message:
       orderId: "detail-err"
     expected_status: 9
@@ -2669,7 +2669,7 @@ scenario:
       - json.grpc_status == "FailedPrecondition"
       - json.details[0].errorCode == "INSUFFICIENT_STOCK"
       - json.details[0].retryable == true
-      - json.details[0]["@type"] == "type.googleapis.com/evento.test.v2.OrderErrorDetail"
+      - json.details[0]["@type"] == "type.googleapis.com/atlasuri.test.v2.OrderErrorDetail"
 "#
     );
     let (_id_c, state_c, results_c) = execute_yaml(&yaml_details, store.clone()).await;
@@ -2694,7 +2694,7 @@ scenario:
   - name: missing_ca
     protocol: grpc
     endpoint: "https://127.0.0.1:{port}"
-    service: evento.test.v2.StreamService/CheckOrder
+    service: atlasuri.test.v2.StreamService/CheckOrder
     descriptor_set: "{desc_str}"
     tls:
       ca_cert: "/nonexistent/path/ca.pem"
@@ -2721,7 +2721,7 @@ scenario:
   - name: half_mtls
     protocol: grpc
     endpoint: "https://127.0.0.1:{port}"
-    service: evento.test.v2.StreamService/CheckOrder
+    service: atlasuri.test.v2.StreamService/CheckOrder
     descriptor_set: "{desc_str}"
     tls:
       client_cert: "{proto_str}"
@@ -2758,7 +2758,7 @@ async fn test_real_opentelemetry_traceparent_propagation_http_and_grpc() {
     use tonic::Status;
     use tonic::codec::{Codec, DecodeBuf, Decoder, EncodeBuf, Encoder};
 
-    evento::telemetry::init_test_telemetry();
+    atlasuri::telemetry::init_test_telemetry();
 
     // 1. Start minimal HTTP/1.1 server capturing incoming headers
     let http_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2802,7 +2802,7 @@ async fn test_real_opentelemetry_traceparent_propagation_http_and_grpc() {
         &proto_path,
         r#"
 syntax = "proto3";
-package evento.trace.v1;
+package atlasuri.trace.v1;
 
 service TraceEcho {
   rpc Ping (PingReq) returns (PingResp);
@@ -2817,7 +2817,7 @@ message PingResp { string reply = 1; }
     let fds_bytes = fds.encode_to_vec();
     let pool = DescriptorPool::decode(fds_bytes.as_slice()).unwrap();
     let method_desc = pool
-        .get_service_by_name("evento.trace.v1.TraceEcho")
+        .get_service_by_name("atlasuri.trace.v1.TraceEcho")
         .unwrap()
         .methods()
         .find(|m| m.name() == "Ping")
@@ -2896,7 +2896,7 @@ message PingResp { string reply = 1; }
         meta_log: Arc<tokio::sync::Mutex<Vec<HashMap<String, String>>>>,
     }
     impl tonic::server::NamedService for TraceEchoService {
-        const NAME: &'static str = "evento.trace.v1.TraceEcho";
+        const NAME: &'static str = "atlasuri.trace.v1.TraceEcho";
     }
     impl tonic::codegen::Service<tonic::codegen::http::Request<tonic::body::BoxBody>>
         for TraceEchoService
@@ -2960,7 +2960,7 @@ scenario:
   - name: grpc_auto_trace
     protocol: grpc
     endpoint: "http://127.0.0.1:{grpc_port}"
-    service: evento.trace.v1.TraceEcho/Ping
+    service: atlasuri.trace.v1.TraceEcho/Ping
     proto: "{proto_str}"
     message:
       msg: "hello"
@@ -3638,7 +3638,7 @@ scenario:
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_ramp_up_steady_state_duration_runtime() {
-    use evento::engine::state::RunOperationalStats;
+    use atlasuri::engine::state::RunOperationalStats;
 
     let (store, _tmp) = make_temp_store();
     let yaml = r#"
@@ -3697,7 +3697,7 @@ scenario:
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_cancellation_during_ramp_up_exits_promptly() {
-    use evento::engine::state::RunOperationalStats;
+    use atlasuri::engine::state::RunOperationalStats;
 
     let (store, _tmp) = make_temp_store();
     let yaml = r#"
@@ -3901,8 +3901,8 @@ scenario:
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_strict_yaml_unknown_keys_validate_examples_and_run_with_extensions() {
-    use evento::admin::server::RunLimiter;
-    use evento::mcp::server::{McpBackend, validate_dsl_payload};
+    use atlasuri::admin::server::RunLimiter;
+    use atlasuri::mcp::server::{McpBackend, validate_dsl_payload};
 
     let invalid_yaml = r#"
 test: schema.unknown_and_compile_error
@@ -3952,8 +3952,8 @@ scenario:
     let (store, _tmp) = make_temp_store();
     let backend = McpBackend::Embedded {
         store: store.clone(),
-        profiles: Arc::new(evento::profiles::SledProfileStore::new(store.clone()).unwrap()),
-        testcases: Arc::new(evento::testcases::store::SledTestCaseStore::new(
+        profiles: Arc::new(atlasuri::profiles::SledProfileStore::new(store.clone()).unwrap()),
+        testcases: Arc::new(atlasuri::testcases::store::SledTestCaseStore::new(
             store.clone(),
         )),
         limiter: Arc::new(RunLimiter::new(10, 100)),
@@ -4016,8 +4016,8 @@ scenario:
     // Every shipped cookbook recipe YAML must pass strict schema validation cleanly
     let (ch11_store, _ch11_tmp) = make_temp_store();
     let ch11_profiles =
-        Arc::new(evento::profiles::SledProfileStore::new(ch11_store.clone()).unwrap());
-    let ch11_overlay = evento::profiles::FileProfileLoader::load_file(
+        Arc::new(atlasuri::profiles::SledProfileStore::new(ch11_store.clone()).unwrap());
+    let ch11_overlay = atlasuri::profiles::FileProfileLoader::load_file(
         &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("cookbook/data/global_variables.profiles.yml"),
     )
@@ -4026,7 +4026,9 @@ scenario:
     let ch11_backend = McpBackend::Embedded {
         store: ch11_store.clone(),
         profiles: ch11_profiles,
-        testcases: Arc::new(evento::testcases::store::SledTestCaseStore::new(ch11_store)),
+        testcases: Arc::new(atlasuri::testcases::store::SledTestCaseStore::new(
+            ch11_store,
+        )),
         limiter: Arc::new(RunLimiter::new(10, 100)),
         prometheus: None,
     };
@@ -4385,8 +4387,8 @@ scenario:
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_track_metric_dimensions_and_business_rules_pass_and_fail() {
-    use evento::engine::state::RunOperationalStats;
-    use evento::metrics::summarize_results_with_meta;
+    use atlasuri::engine::state::RunOperationalStats;
+    use atlasuri::metrics::summarize_results_with_meta;
 
     let (store, _tmp) = make_temp_store();
     let pass_yaml = r#"
@@ -4567,8 +4569,8 @@ validation:
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_real_http_track_metric_and_business_rules_wire() {
-    use evento::engine::state::RunOperationalStats;
-    use evento::metrics::summarize_results_with_meta;
+    use atlasuri::engine::state::RunOperationalStats;
+    use atlasuri::metrics::summarize_results_with_meta;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -4836,7 +4838,7 @@ scenario:
 
 #[tokio::test]
 async fn test_strict_variables_mode_enforcement_mock_and_mcp() {
-    use evento::mcp::server::McpBackend;
+    use atlasuri::mcp::server::McpBackend;
 
     // 1. Negative cases under strict_variables: true
     let strict_negative_cases: &[(&str, &str)] = &[
@@ -5122,8 +5124,8 @@ scenario:
     // 4. MCP run_test strict_variables: true overrides YAML omitting strict_variables
     let (store_mcp, _tmp_mcp) = make_temp_store();
     let backend = McpBackend::Embedded {
-        profiles: Arc::new(evento::profiles::SledProfileStore::new(store_mcp.clone()).unwrap()),
-        testcases: Arc::new(evento::testcases::store::SledTestCaseStore::new(
+        profiles: Arc::new(atlasuri::profiles::SledProfileStore::new(store_mcp.clone()).unwrap()),
+        testcases: Arc::new(atlasuri::testcases::store::SledTestCaseStore::new(
             store_mcp.clone(),
         )),
         store: store_mcp,
@@ -5193,7 +5195,7 @@ scenario:
     )
     .unwrap();
 
-    let bin = env!("CARGO_BIN_EXE_evento");
+    let bin = env!("CARGO_BIN_EXE_atlasuri");
 
     // With --strict-vars -> exits non-zero and prints unresolved error in JSON
     let strict_out = std::process::Command::new(bin)

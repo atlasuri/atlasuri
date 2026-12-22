@@ -1,21 +1,31 @@
 [package]
-name = "evento"
-version = "0.4.10"
+name = "atlasuri"
+version = "0.1.0"
 edition = "2024"
+default-run = "atlasuri"
 description = "AI-first, multi-protocol integration, chaos, and load testing platform with an embedded MCP server"
 license = "Apache-2.0"
 readme = "README.md"
-repository = "https://github.com/gratluri/evento"
+repository = "https://github.com/atlasuri/atlasuri"
+homepage = "https://atlasuri.dev"
 keywords = ["testing", "load-testing", "mcp", "dsl", "enterprise"]
 categories = ["development-tools::testing", "command-line-utilities"]
 
+[lib]
+name = "atlasuri"
+path = "src/lib.rs"
+
 [[bin]]
-name = "evento"
+name = "atlasuri"
 path = "src/main.rs"
 
 [[bin]]
-name = "evento-client"
-path = "src/bin/evento_client.rs"
+name = "atl"
+path = "src/main.rs"
+
+[[bin]]
+name = "atlasuri-client"
+path = "src/bin/atlasuri_client.rs"
 
 [dependencies]
 tokio = { version = "1.0", features = ["full"] }

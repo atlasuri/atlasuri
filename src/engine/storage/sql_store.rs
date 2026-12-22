@@ -152,10 +152,10 @@ fn sql_runtime() -> &'static tokio::runtime::Runtime {
     RT.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
-            .thread_name("evento-sql")
+            .thread_name("atlasuri-sql")
             .enable_all()
             .build()
-            .expect("failed to initialize evento SQL runtime")
+            .expect("failed to initialize atlasuri SQL runtime")
     })
 }
 
@@ -606,7 +606,7 @@ impl SqlStore {
         self.inner.max_connections
     }
 
-    /// Returns `true` if `EVENTO_DB_MAX_CONNECTIONS` or `--db-max-connections` overrode the pool size.
+    /// Returns `true` if `ATLASURI_DB_MAX_CONNECTIONS` or `--db-max-connections` overrode the pool size.
     #[must_use]
     pub fn db_max_connections_override(&self) -> bool {
         self.inner.db_max_connections_override

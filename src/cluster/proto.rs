@@ -12,14 +12,15 @@ use tonic::metadata::{AsciiMetadataValue, MetadataMap};
 use tonic::transport::Channel;
 use tonic::{Request, Response, Status};
 
-pub const CLUSTER_SERVICE_NAME: &str = "evento.cluster.v1.ClusterService";
-pub const PATH_REGISTER_WORKER: &str = "/evento.cluster.v1.ClusterService/RegisterWorker";
-pub const PATH_CLAIM_SHARD: &str = "/evento.cluster.v1.ClusterService/ClaimShard";
-pub const PATH_HEARTBEAT_AND_REPORT: &str = "/evento.cluster.v1.ClusterService/HeartbeatAndReport";
-pub const PATH_COMPLETE_SHARD: &str = "/evento.cluster.v1.ClusterService/CompleteShard";
-pub const PATH_DEREGISTER_WORKER: &str = "/evento.cluster.v1.ClusterService/DeregisterWorker";
-pub const PATH_STREAM_DATA_SOURCE: &str = "/evento.cluster.v1.ClusterService/StreamDataSource";
-pub const PATH_LEASE_DATA_BATCH: &str = "/evento.cluster.v1.ClusterService/LeaseDataBatch";
+pub const CLUSTER_SERVICE_NAME: &str = "atlasuri.cluster.v1.ClusterService";
+pub const PATH_REGISTER_WORKER: &str = "/atlasuri.cluster.v1.ClusterService/RegisterWorker";
+pub const PATH_CLAIM_SHARD: &str = "/atlasuri.cluster.v1.ClusterService/ClaimShard";
+pub const PATH_HEARTBEAT_AND_REPORT: &str =
+    "/atlasuri.cluster.v1.ClusterService/HeartbeatAndReport";
+pub const PATH_COMPLETE_SHARD: &str = "/atlasuri.cluster.v1.ClusterService/CompleteShard";
+pub const PATH_DEREGISTER_WORKER: &str = "/atlasuri.cluster.v1.ClusterService/DeregisterWorker";
+pub const PATH_STREAM_DATA_SOURCE: &str = "/atlasuri.cluster.v1.ClusterService/StreamDataSource";
+pub const PATH_LEASE_DATA_BATCH: &str = "/atlasuri.cluster.v1.ClusterService/LeaseDataBatch";
 
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct RegisterWorkerRequest {
@@ -749,16 +750,16 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
-    fn test_evento_cluster_proto_compiles_via_protox_and_matches_service() {
+    fn test_atlasuri_cluster_proto_compiles_via_protox_and_matches_service() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("proto");
-        let proto_path = root.join("evento_cluster.proto");
+        let proto_path = root.join("atlasuri_cluster.proto");
         let fds = protox::compile([proto_path], [root])
-            .expect("proto/evento_cluster.proto must parse cleanly");
+            .expect("proto/atlasuri_cluster.proto must parse cleanly");
         let file = fds
             .file
             .iter()
-            .find(|f| f.package.as_deref() == Some("evento.cluster.v1"))
-            .expect("evento.cluster.v1 file descriptor must exist");
+            .find(|f| f.package.as_deref() == Some("atlasuri.cluster.v1"))
+            .expect("atlasuri.cluster.v1 file descriptor must exist");
         let svc = file
             .service
             .iter()

@@ -1,19 +1,19 @@
 use actix_web::{App, HttpServer, web};
-use evento::admin::auth::ServerAuthConfig;
-use evento::admin::metrics::PrometheusMetrics;
-use evento::admin::server::{
+use atlasuri::admin::auth::ServerAuthConfig;
+use atlasuri::admin::metrics::PrometheusMetrics;
+use atlasuri::admin::server::{
     AppState, RunLimiter, SystemMetricSnapshot, SystemStatus, configure_admin_routes,
 };
-use evento::dsl::dsl_parser::{Step, TestPlan};
-use evento::engine::compiler::Compiler;
-use evento::engine::config::StorageConfig;
-use evento::engine::context::VuContext;
-use evento::engine::ldap::LdapExecutor;
-use evento::engine::manager::{RunManager, multi_thread_runtime_handle};
-use evento::engine::protocol::ProtocolExecutor;
-use evento::engine::storage::SqlStore;
-use evento::profiles::SledProfileStore;
-use evento::testcases::store::SledTestCaseStore;
+use atlasuri::dsl::dsl_parser::{Step, TestPlan};
+use atlasuri::engine::compiler::Compiler;
+use atlasuri::engine::config::StorageConfig;
+use atlasuri::engine::context::VuContext;
+use atlasuri::engine::ldap::LdapExecutor;
+use atlasuri::engine::manager::{RunManager, multi_thread_runtime_handle};
+use atlasuri::engine::protocol::ProtocolExecutor;
+use atlasuri::engine::storage::SqlStore;
+use atlasuri::profiles::SledProfileStore;
+use atlasuri::testcases::store::SledTestCaseStore;
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::net::TcpListener;
@@ -257,14 +257,14 @@ fn spawn_actix_admin_server(
     };
     let store = Arc::new(SqlStore::new(&cfg).unwrap());
     let feed_store =
-        Arc::new(evento::engine::feed_store::FeedStore::from_env(store.data_dir()).unwrap());
+        Arc::new(atlasuri::engine::feed_store::FeedStore::from_env(store.data_dir()).unwrap());
     let profiles = Arc::new(SledProfileStore::new(Arc::clone(&store)).unwrap());
     let testcases = Arc::new(SledTestCaseStore::new(Arc::clone(&store)));
     let run_runtime = multi_thread_runtime_handle();
 
     let state = web::Data::new(AppState {
         status: Arc::new(RwLock::new(SystemStatus {
-            evento_core: "Active".to_string(),
+            atlasuri_core: "Active".to_string(),
             storage_backend: "sqlite".to_string(),
             storage_status: "Healthy".to_string(),
             cluster_mode: "standalone".to_string(),
@@ -289,8 +289,8 @@ fn spawn_actix_admin_server(
         retention_max_runs: None,
         distributed_dispatch: false,
         run_runtime,
-        live_stats_interval: evento::engine::config::LiveStatsInterval::OneMinute,
-        live_registry: Arc::new(evento::metrics::LiveRunRegistry::new()),
+        live_stats_interval: atlasuri::engine::config::LiveStatsInterval::OneMinute,
+        live_registry: Arc::new(atlasuri::metrics::LiveRunRegistry::new()),
     });
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

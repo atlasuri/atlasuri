@@ -1,7 +1,7 @@
 {
-  "name": "evento-azure-functions-sut",
+  "name": "atlasuri-azure-functions-sut",
   "version": "1.0.0",
-  "description": "Node.js 22 Azure Functions v4 HTTP SUT for Evento Phase 3",
+  "description": "Node.js 22 Azure Functions v4 HTTP SUT for Atlasuri Phase 3",
   "main": "src/functions/*.js",
   "scripts": {
     "start": "func start"

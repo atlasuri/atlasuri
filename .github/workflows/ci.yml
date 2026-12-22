@@ -43,4 +43,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build Docker image
-        run: docker build -t evento:ci .
+        run: docker build -t atlasuri/atlasuri:ci .
+      - name: Check CLI names in the image
+        run: |
+          docker run --rm atlasuri/atlasuri:ci --version
+          docker run --rm --entrypoint atl atlasuri/atlasuri:ci --version

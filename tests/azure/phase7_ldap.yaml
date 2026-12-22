@@ -1,5 +1,5 @@
 test: azure.phase7.ldap_ldaps
-description: "Phase 7 OpenLDAP and LDAPS bind/search/authenticate validation on evento-mocks-vm"
+description: "Phase 7 OpenLDAP and LDAPS bind/search/authenticate validation on atlasuri-mocks-vm"
 config:
   mode: realtime
   env: azperf
@@ -16,7 +16,7 @@ scenario:
     timeout: 15s
     ldap:
       operation: search
-      base_dn: "ou=users,dc=evento,dc=local"
+      base_dn: "ou=users,dc=atlasuri,dc=local"
       scope: subtree
       filter: "(uid=user0001)"
       attributes: ["uid", "mail", "cn"]
@@ -30,7 +30,7 @@ scenario:
     timeout: 15s
     ldap:
       operation: authenticate
-      user_dn: "uid=user0001,ou=users,dc=evento,dc=local"
+      user_dn: "uid=user0001,ou=users,dc=atlasuri,dc=local"
       password: "perf-user-pass"
     validate:
       - response.status == 0

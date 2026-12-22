@@ -21,9 +21,9 @@ pub enum LogFormatArg {
 }
 
 #[derive(Parser, Debug)]
-#[command(author, version, about = "evento — AI-first multi-protocol integration, chaos, and load testing platform", long_about = None)]
+#[command(author, version, about = "atlasuri — AI-first multi-protocol integration, chaos, and load testing platform", long_about = None)]
 pub struct Cli {
-    /// Log output format: text or json (overrides EVENTO_LOG_FORMAT)
+    /// Log output format: text or json (overrides ATLASURI_LOG_FORMAT)
     #[arg(long, global = true, value_enum)]
     pub log_format: Option<LogFormatArg>,
 
@@ -59,7 +59,7 @@ pub enum Commands {
         #[arg(long, default_value_t = false)]
         strict_vars: bool,
 
-        /// Path to YAML profiles file (defaults to ~/.evento/profiles.yaml if present)
+        /// Path to YAML profiles file (defaults to ~/.atlasuri/profiles.yaml if present)
         #[arg(long, value_name = "FILE")]
         profiles: Option<PathBuf>,
 
@@ -81,7 +81,7 @@ pub enum Commands {
         #[arg(short, long, value_name = "FILE")]
         plan: PathBuf,
 
-        /// Path to YAML profiles file (defaults to ~/.evento/profiles.yaml if present)
+        /// Path to YAML profiles file (defaults to ~/.atlasuri/profiles.yaml if present)
         #[arg(long, value_name = "FILE")]
         profiles: Option<PathBuf>,
 
@@ -89,7 +89,7 @@ pub enum Commands {
         #[arg(long, value_name = "ENV")]
         env: Option<String>,
     },
-    /// Start the Evento MCP Server for AI agent workflows
+    /// Start the Atlasuri MCP Server for AI agent workflows
     Mcp {
         /// Transport mode: streamable-http, sse (legacy alias), or stdio
         #[arg(short, long, value_enum, default_value_t = McpTransportArg::StreamableHttp)]
@@ -103,7 +103,7 @@ pub enum Commands {
         #[arg(short, long, default_value_t = 8090)]
         port: u16,
 
-        /// Optional remote Evento server URL (e.g. http://localhost:8080)
+        /// Optional remote Atlasuri server URL (e.g. http://localhost:8080)
         #[arg(short, long, value_name = "URL")]
         server: Option<String>,
 
@@ -111,11 +111,11 @@ pub enum Commands {
         #[arg(long, value_name = "DIR")]
         data_dir: Option<PathBuf>,
 
-        /// Bearer auth token for remote server or authenticated HTTP mode (overrides EVENTO_AUTH_TOKEN)
+        /// Bearer auth token for remote server or authenticated HTTP mode (overrides ATLASURI_AUTH_TOKEN)
         #[arg(long, value_name = "TOKEN")]
         auth_token: Option<String>,
     },
-    /// Start the Evento Server (Admin UI, REST API, Simulator, and optional MCP HTTP)
+    /// Start the Atlasuri Server (Admin UI, REST API, Simulator, and optional MCP HTTP)
     Server {
         /// Host address to bind
         #[arg(long, default_value = "0.0.0.0")]
@@ -137,7 +137,7 @@ pub enum Commands {
         #[arg(long, alias = "postgres-url", value_name = "URL")]
         database_url: Option<String>,
 
-        /// Maximum PostgreSQL storage connection pool size per Manager (1..=1000; default: 20; overrides EVENTO_DB_MAX_CONNECTIONS)
+        /// Maximum PostgreSQL storage connection pool size per Manager (1..=1000; default: 20; overrides ATLASURI_DB_MAX_CONNECTIONS)
         #[arg(long, value_name = "N")]
         db_max_connections: Option<u32>,
 
@@ -157,31 +157,31 @@ pub enum Commands {
         #[arg(long, value_name = "FILE")]
         profiles: Option<PathBuf>,
 
-        /// Opt-in Bearer token(s), comma-separated for rotation (overrides EVENTO_AUTH_TOKEN)
+        /// Opt-in Bearer token(s), comma-separated for rotation (overrides ATLASURI_AUTH_TOKEN)
         #[arg(long, value_name = "TOKEN")]
         auth_token: Option<String>,
 
-        /// Opt-in OIDC issuer base URL for RS256/ES256 JWT validation (overrides EVENTO_OIDC_ISSUER)
+        /// Opt-in OIDC issuer base URL for RS256/ES256 JWT validation (overrides ATLASURI_OIDC_ISSUER)
         #[arg(long, value_name = "URL")]
         oidc_issuer: Option<String>,
 
-        /// Expected OIDC JWT audience claim (overrides EVENTO_OIDC_AUDIENCE)
+        /// Expected OIDC JWT audience claim (overrides ATLASURI_OIDC_AUDIENCE)
         #[arg(long, value_name = "AUD")]
         oidc_audience: Option<String>,
 
-        /// Run retention TTL (e.g. '30d', '72h', or '0' to disable; overrides EVENTO_RETENTION_TTL)
+        /// Run retention TTL (e.g. '30d', '72h', or '0' to disable; overrides ATLASURI_RETENTION_TTL)
         #[arg(long, value_name = "DURATION")]
         retention_ttl: Option<String>,
 
-        /// Optional maximum completed runs kept (overrides EVENTO_RETENTION_MAX_RUNS)
+        /// Optional maximum completed runs kept (overrides ATLASURI_RETENTION_MAX_RUNS)
         #[arg(long, value_name = "COUNT")]
         retention_max_runs: Option<usize>,
 
-        /// Background retention sweep interval (e.g. '10m'; overrides EVENTO_RETENTION_SWEEP_INTERVAL)
+        /// Background retention sweep interval (e.g. '10m'; overrides ATLASURI_RETENTION_SWEEP_INTERVAL)
         #[arg(long, value_name = "DURATION")]
         retention_sweep_interval: Option<String>,
 
-        /// Default live telemetry snapshot interval: '1m', '5m', or '10m' (overrides EVENTO_LIVE_STATS_INTERVAL)
+        /// Default live telemetry snapshot interval: '1m', '5m', or '10m' (overrides ATLASURI_LIVE_STATS_INTERVAL)
         #[arg(long, value_name = "INTERVAL")]
         live_stats_interval: Option<String>,
 
@@ -193,43 +193,43 @@ pub enum Commands {
         #[arg(long, default_value_t = 50051, value_name = "PORT")]
         grpc_port: u16,
 
-        /// Shared bearer token required on Worker gRPC RPCs (overrides EVENTO_WORKER_TOKEN)
+        /// Shared bearer token required on Worker gRPC RPCs (overrides ATLASURI_WORKER_TOKEN)
         #[arg(long, value_name = "TOKEN")]
         worker_token: Option<String>,
 
-        /// Explicit manager node identifier (overrides EVENTO_MANAGER_ID; defaults to hostname-uuid)
+        /// Explicit manager node identifier (overrides ATLASURI_MANAGER_ID; defaults to hostname-uuid)
         #[arg(long, value_name = "ID")]
         manager_id: Option<String>,
     },
     /// Start a stateless distributed VU Worker agent connecting to a Manager over gRPC
     Worker {
-        /// Manager gRPC endpoint URL (e.g. http://evento-manager:50051; overrides EVENTO_MANAGER_URL)
+        /// Manager gRPC endpoint URL (e.g. http://atlasuri-manager:50051; overrides ATLASURI_MANAGER_URL)
         #[arg(long, value_name = "URL")]
         manager: Option<String>,
 
-        /// Maximum concurrent Virtual Users this worker will execute (overrides EVENTO_WORKER_MAX_VUS)
+        /// Maximum concurrent Virtual Users this worker will execute (overrides ATLASURI_WORKER_MAX_VUS)
         #[arg(long, value_name = "N")]
         max_vus: Option<u32>,
 
-        /// Shared bearer token matching the Manager's --worker-token (overrides EVENTO_WORKER_TOKEN)
+        /// Shared bearer token matching the Manager's --worker-token (overrides ATLASURI_WORKER_TOKEN)
         #[arg(long, value_name = "TOKEN")]
         worker_token: Option<String>,
 
-        /// Explicit worker node identifier (overrides EVENTO_WORKER_ID; defaults to hostname-worker-uuid)
+        /// Explicit worker node identifier (overrides ATLASURI_WORKER_ID; defaults to hostname-worker-uuid)
         #[arg(long, value_name = "ID")]
         worker_id: Option<String>,
 
-        /// Opt-in HTTP debug/metrics port on the worker exposing /metrics and /debug/pprof/* (overrides EVENTO_WORKER_DEBUG_PORT)
+        /// Opt-in HTTP debug/metrics port on the worker exposing /metrics and /debug/pprof/* (overrides ATLASURI_WORKER_DEBUG_PORT)
         #[arg(long, value_name = "PORT")]
         debug_port: Option<u16>,
 
-        /// Bind host for worker --debug-port listener (overrides EVENTO_WORKER_DEBUG_HOST)
+        /// Bind host for worker --debug-port listener (overrides ATLASURI_WORKER_DEBUG_HOST)
         #[arg(long, default_value = "127.0.0.1", value_name = "HOST")]
         debug_host: String,
     },
     /// Manage environment-namespaced auth, TLS, and connection profiles
     Profiles {
-        /// Optional remote Evento server URL (e.g. http://localhost:8080)
+        /// Optional remote Atlasuri server URL (e.g. http://localhost:8080)
         #[arg(short, long, global = true, value_name = "URL")]
         server: Option<String>,
 
@@ -237,7 +237,7 @@ pub enum Commands {
         #[arg(long, global = true, value_name = "DIR")]
         data_dir: Option<PathBuf>,
 
-        /// Bearer auth token when operating against an authenticated --server (overrides EVENTO_AUTH_TOKEN)
+        /// Bearer auth token when operating against an authenticated --server (overrides ATLASURI_AUTH_TOKEN)
         #[arg(long, global = true, value_name = "TOKEN")]
         auth_token: Option<String>,
 

@@ -1,20 +1,20 @@
 use actix_web::{App, HttpResponse, HttpServer, middleware::from_fn, web};
-use evento::admin::auth::{ServerAuthConfig, server_auth_middleware};
-use evento::admin::metrics::{PrometheusMetrics, http_metrics_middleware};
-use evento::admin::server::{
+use atlasuri::admin::auth::{ServerAuthConfig, server_auth_middleware};
+use atlasuri::admin::metrics::{PrometheusMetrics, http_metrics_middleware};
+use atlasuri::admin::server::{
     AppState, RunLimiter, SystemMetricSnapshot, SystemStatus, configure_admin_routes,
 };
-use evento::engine::config::{LiveStatsInterval, StorageConfig};
-use evento::engine::feed_store::FeedStore;
-use evento::engine::state::RunState;
-use evento::engine::storage::SqlStore;
-use evento::mcp::server::McpBackend;
-use evento::metrics::{
+use atlasuri::engine::config::{LiveStatsInterval, StorageConfig};
+use atlasuri::engine::feed_store::FeedStore;
+use atlasuri::engine::state::RunState;
+use atlasuri::engine::storage::SqlStore;
+use atlasuri::mcp::server::McpBackend;
+use atlasuri::metrics::{
     AiProviderSettingsView, AiProviderTestResult, LiveRunRegistry, RunComparisonReport,
 };
-use evento::profiles::SledProfileStore;
-use evento::testcases::models::SuiteRunRecord;
-use evento::testcases::store::SledTestCaseStore;
+use atlasuri::profiles::SledProfileStore;
+use atlasuri::testcases::models::SuiteRunRecord;
+use atlasuri::testcases::store::SledTestCaseStore;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::net::TcpListener;
@@ -37,7 +37,7 @@ fn build_test_state(
     let testcases = Arc::new(SledTestCaseStore::new(Arc::clone(&store)));
     let state = web::Data::new(AppState {
         status: Arc::new(RwLock::new(SystemStatus {
-            evento_core: "Active".to_string(),
+            atlasuri_core: "Active".to_string(),
             storage_backend: "sqlite".to_string(),
             storage_status: "Healthy".to_string(),
             cluster_mode: "standalone".to_string(),
@@ -61,7 +61,7 @@ fn build_test_state(
         retention_ttl: cfg.retention_ttl,
         retention_max_runs: cfg.retention_max_runs,
         distributed_dispatch: false,
-        run_runtime: evento::engine::manager::multi_thread_runtime_handle(),
+        run_runtime: atlasuri::engine::manager::multi_thread_runtime_handle(),
         live_stats_interval: LiveStatsInterval::OneMinute,
         live_registry: Arc::new(LiveRunRegistry::new()),
     });
@@ -365,7 +365,7 @@ validation:
         .unwrap();
     assert_eq!(md_resp.status().as_u16(), 200);
     let md_text = md_resp.text().await.unwrap();
-    assert!(md_text.contains("# Evento Comparison Report"));
+    assert!(md_text.contains("# Atlasuri Comparison Report"));
     assert!(md_text.contains("min_approval") || md_text.contains("Latency"));
 
     // Error paths: invalid kind (400), missing ID (404)
@@ -578,7 +578,7 @@ validation:
         .json()
         .await
         .unwrap();
-    assert_eq!(suite_cmp.kind, evento::metrics::ComparisonKind::Suite);
+    assert_eq!(suite_cmp.kind, atlasuri::metrics::ComparisonKind::Suite);
     assert_eq!(suite_cmp.suite_members.len(), 2);
     assert!(suite_cmp.suite_members.iter().any(|m| m.status == "added"));
     assert!(

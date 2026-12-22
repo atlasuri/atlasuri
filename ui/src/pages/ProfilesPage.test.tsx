@@ -41,7 +41,7 @@ it('requires confirmation and returns to default after removing an empty environ
 });
 
 it('restores an existing selection and clears a removed environment on reload', async () => {
-  const values = new Map([['evento-profiles-environment', JSON.stringify('stage')]]);
+  const values = new Map([['atlasuri-profiles-environment', JSON.stringify('stage')]]);
   vi.stubGlobal('localStorage', {
     getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => values.set(key, value),
@@ -63,6 +63,6 @@ it('restores an existing selection and clears a removed environment on reload', 
   render(<ProfilesPage />);
   await waitFor(() => {
     expect(screen.getByRole('combobox', { name: 'Select environment' })).toHaveTextContent('default');
-    expect(values.get('evento-profiles-environment')).toBe('"default"');
+    expect(values.get('atlasuri-profiles-environment')).toBe('"default"');
   });
 });

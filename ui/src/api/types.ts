@@ -1,7 +1,7 @@
 export type LiveStatsInterval = '1m' | '5m' | '10m';
 
 export interface SystemStatus {
-  evento_core: string;
+  atlasuri_core: string;
   storage_backend?: string;
   storage_status?: string;
   cluster_mode?: string;

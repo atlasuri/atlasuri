@@ -5,7 +5,7 @@ import { App } from '@/App';
 import { TooltipProvider } from '@/components/ui/tooltip';
 
 const mockStatus = {
-  evento_core: 'Active',
+  atlasuri_core: 'Active',
   storage_backend: 'sqlite',
   storage_status: 'Healthy',
   cluster_mode: 'standalone',
@@ -480,7 +480,7 @@ function jsonResponse(data: unknown, status = 200) {
   );
 }
 
-describe('Evento Admin UI App', () => {
+describe('Atlasuri Admin UI App', () => {
   let fetchMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
@@ -635,7 +635,7 @@ describe('Evento Admin UI App', () => {
     renderApp();
 
     expect(await screen.findByText('Green (:8090)')).toBeInTheDocument();
-    expect(document.querySelector('#card-evento')).toBeInTheDocument();
+    expect(document.querySelector('#card-atlasuri')).toBeInTheDocument();
     expect(document.querySelector('#card-storage')).toBeInTheDocument();
     expect(document.querySelector('#card-cluster')).toBeInTheDocument();
     expect(document.querySelector('#card-mcp')).toBeInTheDocument();
@@ -646,14 +646,14 @@ describe('Evento Admin UI App', () => {
     expect((await screen.findAllByText('payments/checkout')).length).toBeGreaterThan(0);
 
     // Version badge appears in bottom-left menu and sidebar collapses to icon-only mode
-    expect(screen.getByTestId('evento-version')).toHaveTextContent('v0.4.0');
+    expect(screen.getByTestId('atlasuri-version')).toHaveTextContent('v0.4.0');
     const aside = document.querySelector('aside') as HTMLElement;
     expect(aside).toHaveAttribute('data-collapsed', 'false');
     const collapseBtn = screen.getByRole('button', { name: 'Collapse sidebar' });
     const headerRow = collapseBtn.parentElement as HTMLElement;
     await user.click(collapseBtn);
     expect(aside).toHaveAttribute('data-collapsed', 'true');
-    expect(screen.getByTestId('evento-version')).toHaveTextContent('v0.4.0');
+    expect(screen.getByTestId('atlasuri-version')).toHaveTextContent('v0.4.0');
     const expandBtn = screen.getByRole('button', { name: 'Expand sidebar' });
     expect(expandBtn.parentElement).toBe(headerRow);
     await user.click(expandBtn);
@@ -891,11 +891,11 @@ describe('Evento Admin UI App', () => {
         updated_at: '2026-12-06T12:00:00Z',
         has_secret: true,
         tls_metadata: {
-          subject: 'CN=Evento Test CA',
+          subject: 'CN=Atlasuri Test CA',
           not_after: '2027-01-01T00:00:00Z',
           expired: false,
           cert_count: 1,
-          client_subject: 'CN=evento-client',
+          client_subject: 'CN=atlasuri-client',
           client_not_after: '2027-01-01T00:00:00Z',
           client_expired: false,
           warnings: [],
@@ -1421,12 +1421,12 @@ describe('Evento Admin UI App', () => {
 
     // Compare breadcrumb + no duplicate body h2 title
     await user.click(screen.getByRole('button', { name: 'Compare' }));
-    expect(document.querySelector('#topbar-page-title')).toHaveTextContent('Evento / Compare');
+    expect(document.querySelector('#topbar-page-title')).toHaveTextContent('Atlasuri / Compare');
     expect(screen.queryByRole('heading', { name: /Compare Runs/i })).not.toBeInTheDocument();
 
     // Test Cases breadcrumb, single global Refresh, underline tabs
     await user.click(screen.getByRole('button', { name: 'Test Cases' }));
-    expect(document.querySelector('#topbar-page-title')).toHaveTextContent('Evento / Test Cases');
+    expect(document.querySelector('#topbar-page-title')).toHaveTextContent('Atlasuri / Test Cases');
     expect(screen.queryByRole('heading', { name: /Test Cases, Suites/i })).not.toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: /Refresh/i })).toHaveLength(1);
     const tcTabsList = document.querySelector('[data-slot="tabs-list"]');
@@ -1442,12 +1442,12 @@ describe('Evento Admin UI App', () => {
 
     // Cluster breadcrumb
     await user.click(screen.getByRole('button', { name: 'Cluster' }));
-    expect(document.querySelector('#topbar-page-title')).toHaveTextContent('Evento / Cluster');
+    expect(document.querySelector('#topbar-page-title')).toHaveTextContent('Atlasuri / Cluster');
     expect(document.querySelector('#topbar-page-title')).not.toHaveTextContent('Test Executions');
 
     // Data Sources breadcrumb, single global Refresh, preserves dataset:// guidance
     await user.click(screen.getByRole('button', { name: 'Data Sources' }));
-    expect(document.querySelector('#topbar-page-title')).toHaveTextContent('Evento / Data Sources');
+    expect(document.querySelector('#topbar-page-title')).toHaveTextContent('Atlasuri / Data Sources');
     expect(document.querySelector('#topbar-page-title')).not.toHaveTextContent('Test Executions');
     expect(screen.queryByRole('heading', { name: 'Data Sources' })).not.toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: /Refresh/i })).toHaveLength(1);

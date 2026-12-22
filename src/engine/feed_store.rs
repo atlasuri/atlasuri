@@ -18,7 +18,7 @@ use tokio::io::AsyncWriteExt as _;
 use url::Url;
 use uuid::Uuid;
 
-/// Default maximum dataset upload size (`2 GiB`), overridable via `EVENTO_MAX_FEED_BYTES`.
+/// Default maximum dataset upload size (`2 GiB`), overridable via `ATLASURI_MAX_FEED_BYTES`.
 pub const DEFAULT_MAX_FEED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 /// Errors returned by [`FeedStore`] ingestion, hydration, and validation operations.
@@ -443,7 +443,7 @@ fn build_remote_backend(
     }
     let parsed = Url::parse(trimmed).map_err(|e| {
         FeedStoreError::InvalidInput(format!(
-            "invalid EVENTO_FEED_STORE_URL '{}': {}",
+            "invalid ATLASURI_FEED_STORE_URL '{}': {}",
             trimmed, e
         ))
     })?;
@@ -452,7 +452,7 @@ fn build_remote_backend(
         "file" => {
             let dir = parsed.to_file_path().map_err(|()| {
                 FeedStoreError::InvalidInput(format!(
-                    "invalid file:// EVENTO_FEED_STORE_URL '{}'",
+                    "invalid file:// ATLASURI_FEED_STORE_URL '{}'",
                     trimmed
                 ))
             })?;
@@ -465,7 +465,7 @@ fn build_remote_backend(
         "s3" => {
             let bucket = parsed.host_str().ok_or_else(|| {
                 FeedStoreError::InvalidInput(format!(
-                    "s3:// EVENTO_FEED_STORE_URL '{}' must include bucket host",
+                    "s3:// ATLASURI_FEED_STORE_URL '{}' must include bucket host",
                     trimmed
                 ))
             })?;
@@ -484,7 +484,7 @@ fn build_remote_backend(
         "az" | "abfs" | "abfss" => {
             let container = parsed.host_str().ok_or_else(|| {
                 FeedStoreError::InvalidInput(format!(
-                    "{}:// EVENTO_FEED_STORE_URL '{}' must include container host",
+                    "{}:// ATLASURI_FEED_STORE_URL '{}' must include container host",
                     parsed.scheme(),
                     trimmed
                 ))
@@ -502,7 +502,7 @@ fn build_remote_backend(
             })))
         }
         other => Err(FeedStoreError::InvalidInput(format!(
-            "unsupported EVENTO_FEED_STORE_URL scheme '{}': expected file://, s3://, az://, or abfs://",
+            "unsupported ATLASURI_FEED_STORE_URL scheme '{}': expected file://, s3://, az://, or abfs://",
             other
         ))),
     }
@@ -517,22 +517,22 @@ pub struct FeedStore {
 }
 
 impl FeedStore {
-    /// Builds a [`FeedStore`] from environment variables (`EVENTO_FEEDS_DIR`, `EVENTO_FEED_STORE_URL`, `EVENTO_MAX_FEED_BYTES`).
+    /// Builds a [`FeedStore`] from environment variables (`ATLASURI_FEEDS_DIR`, `ATLASURI_FEED_STORE_URL`, `ATLASURI_MAX_FEED_BYTES`).
     pub fn from_env(data_dir: &Path) -> Result<Self, FeedStoreError> {
-        let feeds_dir = std::env::var("EVENTO_FEEDS_DIR")
+        let feeds_dir = std::env::var("ATLASURI_FEEDS_DIR")
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| data_dir.join("feeds"));
 
-        let max_feed_bytes = std::env::var("EVENTO_MAX_FEED_BYTES")
+        let max_feed_bytes = std::env::var("ATLASURI_MAX_FEED_BYTES")
             .ok()
             .and_then(|s| s.trim().parse::<u64>().ok())
             .filter(|&n| n > 0)
             .unwrap_or(DEFAULT_MAX_FEED_BYTES);
 
-        let remote = match std::env::var("EVENTO_FEED_STORE_URL") {
+        let remote = match std::env::var("ATLASURI_FEED_STORE_URL") {
             Ok(url_str) if !url_str.trim().is_empty() => {
                 build_remote_backend(&url_str, &feeds_dir)?
             }

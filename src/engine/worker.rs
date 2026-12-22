@@ -520,7 +520,7 @@ impl VuWorker {
     }
 
     #[tracing::instrument(
-        name = "evento.vu",
+        name = "atlasuri.vu",
         skip(self),
         fields(run_id = %self.plan.run_id, vu_id = self.vu_id)
     )]
@@ -2038,7 +2038,7 @@ impl VuWorker {
 
     #[tracing::instrument(
         level = "debug",
-        name = "evento.step",
+        name = "atlasuri.step",
         skip_all,
         fields(
             run_id = %self.plan.run_id,

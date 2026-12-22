@@ -59,7 +59,7 @@ scenario:
           protocol: cassandra
           connection: azperf_cassandra
           timeout: 20s
-          query: "INSERT INTO evento_sut.orders (order_id, customer_id, amount_cents, status) VALUES ('${$context.order_id}', '${$context.customers.customer_id}', 2599, 'created')"
+          query: "INSERT INTO atlasuri_sut.orders (order_id, customer_id, amount_cents, status) VALUES ('${$context.order_id}', '${$context.customers.customer_id}', 2599, 'created')"
           validate:
             - response.status == 200
 
@@ -69,7 +69,7 @@ scenario:
           timeout: 15s
           ldap:
             operation: search
-            base_dn: "ou=users,dc=evento,dc=local"
+            base_dn: "ou=users,dc=atlasuri,dc=local"
             scope: subtree
             filter: "(uid=user0001)"
             attributes: ["uid", "mail"]

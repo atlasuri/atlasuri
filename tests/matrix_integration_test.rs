@@ -1,10 +1,10 @@
-use evento::dsl::dsl_parser::TestPlan;
-use evento::dsl::schema_check::find_unknown_test_plan_keys;
-use evento::engine::compiler::Compiler;
-use evento::engine::config::StorageConfig;
-use evento::engine::manager::RunManager;
-use evento::engine::state::{RunState, StepResult, StepStatus};
-use evento::engine::storage::SqlStore;
+use atlasuri::dsl::dsl_parser::TestPlan;
+use atlasuri::dsl::schema_check::find_unknown_test_plan_keys;
+use atlasuri::engine::compiler::Compiler;
+use atlasuri::engine::config::StorageConfig;
+use atlasuri::engine::manager::RunManager;
+use atlasuri::engine::state::{RunState, StepResult, StepStatus};
+use atlasuri::engine::storage::SqlStore;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -26,7 +26,7 @@ fn make_temp_store() -> (Arc<SqlStore>, tempfile::TempDir) {
 
 #[test]
 fn observe_load_warnings_and_step_timeout_hints() {
-    let no_observe = evento::mcp::server::validate_dsl_payload(
+    let no_observe = atlasuri::mcp::server::validate_dsl_payload(
         "test: no.observe\nconfig: {virtual_users: 2}\nscenario:\n  - name: send\n    protocol: kafka\n    topic: orders\n",
     );
     assert_eq!(no_observe["warnings"], serde_json::json!([]));
@@ -38,7 +38,7 @@ fn observe_load_warnings_and_step_timeout_hints() {
         ("config: {duration: 1s}\n", true),
     ] {
         let yaml = format!("test: observe.warning\n{config}{scenario}");
-        let result = evento::mcp::server::validate_dsl_payload(&yaml);
+        let result = atlasuri::mcp::server::validate_dsl_payload(&yaml);
         assert_eq!(result["valid"], true, "{result}");
         let warnings = result["warnings"].as_array().unwrap();
         assert_eq!(!warnings.is_empty(), expected, "{result}");
@@ -48,7 +48,7 @@ fn observe_load_warnings_and_step_timeout_hints() {
         }
     }
     let nested = "test: nested\nconfig: {virtual_users: 2}\nscenario:\n  - name: repeat\n    loop: {count: 1}\n    do:\n      - name: watch\n        protocol: eventhub\n        mode: observe\n        topic: orders\n        within: 1s\n";
-    let result = evento::mcp::server::validate_dsl_payload(nested);
+    let result = atlasuri::mcp::server::validate_dsl_payload(nested);
     assert_eq!(result["warnings"][0]["step"], "watch", "{result}");
 
     for yaml in [
@@ -72,7 +72,7 @@ fn cli_reports_observe_warning_and_timeout_hint() {
     let plan = dir.path().join("plan.yaml");
     let yaml = "test: cli.warning\nconfig: {virtual_users: 2, mock_strategy: required}\nscenario:\n  - name: watch\n    protocol: kafka\n    mode: observe\n    topic: orders\n    within: 1s\n";
     std::fs::write(&plan, yaml).unwrap();
-    let bin = env!("CARGO_BIN_EXE_evento");
+    let bin = env!("CARGO_BIN_EXE_atlasuri");
     let validate = std::process::Command::new(bin)
         .env("RUST_LOG", "off")
         .args(["validate", "--plan", plan.to_str().unwrap()])
@@ -932,7 +932,7 @@ scenario:
     )
     .unwrap();
 
-    let bin = env!("CARGO_BIN_EXE_evento");
+    let bin = env!("CARGO_BIN_EXE_atlasuri");
 
     // 1. With HTTP_PROXY set and NO_PROXY empty -> request goes through proxy
     let proxied = tokio::process::Command::new(bin)
@@ -1025,7 +1025,7 @@ config:
 scenario:
   - name: pg_step
     protocol: postgres
-    connection: "postgres://user:pass@127.0.0.1:{closed_pg}/evento_db"
+    connection: "postgres://user:pass@127.0.0.1:{closed_pg}/atlasuri_db"
     query: "SELECT 1"
 "#
             ),
@@ -1081,10 +1081,10 @@ scenario:
 }
 
 #[tokio::test]
-#[ignore = "requires live Postgres instance via EVENTO_TEST_POSTGRES_URL"]
+#[ignore = "requires live Postgres instance via ATLASURI_TEST_POSTGRES_URL"]
 async fn test_live_postgres_wire() {
-    let url = std::env::var("EVENTO_TEST_POSTGRES_URL")
-        .expect("set EVENTO_TEST_POSTGRES_URL to run live Postgres test");
+    let url = std::env::var("ATLASURI_TEST_POSTGRES_URL")
+        .expect("set ATLASURI_TEST_POSTGRES_URL to run live Postgres test");
     let (store, _tmp) = make_temp_store();
     let yaml = format!(
         r#"
@@ -1095,11 +1095,11 @@ scenario:
   - name: query_live
     protocol: postgres
     connection: "{url}"
-    query: "SELECT 1 AS ok, 'evento' AS name"
+    query: "SELECT 1 AS ok, 'atlasuri' AS name"
     validate:
       - response.status == 200
       - json.row_count == 1
-      - json.rows[0].name == "evento"
+      - json.rows[0].name == "atlasuri"
 "#
     );
     let (_id, state, results) = execute_yaml(&yaml, store).await;
@@ -1108,12 +1108,12 @@ scenario:
 }
 
 #[tokio::test]
-#[ignore = "requires live Kafka broker via EVENTO_TEST_KAFKA_BROKER"]
+#[ignore = "requires live Kafka broker via ATLASURI_TEST_KAFKA_BROKER"]
 async fn test_live_kafka_wire() {
-    let broker = std::env::var("EVENTO_TEST_KAFKA_BROKER")
-        .expect("set EVENTO_TEST_KAFKA_BROKER to run live Kafka test");
+    let broker = std::env::var("ATLASURI_TEST_KAFKA_BROKER")
+        .expect("set ATLASURI_TEST_KAFKA_BROKER to run live Kafka test");
     let topic =
-        std::env::var("EVENTO_TEST_KAFKA_TOPIC").unwrap_or_else(|_| "evento-test".to_string());
+        std::env::var("ATLASURI_TEST_KAFKA_TOPIC").unwrap_or_else(|_| "atlasuri-test".to_string());
     let (store, _tmp) = make_temp_store();
     let yaml = format!(
         r#"
@@ -1138,10 +1138,10 @@ scenario:
 }
 
 #[tokio::test]
-#[ignore = "requires live Cassandra node via EVENTO_TEST_CASSANDRA_NODE"]
+#[ignore = "requires live Cassandra node via ATLASURI_TEST_CASSANDRA_NODE"]
 async fn test_live_cassandra_wire() {
-    let node = std::env::var("EVENTO_TEST_CASSANDRA_NODE")
-        .expect("set EVENTO_TEST_CASSANDRA_NODE to run live Cassandra test");
+    let node = std::env::var("ATLASURI_TEST_CASSANDRA_NODE")
+        .expect("set ATLASURI_TEST_CASSANDRA_NODE to run live Cassandra test");
     let (store, _tmp) = make_temp_store();
     let yaml = format!(
         r#"
@@ -1158,10 +1158,10 @@ scenario:
       - json.row_count > 0
 "#
     );
-    let report = evento::engine::probe::validate_plan(
+    let report = atlasuri::engine::probe::validate_plan(
         &yaml,
         None,
-        &evento::profiles::ProfileRegistry::empty(),
+        &atlasuri::profiles::ProfileRegistry::empty(),
         None,
         true,
         None,
@@ -1783,16 +1783,16 @@ scenario:
 
 #[test]
 fn test_layer6_cli_smoke_version_validate_and_run_formats() {
-    let bin = env!("CARGO_BIN_EXE_evento");
+    let bin = env!("CARGO_BIN_EXE_atlasuri");
 
-    // 1. `evento --version`
+    // 1. `atlasuri --version`
     let version_out = std::process::Command::new(bin)
         .arg("--version")
         .output()
         .unwrap();
     assert!(version_out.status.success());
     let ver_str = String::from_utf8_lossy(&version_out.stdout);
-    assert!(ver_str.contains("evento"), "{ver_str}");
+    assert!(ver_str.contains("atlasuri"), "{ver_str}");
 
     let temp = tempdir().unwrap();
     let valid_plan = temp.path().join("valid.yaml");
@@ -1834,7 +1834,7 @@ scenario:
     )
     .unwrap();
 
-    // 2. `evento validate` (valid & invalid)
+    // 2. `atlasuri validate` (valid & invalid)
     let val_ok = std::process::Command::new(bin)
         .args(["validate", "--plan", valid_plan.to_str().unwrap()])
         .output()
@@ -1847,7 +1847,7 @@ scenario:
         .unwrap();
     assert!(!val_bad.status.success());
 
-    // 3. `evento run --format pretty`
+    // 3. `atlasuri run --format pretty`
     let pretty_out = std::process::Command::new(bin)
         .env("RUST_LOG", "off")
         .args([
@@ -1865,7 +1865,7 @@ scenario:
     let pretty_str = String::from_utf8_lossy(&pretty_out.stdout);
     assert!(pretty_str.contains("Completed"), "{pretty_str}");
 
-    // 4. `evento run --format json`
+    // 4. `atlasuri run --format json`
     let json_out = std::process::Command::new(bin)
         .env("RUST_LOG", "off")
         .args([
@@ -2042,13 +2042,13 @@ scenario:
                     && r.request.is_none()
                     && !r.context_after.contains_key("id"))
         );
-        let summary: evento::metrics::RunSummary =
+        let summary: atlasuri::metrics::RunSummary =
             serde_json::from_str(&store.get_run_summary(&id).unwrap().unwrap()).unwrap();
         assert_eq!(summary.total_steps, 0);
         assert_eq!(summary.skipped_steps, results.len());
         assert_eq!(summary.skip_reasons.len(), 1);
         assert_eq!(
-            evento::metrics::summarize_results(&results).skipped_steps,
+            atlasuri::metrics::summarize_results(&results).skipped_steps,
             summary.skipped_steps
         );
     }
@@ -2056,14 +2056,14 @@ scenario:
 
 #[test]
 fn kafka_profile_secrets_are_masked_and_encrypted() {
-    use evento::profiles::{
+    use atlasuri::profiles::{
         Aes256GcmCipher, ConnectionProfile,
         secrets::{decrypt_connection_profile, encrypt_connection_profile},
     };
     let cipher = Aes256GcmCipher::from_key_bytes([37; 32]);
     for yaml in [
         "protocol: kafka\nbrokers: [localhost:9092]\nsecurity_protocol: SASL_SSL\nsasl: {mechanism: SCRAM-SHA-512, username: reader, password: private-value}",
-        "protocol: kafka\nbrokers: [localhost:9092]\nsecurity_protocol: SASL_SSL\nsasl: {mechanism: OAUTHBEARER, token_provider: {kind: oidc_client_credentials, client_secret: private-value, client_id: evento, token_url: 'https://issuer.example/token'}}",
+        "protocol: kafka\nbrokers: [localhost:9092]\nsecurity_protocol: SASL_SSL\nsasl: {mechanism: OAUTHBEARER, token_provider: {kind: oidc_client_credentials, client_secret: private-value, client_id: atlasuri, token_url: 'https://issuer.example/token'}}",
         "protocol: eventhub\nnamespace: orders\nconnection_string: private-value",
         "protocol: eventhub\nnamespace: orders\nazure_entra: {credential: client_secret, client_secret: private-value}",
     ] {

@@ -1,22 +1,22 @@
 use actix_web::{App, HttpServer, web};
-use evento::admin::auth::ServerAuthConfig;
-use evento::admin::metrics::PrometheusMetrics;
-use evento::admin::server::{
+use atlasuri::admin::auth::ServerAuthConfig;
+use atlasuri::admin::metrics::PrometheusMetrics;
+use atlasuri::admin::server::{
     AppState, RunLimiter, SystemMetricSnapshot, SystemStatus, configure_admin_routes,
 };
-use evento::dsl::dsl_parser::TestPlan;
-use evento::engine::compiler::Compiler;
-use evento::engine::config::{LiveStatsInterval, StorageConfig};
-use evento::engine::feed_store::FeedStore;
-use evento::engine::manager::RunManager;
-use evento::engine::state::{
+use atlasuri::dsl::dsl_parser::TestPlan;
+use atlasuri::engine::compiler::Compiler;
+use atlasuri::engine::config::{LiveStatsInterval, StorageConfig};
+use atlasuri::engine::feed_store::FeedStore;
+use atlasuri::engine::manager::RunManager;
+use atlasuri::engine::state::{
     PollObservedState, PollTerminationLimit, RunState, StepResult, StepStatus,
 };
-use evento::engine::storage::SqlStore;
-use evento::mcp::server::McpBackend;
-use evento::metrics::{LiveRunRegistry, RunSummary};
-use evento::profiles::SledProfileStore;
-use evento::testcases::store::SledTestCaseStore;
+use atlasuri::engine::storage::SqlStore;
+use atlasuri::mcp::server::McpBackend;
+use atlasuri::metrics::{LiveRunRegistry, RunSummary};
+use atlasuri::profiles::SledProfileStore;
+use atlasuri::testcases::store::SledTestCaseStore;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::net::TcpListener;
@@ -52,7 +52,7 @@ fn build_test_harness(
 
     let state = web::Data::new(AppState {
         status: Arc::new(RwLock::new(SystemStatus {
-            evento_core: "Active".to_string(),
+            atlasuri_core: "Active".to_string(),
             storage_backend: "sqlite".to_string(),
             storage_status: "Healthy".to_string(),
             cluster_mode: "standalone".to_string(),
@@ -76,7 +76,7 @@ fn build_test_harness(
         retention_ttl: cfg.retention_ttl,
         retention_max_runs: cfg.retention_max_runs,
         distributed_dispatch: false,
-        run_runtime: evento::engine::manager::multi_thread_runtime_handle(),
+        run_runtime: atlasuri::engine::manager::multi_thread_runtime_handle(),
         live_stats_interval: LiveStatsInterval::OneMinute,
         live_registry: Arc::new(LiveRunRegistry::new()),
     });
@@ -577,12 +577,12 @@ scenario:
     let created_tc = state
         .testcases
         .create_test_case(
-            evento::testcases::models::CreateTestCaseRequest {
+            atlasuri::testcases::models::CreateTestCaseRequest {
                 name: Some("Capacity Probe".to_string()),
                 description: None,
                 yaml_content: yaml.to_string(),
                 env: Some("default".to_string()),
-                status: Some(evento::testcases::models::TestCaseStatus::Active),
+                status: Some(atlasuri::testcases::models::TestCaseStatus::Active),
                 tags: vec![],
                 story_ref: None,
                 owner: None,

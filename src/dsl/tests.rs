@@ -1139,7 +1139,7 @@ scenario:
 test: ecommerce_checkout
 description: "End-to-end e-commerce checkout with CDC verification"
 metadata:
-  author: "Evento Agent"
+  author: "Atlasuri Agent"
   created: "2026-07-19T00:00:00Z"
   tags:
     - e2e
@@ -1411,7 +1411,7 @@ validation:
 test: mega_integration
 description: "Comprehensive test exercising every DSL feature"
 metadata:
-  author: "Evento CI"
+  author: "Atlasuri CI"
   created: "2026-07-19T20:00:00Z"
   tags:
     - integration
@@ -2355,7 +2355,7 @@ config:
     proto_includes:
       - protos
     metadata:
-      x-client: evento
+      x-client: atlasuri
       authorization: "Bearer ${ENV_TOKEN}"
     tls:
       ca_cert: certs/ca.pem
@@ -2390,7 +2390,7 @@ scenario:
                 .unwrap()
                 .get("x-client")
                 .map(String::as_str),
-            Some("evento")
+            Some("atlasuri")
         );
         let cfg_tls = grpc_cfg.tls.as_ref().unwrap();
         assert_eq!(cfg_tls.ca_cert.as_deref(), Some("certs/ca.pem"));

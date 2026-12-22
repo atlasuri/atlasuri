@@ -33,7 +33,7 @@ async fn handle_mock_request(
     let method = req.method().as_str().to_string();
     let run_id_header = req
         .headers()
-        .get("X-Evento-Run-Id")
+        .get("X-Atlasuri-Run-Id")
         .map(|h| h.to_str().unwrap_or("").to_string());
 
     info!("Simulator received {} {}", method, path);
@@ -73,7 +73,7 @@ async fn handle_mock_request(
 
     if matching_steps.len() > 1 && run_id_header.is_none() {
         return HttpResponse::Conflict().body(
-            "Multiple active test plans match this route. Please provide X-Evento-Run-Id header.",
+            "Multiple active test plans match this route. Please provide X-Atlasuri-Run-Id header.",
         );
     }
 
@@ -117,7 +117,7 @@ async fn handle_mock_request(
         actix_web::http::StatusCode::from_u16(status_code)
             .unwrap_or(actix_web::http::StatusCode::OK),
     );
-    response_builder.insert_header(("X-Evento-Mock", "true"));
+    response_builder.insert_header(("X-Atlasuri-Mock", "true"));
 
     if let Some(mock) = &step.mock
         && let Some(resp) = &mock.response
@@ -129,5 +129,5 @@ async fn handle_mock_request(
             .body(json_str);
     }
 
-    response_builder.body("Mocked successfully by Evento Simulator")
+    response_builder.body("Mocked successfully by Atlasuri Simulator")
 }

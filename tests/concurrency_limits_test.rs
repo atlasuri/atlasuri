@@ -1,19 +1,19 @@
 use actix_web::{App, HttpResponse, HttpServer, middleware::from_fn, web};
-use chrono::{Duration as ChronoDuration, Utc};
-use evento::admin::auth::{ServerAuthConfig, server_auth_middleware};
-use evento::admin::metrics::{PrometheusMetrics, http_metrics_middleware};
-use evento::admin::server::{
+use atlasuri::admin::auth::{ServerAuthConfig, server_auth_middleware};
+use atlasuri::admin::metrics::{PrometheusMetrics, http_metrics_middleware};
+use atlasuri::admin::server::{
     AppState, ConcurrencySettingsSnapshot, RunLimiter, SystemMetricSnapshot, SystemStatus,
     configure_admin_routes, init_limiter_from_store, sync_concurrency_limits_from_store,
 };
-use evento::engine::config::{LiveStatsInterval, StorageConfig};
-use evento::engine::feed_store::FeedStore;
-use evento::engine::state::RunState;
-use evento::engine::storage::SqlStore;
-use evento::mcp::server::McpBackend;
-use evento::metrics::LiveRunRegistry;
-use evento::profiles::SledProfileStore;
-use evento::testcases::store::SledTestCaseStore;
+use atlasuri::engine::config::{LiveStatsInterval, StorageConfig};
+use atlasuri::engine::feed_store::FeedStore;
+use atlasuri::engine::state::RunState;
+use atlasuri::engine::storage::SqlStore;
+use atlasuri::mcp::server::McpBackend;
+use atlasuri::metrics::LiveRunRegistry;
+use atlasuri::profiles::SledProfileStore;
+use atlasuri::testcases::store::SledTestCaseStore;
+use chrono::{Duration as ChronoDuration, Utc};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::net::TcpListener;
@@ -38,7 +38,7 @@ fn build_state(
     let limiter = limiter.unwrap_or_else(|| Arc::new(RunLimiter::new(10, 500)));
     let state = web::Data::new(AppState {
         status: Arc::new(RwLock::new(SystemStatus {
-            evento_core: "Active".to_string(),
+            atlasuri_core: "Active".to_string(),
             storage_backend: "sqlite".to_string(),
             storage_status: "Healthy".to_string(),
             cluster_mode: "standalone".to_string(),
@@ -62,7 +62,7 @@ fn build_state(
         retention_ttl: cfg.retention_ttl,
         retention_max_runs: cfg.retention_max_runs,
         distributed_dispatch: false,
-        run_runtime: evento::engine::manager::multi_thread_runtime_handle(),
+        run_runtime: atlasuri::engine::manager::multi_thread_runtime_handle(),
         live_stats_interval: LiveStatsInterval::OneMinute,
         live_registry: Arc::new(LiveRunRegistry::new()),
     });
@@ -320,8 +320,8 @@ scenario:
         .text()
         .await
         .unwrap();
-    assert!(prom_text.contains("evento_max_concurrent_runs 12"));
-    assert!(prom_text.contains("evento_max_active_vus 600"));
+    assert!(prom_text.contains("atlasuri_max_concurrent_runs 12"));
+    assert!(prom_text.contains("atlasuri_max_active_vus 600"));
 
     // Subsequent run submission succeeds under the raised limit
     let sub2 = client
@@ -451,7 +451,7 @@ async fn test_backlog_31_persistence_precedence_multi_manager_sync_fail_closed_a
     // 4. MCP Remote against live Admin server + fail-closed 503 when server_settings table drops
     let state = web::Data::new(AppState {
         status: Arc::new(RwLock::new(SystemStatus {
-            evento_core: "Active".to_string(),
+            atlasuri_core: "Active".to_string(),
             storage_backend: "sqlite".to_string(),
             storage_status: "Healthy".to_string(),
             cluster_mode: "standalone".to_string(),
@@ -475,7 +475,7 @@ async fn test_backlog_31_persistence_precedence_multi_manager_sync_fail_closed_a
         retention_ttl: db_cfg.retention_ttl,
         retention_max_runs: db_cfg.retention_max_runs,
         distributed_dispatch: false,
-        run_runtime: evento::engine::manager::multi_thread_runtime_handle(),
+        run_runtime: atlasuri::engine::manager::multi_thread_runtime_handle(),
         live_stats_interval: LiveStatsInterval::OneMinute,
         live_registry: Arc::new(LiveRunRegistry::new()),
     });

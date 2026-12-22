@@ -121,13 +121,13 @@ impl LiveStatsInterval {
         }
     }
 
-    /// Reads `EVENTO_LIVE_STATS_INTERVAL`, defaulting to `"1m"` when unset/empty and failing on invalid values.
+    /// Reads `ATLASURI_LIVE_STATS_INTERVAL`, defaulting to `"1m"` when unset/empty and failing on invalid values.
     pub fn from_env() -> Result<Self, String> {
-        match std::env::var("EVENTO_LIVE_STATS_INTERVAL") {
+        match std::env::var("ATLASURI_LIVE_STATS_INTERVAL") {
             Ok(raw) if !raw.trim().is_empty() => Self::parse(&raw),
             Ok(_) | Err(std::env::VarError::NotPresent) => Ok(Self::OneMinute),
             Err(std::env::VarError::NotUnicode(_)) => {
-                Err("EVENTO_LIVE_STATS_INTERVAL must be valid UTF-8".to_string())
+                Err("ATLASURI_LIVE_STATS_INTERVAL must be valid UTF-8".to_string())
             }
         }
     }
@@ -155,7 +155,7 @@ impl LiveStatsInterval {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StorageConfig {
-    /// Root directory for all persistent data (SQLite DB + master.key). Default: ~/.evento/data
+    /// Root directory for all persistent data (SQLite DB + master.key). Default: ~/.atlasuri/data
     pub data_dir: PathBuf,
 
     /// Optional SQL connection URL (`postgres://...` for PostgreSQL or `sqlite://...`; defaults to local SQLite)
@@ -168,14 +168,14 @@ pub struct StorageConfig {
     /// Maximum concurrent test runs permitted by the server limiter
     pub max_concurrent_runs: usize,
 
-    /// True if `EVENTO_MAX_CONCURRENT_RUNS` or `--max-concurrent-runs` explicitly overrode the limit
+    /// True if `ATLASURI_MAX_CONCURRENT_RUNS` or `--max-concurrent-runs` explicitly overrode the limit
     #[serde(default)]
     pub max_concurrent_runs_override: bool,
 
     /// Maximum total active Virtual Users permitted concurrently
     pub max_active_vus: u32,
 
-    /// True if `EVENTO_MAX_ACTIVE_VUS` or `--max-active-vus` explicitly overrode the limit
+    /// True if `ATLASURI_MAX_ACTIVE_VUS` or `--max-active-vus` explicitly overrode the limit
     #[serde(default)]
     pub max_active_vus_override: bool,
 
@@ -195,7 +195,7 @@ pub struct StorageConfig {
     #[serde(default = "default_db_max_connections")]
     pub db_max_connections: u32,
 
-    /// True if `EVENTO_DB_MAX_CONNECTIONS` or `--db-max-connections` explicitly overrode the pool size
+    /// True if `ATLASURI_DB_MAX_CONNECTIONS` or `--db-max-connections` explicitly overrode the pool size
     #[serde(default)]
     pub db_max_connections_override: bool,
 }
@@ -203,7 +203,7 @@ pub struct StorageConfig {
 impl Default for StorageConfig {
     fn default() -> Self {
         let mut data_dir = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-        data_dir.push(".evento");
+        data_dir.push(".atlasuri");
         data_dir.push("data");
 
         let database_url = std::env::var("DATABASE_URL")
@@ -212,7 +212,7 @@ impl Default for StorageConfig {
             .filter(|s| !s.is_empty());
 
         let (max_concurrent_runs, max_concurrent_runs_override) =
-            match std::env::var("EVENTO_MAX_CONCURRENT_RUNS") {
+            match std::env::var("ATLASURI_MAX_CONCURRENT_RUNS") {
                 Ok(raw) if !raw.trim().is_empty() => raw
                     .trim()
                     .parse::<usize>()
@@ -223,29 +223,29 @@ impl Default for StorageConfig {
                 _ => (DEFAULT_MAX_CONCURRENT_RUNS, false),
             };
 
-        let (max_active_vus, max_active_vus_override) = match std::env::var("EVENTO_MAX_ACTIVE_VUS")
-        {
-            Ok(raw) if !raw.trim().is_empty() => raw
-                .trim()
-                .parse::<u32>()
-                .ok()
-                .filter(|&v| (1..=MAX_ACTIVE_VUS_CAP).contains(&v))
-                .map(|v| (v, true))
-                .unwrap_or((DEFAULT_MAX_ACTIVE_VUS, false)),
-            _ => (DEFAULT_MAX_ACTIVE_VUS, false),
-        };
+        let (max_active_vus, max_active_vus_override) =
+            match std::env::var("ATLASURI_MAX_ACTIVE_VUS") {
+                Ok(raw) if !raw.trim().is_empty() => raw
+                    .trim()
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|&v| (1..=MAX_ACTIVE_VUS_CAP).contains(&v))
+                    .map(|v| (v, true))
+                    .unwrap_or((DEFAULT_MAX_ACTIVE_VUS, false)),
+                _ => (DEFAULT_MAX_ACTIVE_VUS, false),
+            };
 
-        let retention_ttl = std::env::var("EVENTO_RETENTION_TTL")
+        let retention_ttl = std::env::var("ATLASURI_RETENTION_TTL")
             .ok()
             .and_then(|s| parse_retention_ttl(&s).ok())
             .unwrap_or(Some(Duration::from_secs(30 * 86_400)));
 
-        let retention_max_runs = std::env::var("EVENTO_RETENTION_MAX_RUNS")
+        let retention_max_runs = std::env::var("ATLASURI_RETENTION_MAX_RUNS")
             .ok()
             .and_then(|s| s.parse::<usize>().ok())
             .filter(|&v| v > 0);
 
-        let retention_sweep_interval = std::env::var("EVENTO_RETENTION_SWEEP_INTERVAL")
+        let retention_sweep_interval = std::env::var("ATLASURI_RETENTION_SWEEP_INTERVAL")
             .ok()
             .and_then(|s| parse_duration(&s))
             .filter(|d| !d.is_zero())
@@ -254,7 +254,7 @@ impl Default for StorageConfig {
         let live_stats_interval = LiveStatsInterval::from_env().unwrap_or_default();
 
         let (db_max_connections, db_max_connections_override) =
-            match std::env::var("EVENTO_DB_MAX_CONNECTIONS") {
+            match std::env::var("ATLASURI_DB_MAX_CONNECTIONS") {
                 Ok(raw) if !raw.trim().is_empty() => raw
                     .trim()
                     .parse::<u32>()
@@ -296,45 +296,47 @@ impl StorageConfig {
             }
         }
         let mut config = Self::default();
-        if let Some(raw) = read("EVENTO_RETENTION_TTL")? {
+        if let Some(raw) = read("ATLASURI_RETENTION_TTL")? {
             config.retention_ttl = parse_retention_ttl(&raw)
-                .map_err(|e| format!("invalid EVENTO_RETENTION_TTL: {e}"))?;
+                .map_err(|e| format!("invalid ATLASURI_RETENTION_TTL: {e}"))?;
         }
-        if let Some(raw) = read("EVENTO_RETENTION_MAX_RUNS")? {
+        if let Some(raw) = read("ATLASURI_RETENTION_MAX_RUNS")? {
             let value = raw.trim().parse::<usize>().map_err(|_| {
-                format!("invalid EVENTO_RETENTION_MAX_RUNS '{raw}': expected a nonnegative integer")
+                format!(
+                    "invalid ATLASURI_RETENTION_MAX_RUNS '{raw}': expected a nonnegative integer"
+                )
             })?;
             config.retention_max_runs = (value != 0).then_some(value);
         }
-        if let Some(raw) = read("EVENTO_RETENTION_SWEEP_INTERVAL")? {
+        if let Some(raw) = read("ATLASURI_RETENTION_SWEEP_INTERVAL")? {
             config.retention_sweep_interval = parse_duration(&raw)
                 .filter(|d| !d.is_zero())
-                .ok_or_else(|| format!("invalid EVENTO_RETENTION_SWEEP_INTERVAL '{raw}': expected a positive duration"))?;
+                .ok_or_else(|| format!("invalid ATLASURI_RETENTION_SWEEP_INTERVAL '{raw}': expected a positive duration"))?;
         }
         config.live_stats_interval = LiveStatsInterval::from_env()
-            .map_err(|e| format!("invalid EVENTO_LIVE_STATS_INTERVAL: {e}"))?;
+            .map_err(|e| format!("invalid ATLASURI_LIVE_STATS_INTERVAL: {e}"))?;
         Ok(config)
     }
-    /// Strictly validates `EVENTO_MAX_CONCURRENT_RUNS` and `EVENTO_MAX_ACTIVE_VUS` at server startup.
+    /// Strictly validates `ATLASURI_MAX_CONCURRENT_RUNS` and `ATLASURI_MAX_ACTIVE_VUS` at server startup.
     pub fn validate_startup_concurrency_env() -> Result<(), String> {
-        if let Ok(raw) = std::env::var("EVENTO_MAX_CONCURRENT_RUNS") {
+        if let Ok(raw) = std::env::var("ATLASURI_MAX_CONCURRENT_RUNS") {
             let trimmed = raw.trim();
             if !trimmed.is_empty() {
                 let val = trimmed.parse::<usize>().map_err(|_| {
                     format!(
-                        "invalid EVENTO_MAX_CONCURRENT_RUNS '{}': expected integer between 1 and {}",
+                        "invalid ATLASURI_MAX_CONCURRENT_RUNS '{}': expected integer between 1 and {}",
                         raw, MAX_CONCURRENT_RUNS_CAP
                     )
                 })?;
                 validate_concurrency_limits(val, DEFAULT_MAX_ACTIVE_VUS)?;
             }
         }
-        if let Ok(raw) = std::env::var("EVENTO_MAX_ACTIVE_VUS") {
+        if let Ok(raw) = std::env::var("ATLASURI_MAX_ACTIVE_VUS") {
             let trimmed = raw.trim();
             if !trimmed.is_empty() {
                 let val = trimmed.parse::<u32>().map_err(|_| {
                     format!(
-                        "invalid EVENTO_MAX_ACTIVE_VUS '{}': expected integer between 1 and {}",
+                        "invalid ATLASURI_MAX_ACTIVE_VUS '{}': expected integer between 1 and {}",
                         raw, MAX_ACTIVE_VUS_CAP
                     )
                 })?;
@@ -344,19 +346,19 @@ impl StorageConfig {
         Ok(())
     }
 
-    /// Strictly validates `EVENTO_DB_MAX_CONNECTIONS` at server startup.
+    /// Strictly validates `ATLASURI_DB_MAX_CONNECTIONS` at server startup.
     pub fn validate_startup_db_env() -> Result<(), String> {
-        if let Ok(raw) = std::env::var("EVENTO_DB_MAX_CONNECTIONS") {
+        if let Ok(raw) = std::env::var("ATLASURI_DB_MAX_CONNECTIONS") {
             let trimmed = raw.trim();
             if !trimmed.is_empty() {
                 let val = trimmed.parse::<u32>().map_err(|_| {
                     format!(
-                        "invalid EVENTO_DB_MAX_CONNECTIONS '{}': expected integer between 1 and {}",
+                        "invalid ATLASURI_DB_MAX_CONNECTIONS '{}': expected integer between 1 and {}",
                         raw, MAX_DB_MAX_CONNECTIONS_CAP
                     )
                 })?;
                 validate_db_max_connections(val)
-                    .map_err(|e| format!("invalid EVENTO_DB_MAX_CONNECTIONS '{raw}': {e}"))?;
+                    .map_err(|e| format!("invalid ATLASURI_DB_MAX_CONNECTIONS '{raw}': {e}"))?;
             }
         }
         Ok(())
@@ -364,7 +366,7 @@ impl StorageConfig {
 
     #[must_use]
     pub fn sqlite_path(&self) -> PathBuf {
-        self.data_dir.join("evento.db")
+        self.data_dir.join("atlasuri.db")
     }
 }
 
@@ -377,7 +379,7 @@ mod tests {
         let config = StorageConfig::default();
         let sqlite = config.sqlite_path();
 
-        assert!(sqlite.ends_with("evento.db"));
+        assert!(sqlite.ends_with("atlasuri.db"));
         assert_eq!(config.max_concurrent_runs, 10);
         assert_eq!(config.max_active_vus, 500);
     }

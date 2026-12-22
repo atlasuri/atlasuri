@@ -36,7 +36,7 @@ import {
   TrackMetricIcon,
   VuWorkerIcon,
   YamlDslIcon,
-} from '@/components/icons/evento-icons';
+} from '@/components/icons/atlasuri-icons';
 import { RunStatusBadge } from '@/components/RunStatusBadge';
 import { StepTimeline } from '@/components/StepTimeline';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';

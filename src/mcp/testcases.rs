@@ -129,7 +129,7 @@ pub fn testcase_tool_registrations() -> Vec<(Tool, ToolHandler)> {
                 json!({
                     "type": "object",
                     "properties": {
-                        "yaml_content": { "type": "string", "description": "Valid Evento eDSL YAML test plan." },
+                        "yaml_content": { "type": "string", "description": "Valid Atlasuri eDSL YAML test plan." },
                         "name": { "type": "string", "description": "Display name (defaults to derived namespace)." },
                         "description": { "type": "string" },
                         "status": { "type": "string", "enum": ["draft", "active", "archived"] },

@@ -221,20 +221,20 @@ fn build_view(
 }
 
 fn load_from_env() -> Option<EffectiveAiProviderConfig> {
-    let mode_raw = std::env::var("EVENTO_AI_PROVIDER_MODE").ok();
-    let url_env = std::env::var("EVENTO_AI_API_URL")
+    let mode_raw = std::env::var("ATLASURI_AI_PROVIDER_MODE").ok();
+    let url_env = std::env::var("ATLASURI_AI_API_URL")
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    let key_env = std::env::var("EVENTO_AI_API_KEY")
+    let key_env = std::env::var("ATLASURI_AI_API_KEY")
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    let model_env = std::env::var("EVENTO_AI_MODEL")
+    let model_env = std::env::var("ATLASURI_AI_MODEL")
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    let timeout_ms = std::env::var("EVENTO_AI_TIMEOUT_MS")
+    let timeout_ms = std::env::var("ATLASURI_AI_TIMEOUT_MS")
         .ok()
         .and_then(|s| s.trim().parse::<u64>().ok())
         .filter(|ms| (MIN_AI_TIMEOUT_MS..=MAX_AI_TIMEOUT_MS).contains(ms))

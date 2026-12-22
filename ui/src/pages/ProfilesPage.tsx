@@ -82,8 +82,8 @@ export function ProfilesPage() {
   const [environments, setEnvironments] = React.useState<EnvironmentSummary[]>([
     { name: 'default', auth_count: 0, tls_count: 0, connection_count: 0 },
   ]);
-  const [selectedEnv, setSelectedEnv] = usePreference('evento-profiles-environment', 'default', isText);
-  const [activeKind, setActiveKind] = usePreference<ProfileKind>('evento-profiles-kind', 'connections', oneOf('connections', 'auth', 'tls', 'variables'));
+  const [selectedEnv, setSelectedEnv] = usePreference('atlasuri-profiles-environment', 'default', isText);
+  const [activeKind, setActiveKind] = usePreference<ProfileKind>('atlasuri-profiles-kind', 'connections', oneOf('connections', 'auth', 'tls', 'variables'));
 
   const [connections, setConnections] = React.useState<ConnectionProfileView[]>([]);
   const [authProfiles, setAuthProfiles] = React.useState<AuthProfileView[]>([]);
@@ -1381,7 +1381,7 @@ export function ProfilesPage() {
                     className="w-full min-h-16 rounded-md border border-input bg-background px-3 py-2 text-xs font-mono"
                     value={connHeadersJson}
                     onChange={(e) => setConnHeadersJson(e.target.value)}
-                    placeholder='{"X-Client": "evento"}'
+                    placeholder='{"X-Client": "atlasuri"}'
                   />
                 </div>
               </div>

@@ -1,6 +1,6 @@
-use evento::dsl::schema_check::find_unknown_test_plan_keys;
-use evento::engine::compiler::validate_plan_full;
-use evento::profiles::ProfileRegistry;
+use atlasuri::dsl::schema_check::find_unknown_test_plan_keys;
+use atlasuri::engine::compiler::validate_plan_full;
+use atlasuri::profiles::ProfileRegistry;
 use std::process::Command;
 use tempfile::tempdir;
 
@@ -22,7 +22,7 @@ fn schema_uses_serde_fields_and_preserves_nested_diagnostics() {
 fn cli_and_shared_validation_report_the_same_errors_and_warnings() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("plan.yaml");
-    let bin = env!("CARGO_BIN_EXE_evento");
+    let bin = env!("CARGO_BIN_EXE_atlasuri");
     for yaml in [
         "test: bad\nconfig: {virtual_user: 2}\nscenario:\n  - name: s\n    protocol: http\n",
         "test: missing\nconfig: {connection: missing}\nscenario:\n  - name: s\n    protocol: http\n",
@@ -59,12 +59,12 @@ fn invalid_startup_environment_fails_instead_of_defaulting() {
     )
     .unwrap();
     for (key, value) in [
-        ("EVENTO_RETENTION_TTL", "invalid"),
-        ("EVENTO_RETENTION_MAX_RUNS", "-2"),
-        ("EVENTO_RETENTION_SWEEP_INTERVAL", "0s"),
-        ("EVENTO_LIVE_STATS_INTERVAL", "2m"),
+        ("ATLASURI_RETENTION_TTL", "invalid"),
+        ("ATLASURI_RETENTION_MAX_RUNS", "-2"),
+        ("ATLASURI_RETENTION_SWEEP_INTERVAL", "0s"),
+        ("ATLASURI_LIVE_STATS_INTERVAL", "2m"),
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_evento"))
+        let output = Command::new(env!("CARGO_BIN_EXE_atlasuri"))
             .env("RUST_LOG", "off")
             .env(key, value)
             .args(["run", "--plan", path.to_str().unwrap()])
@@ -76,17 +76,17 @@ fn invalid_startup_environment_fails_instead_of_defaulting() {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStringExt;
-        let output = Command::new(env!("CARGO_BIN_EXE_evento"))
+        let output = Command::new(env!("CARGO_BIN_EXE_atlasuri"))
             .env("RUST_LOG", "off")
             .env(
-                "EVENTO_RETENTION_TTL",
+                "ATLASURI_RETENTION_TTL",
                 std::ffi::OsString::from_vec(vec![0xff]),
             )
             .args(["run", "--plan", path.to_str().unwrap()])
             .output()
             .unwrap();
         assert!(!output.status.success());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("EVENTO_RETENTION_TTL"));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("ATLASURI_RETENTION_TTL"));
     }
 }
 

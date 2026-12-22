@@ -1,5 +1,5 @@
 test: azure.phase1.core_smoke
-description: "Phase 1 distributed 12-VU smoke test against in-cluster evento-manager /api/status"
+description: "Phase 1 distributed 12-VU smoke test against in-cluster atlasuri-manager /api/status"
 config:
   mode: realtime
   virtual_users: 12
@@ -11,11 +11,11 @@ config:
 scenario:
   - name: manager_status_check
     protocol: http
-    endpoint: http://evento-manager.evento.svc.cluster.local:8080/api/status
+    endpoint: http://atlasuri-manager.atlasuri.svc.cluster.local:8080/api/status
     method: GET
     validate:
       - response.status == 200
-      - json.evento_core == "Active"
+      - json.atlasuri_core == "Active"
       - json.managers_online >= 2
       - json.workers_online >= 3
 

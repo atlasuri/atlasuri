@@ -332,7 +332,7 @@ impl TestScheduler {
         }
     }
 
-    /// Background 1-second tick loop for `evento server`.
+    /// Background 1-second tick loop for `atlasuri server`.
     pub async fn run_loop(&self) {
         self.reconcile_on_startup(Utc::now());
         let mut interval = tokio::time::interval(Duration::from_secs(1));

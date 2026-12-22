@@ -1,4 +1,10 @@
 target
 .git
+.idea
+.atlasuri_data
+.atlasuri_test_data
+.evento_data
 .evento_test_data
 .cargo
+ui/node_modules
+ui/dist

@@ -31,7 +31,7 @@ pub const LEASE_REAPER: &str = "reaper";
 pub const LEASE_RETENTION: &str = "retention";
 pub const LEASE_DISPATCHER: &str = "dispatcher";
 
-/// Runtime cluster identity and role settings for `evento server`.
+/// Runtime cluster identity and role settings for `atlasuri server`.
 #[derive(Clone)]
 pub struct ClusterServerConfig {
     pub manager_id: String,

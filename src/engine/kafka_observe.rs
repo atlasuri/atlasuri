@@ -326,7 +326,7 @@ pub(crate) fn topic_partitions(
     Ok(info.partitions().iter().map(|p| p.id()).collect())
 }
 
-#[tracing::instrument(skip_all, name = "evento.kafka.arm")]
+#[tracing::instrument(skip_all, name = "atlasuri.kafka.arm")]
 pub async fn arm(ctx: &VuContext, action: &ArmAction) -> Result<ObserveAnchor> {
     let (client, _) = super::kafka_client::resolve(
         ctx,
@@ -697,7 +697,7 @@ async fn scan(
     Ok(())
 }
 
-#[tracing::instrument(name="evento.kafka.observe",skip_all,fields(step=%step.name))]
+#[tracing::instrument(name="atlasuri.kafka.observe",skip_all,fields(step=%step.name))]
 pub async fn execute(
     step: &Step,
     ctx: &VuContext,

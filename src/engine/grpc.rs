@@ -205,7 +205,7 @@ impl GrpcConnection {
 
 #[async_trait]
 impl ProtocolExecutor for GrpcExecutor {
-    #[tracing::instrument(level = "debug", name = "evento.protocol.grpc", skip_all, fields(step_name = %step.name))]
+    #[tracing::instrument(level = "debug", name = "atlasuri.protocol.grpc", skip_all, fields(step_name = %step.name))]
     async fn execute(&self, step: &Step, ctx: &mut VuContext) -> ConnectorResult<ProtocolResponse> {
         let raw_service = step.service.as_deref().ok_or_else(|| {
             ConnectorError::config(format!(

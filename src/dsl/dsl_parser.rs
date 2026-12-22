@@ -1,5 +1,5 @@
 // =============================================================================
-// Evento DSL Parser — Comprehensive AST Types
+// Atlasuri DSL Parser — Comprehensive AST Types
 // Covers all features specified in DSL_SPECIFICATION.md
 // =============================================================================
 

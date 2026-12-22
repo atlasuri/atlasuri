@@ -31,7 +31,7 @@ scenario:
     )
     .unwrap();
     let missing = dir.path().join("missing-secret-token");
-    let output = Command::new(env!("CARGO_BIN_EXE_evento"))
+    let output = Command::new(env!("CARGO_BIN_EXE_atlasuri"))
         .args(["run", "--plan"])
         .arg(&plan)
         .arg("--profiles")

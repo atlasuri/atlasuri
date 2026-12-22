@@ -181,7 +181,7 @@ pub fn build_url_with_params(
         return parsed.to_string();
     }
 
-    if let Ok(base) = reqwest::Url::parse("http://evento.local")
+    if let Ok(base) = reqwest::Url::parse("http://atlasuri.local")
         && let Ok(mut parsed) = base.join(&url)
     {
         {
@@ -192,9 +192,9 @@ pub fn build_url_with_params(
         }
         let rendered = parsed.to_string();
         let prefix = if url.starts_with('/') || url.starts_with('?') {
-            "http://evento.local"
+            "http://atlasuri.local"
         } else {
-            "http://evento.local/"
+            "http://atlasuri.local/"
         };
         return rendered
             .strip_prefix(prefix)
@@ -300,7 +300,7 @@ pub struct HttpExecutor;
 
 #[async_trait]
 impl ProtocolExecutor for HttpExecutor {
-    #[tracing::instrument(level = "debug", name = "evento.protocol.http", skip_all, fields(step_name = %step.name))]
+    #[tracing::instrument(level = "debug", name = "atlasuri.protocol.http", skip_all, fields(step_name = %step.name))]
     async fn execute(&self, step: &Step, ctx: &mut VuContext) -> ConnectorResult<ProtocolResponse> {
         execute_http(step, ctx, false).await
     }
@@ -649,7 +649,7 @@ pub struct PostgresExecutor;
 
 #[async_trait]
 impl ProtocolExecutor for PostgresExecutor {
-    #[tracing::instrument(level = "debug", name = "evento.protocol.postgres", skip_all, fields(step_name = %step.name))]
+    #[tracing::instrument(level = "debug", name = "atlasuri.protocol.postgres", skip_all, fields(step_name = %step.name))]
     async fn execute(&self, step: &Step, ctx: &mut VuContext) -> ConnectorResult<ProtocolResponse> {
         // Extract query from body or query
         let query_str = step
@@ -722,7 +722,7 @@ pub struct KafkaExecutor;
 
 #[async_trait]
 impl ProtocolExecutor for KafkaExecutor {
-    #[tracing::instrument(level = "debug", name = "evento.protocol.kafka", skip_all, fields(step_name = %step.name))]
+    #[tracing::instrument(level = "debug", name = "atlasuri.protocol.kafka", skip_all, fields(step_name = %step.name))]
     async fn execute(&self, step: &Step, ctx: &mut VuContext) -> ConnectorResult<ProtocolResponse> {
         match step.mode.as_deref() {
             None | Some("produce") => {}
@@ -837,7 +837,7 @@ pub struct CassandraExecutor;
 
 #[async_trait]
 impl ProtocolExecutor for CassandraExecutor {
-    #[tracing::instrument(level = "debug", name = "evento.protocol.cassandra", skip_all, fields(step_name = %step.name))]
+    #[tracing::instrument(level = "debug", name = "atlasuri.protocol.cassandra", skip_all, fields(step_name = %step.name))]
     async fn execute(&self, step: &Step, ctx: &mut VuContext) -> ConnectorResult<ProtocolResponse> {
         // Extract query from body or query
         let query_str = step
@@ -890,7 +890,7 @@ pub struct ScriptExecutor;
 
 #[async_trait]
 impl ProtocolExecutor for ScriptExecutor {
-    #[tracing::instrument(level = "debug", name = "evento.protocol.script", skip_all, fields(step_name = %step.name))]
+    #[tracing::instrument(level = "debug", name = "atlasuri.protocol.script", skip_all, fields(step_name = %step.name))]
     async fn execute(&self, step: &Step, ctx: &mut VuContext) -> ConnectorResult<ProtocolResponse> {
         let script_content = step
             .script

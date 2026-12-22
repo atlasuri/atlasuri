@@ -1,41 +1,41 @@
 use actix_web::{
     App, HttpRequest, HttpResponse, HttpServer, cookie::Cookie, middleware::from_fn, web,
 };
-use chrono::Utc;
-use clap::Parser;
-use evento::admin::auth::{ServerAuthConfig, server_auth_middleware};
-use evento::admin::metrics::{PrometheusMetrics, http_metrics_middleware};
-use evento::admin::server::{
+use atlasuri::admin::auth::{ServerAuthConfig, server_auth_middleware};
+use atlasuri::admin::metrics::{PrometheusMetrics, http_metrics_middleware};
+use atlasuri::admin::server::{
     AppState, RunLimiter, SystemMetricSnapshot, SystemStatus, configure_admin_routes,
 };
-use evento::cli::parser::{Cli, Commands};
-use evento::cluster::coordinator::ClusterCoordinator;
-use evento::cluster::manager_grpc::{
+use atlasuri::cli::parser::{Cli, Commands};
+use atlasuri::cluster::coordinator::ClusterCoordinator;
+use atlasuri::cluster::manager_grpc::{
     ManagerGrpcService, enqueue_distributed_run, serve_manager_grpc,
 };
-use evento::cluster::placement::NodeLiveness;
-use evento::cluster::proto::{ClusterServiceClient, HeartbeatAndReportRequest};
-use evento::cluster::topology::build_cluster_topology;
-use evento::cluster::worker_agent::{WorkerAgent, WorkerAgentConfig};
-use evento::cluster::{LEASE_DISPATCHER, LEASE_SCHEDULER};
-use evento::dsl::dsl_parser::{Step, TestPlan};
-use evento::engine::compiler::{Compiler, prepare_execution_plan};
-use evento::engine::config::{
+use atlasuri::cluster::placement::NodeLiveness;
+use atlasuri::cluster::proto::{ClusterServiceClient, HeartbeatAndReportRequest};
+use atlasuri::cluster::topology::build_cluster_topology;
+use atlasuri::cluster::worker_agent::{WorkerAgent, WorkerAgentConfig};
+use atlasuri::cluster::{LEASE_DISPATCHER, LEASE_SCHEDULER};
+use atlasuri::dsl::dsl_parser::{Step, TestPlan};
+use atlasuri::engine::compiler::{Compiler, prepare_execution_plan};
+use atlasuri::engine::config::{
     DEFAULT_DB_MAX_CONNECTIONS, DEFAULT_SQLITE_MAX_CONNECTIONS, LiveStatsInterval,
     MAX_DB_MAX_CONNECTIONS_CAP, StorageConfig, validate_db_max_connections,
 };
-use evento::engine::context::{VuContext, build_http_client};
-use evento::engine::feed_store::FeedStore;
-use evento::engine::manager::RunManager;
-use evento::engine::pool::{PoolManager, PoolScope, http_client_cache_key};
-use evento::engine::protocol::{HttpExecutor, ProtocolExecutor};
-use evento::engine::state::{RunState, StepResult, StepStatus};
-use evento::engine::storage::{ControlPlaneStore, SqlStore, StorageBackendKind};
-use evento::metrics::LiveRunRegistry;
-use evento::profiles::{
+use atlasuri::engine::context::{VuContext, build_http_client};
+use atlasuri::engine::feed_store::FeedStore;
+use atlasuri::engine::manager::RunManager;
+use atlasuri::engine::pool::{PoolManager, PoolScope, http_client_cache_key};
+use atlasuri::engine::protocol::{HttpExecutor, ProtocolExecutor};
+use atlasuri::engine::state::{RunState, StepResult, StepStatus};
+use atlasuri::engine::storage::{ControlPlaneStore, SqlStore, StorageBackendKind};
+use atlasuri::metrics::LiveRunRegistry;
+use atlasuri::profiles::{
     HttpCookieMode, PoolConfig, ProfileRegistry, SledProfileStore, StoredProfile, TlsProfile,
 };
-use evento::testcases::store::SledTestCaseStore;
+use atlasuri::testcases::store::SledTestCaseStore;
+use chrono::Utc;
+use clap::Parser;
 use serde_json::{Value, json};
 use std::collections::{HashSet, VecDeque};
 use std::net::TcpListener;
@@ -63,7 +63,7 @@ fn build_admin_state(cfg: StorageConfig) -> (web::Data<AppState>, Arc<SqlStore>,
     prometheus.set_db_pool_metrics(store.max_connections(), pool_total, pool_idle);
     let state = web::Data::new(AppState {
         status: Arc::new(RwLock::new(SystemStatus {
-            evento_core: "Active".to_string(),
+            atlasuri_core: "Active".to_string(),
             storage_backend: "sqlite".to_string(),
             storage_status: "Healthy".to_string(),
             cluster_mode: "standalone".to_string(),
@@ -87,7 +87,7 @@ fn build_admin_state(cfg: StorageConfig) -> (web::Data<AppState>, Arc<SqlStore>,
         retention_ttl: cfg.retention_ttl,
         retention_max_runs: cfg.retention_max_runs,
         distributed_dispatch: false,
-        run_runtime: evento::engine::manager::multi_thread_runtime_handle(),
+        run_runtime: atlasuri::engine::manager::multi_thread_runtime_handle(),
         live_stats_interval: LiveStatsInterval::OneMinute,
         live_registry: Arc::new(LiveRunRegistry::new()),
     });
@@ -184,7 +184,7 @@ fn make_http_step(name: &str, endpoint: &str, isolated_client: Option<bool>) -> 
 
 #[test]
 fn test_58_cli_flag_and_validation_boundaries() {
-    let cli = Cli::try_parse_from(["evento", "server", "--db-max-connections", "10"]).unwrap();
+    let cli = Cli::try_parse_from(["atlasuri", "server", "--db-max-connections", "10"]).unwrap();
     match cli.command {
         Commands::Server {
             db_max_connections, ..
@@ -198,9 +198,9 @@ fn test_58_cli_flag_and_validation_boundaries() {
     assert!(validate_db_max_connections(MAX_DB_MAX_CONNECTIONS_CAP).is_ok());
     assert!(validate_db_max_connections(MAX_DB_MAX_CONNECTIONS_CAP + 1).is_err());
 
-    // Real binary fails loudly when EVENTO_DB_MAX_CONNECTIONS=0
+    // Real binary fails loudly when ATLASURI_DB_MAX_CONNECTIONS=0
     let dir = tempdir().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_evento"))
+    let output = Command::new(env!("CARGO_BIN_EXE_atlasuri"))
         .args([
             "server",
             "--no-mcp",
@@ -213,14 +213,14 @@ fn test_58_cli_flag_and_validation_boundaries() {
             "--data-dir",
             dir.path().to_str().unwrap(),
         ])
-        .env("EVENTO_DB_MAX_CONNECTIONS", "0")
+        .env("ATLASURI_DB_MAX_CONNECTIONS", "0")
         .output()
-        .expect("run evento binary with invalid EVENTO_DB_MAX_CONNECTIONS");
+        .expect("run atlasuri binary with invalid ATLASURI_DB_MAX_CONNECTIONS");
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("EVENTO_DB_MAX_CONNECTIONS"),
-        "expected loud startup error mentioning EVENTO_DB_MAX_CONNECTIONS, got: {stderr}"
+        stderr.contains("ATLASURI_DB_MAX_CONNECTIONS"),
+        "expected loud startup error mentioning ATLASURI_DB_MAX_CONNECTIONS, got: {stderr}"
     );
 }
 
@@ -313,9 +313,9 @@ async fn test_58_storage_pool_rest_api_persistence_and_metrics() {
         .text()
         .await
         .unwrap();
-    assert!(metrics_text.contains("evento_db_pool_max_connections 8"));
-    assert!(metrics_text.contains("evento_db_pool_connections_total "));
-    assert!(metrics_text.contains("evento_db_pool_connections_idle "));
+    assert!(metrics_text.contains("atlasuri_db_pool_max_connections 8"));
+    assert!(metrics_text.contains("atlasuri_db_pool_connections_total "));
+    assert!(metrics_text.contains("atlasuri_db_pool_connections_idle "));
 
     handle.stop(true).await;
 }
@@ -520,7 +520,7 @@ scenario:
     // Manually seed a Queued shard pinned to w-roll-1 via transition_queued_run_to_pending_with_shards
     // so w-roll-1 deregistration is guaranteed to clear target_worker_id.
     let now = Utc::now();
-    let shard = evento::engine::storage::RunShardRecord {
+    let shard = atlasuri::engine::storage::RunShardRecord {
         shard_id: uuid::Uuid::new_v4().to_string(),
         run_id: run_id.clone(),
         shard_index: 0,
@@ -630,7 +630,7 @@ async fn test_56_real_os_sigterm_server_deregisters_manager_and_embedded_worker(
     let http_port = free_port();
     let grpc_port = free_port();
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_evento"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_atlasuri"))
         .args([
             "server",
             "--host",
@@ -651,7 +651,7 @@ async fn test_56_real_os_sigterm_server_deregisters_manager_and_embedded_worker(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn evento server binary");
+        .expect("spawn atlasuri server binary");
 
     let client = build_http_client(false);
     let mut ready = false;
@@ -674,7 +674,7 @@ async fn test_56_real_os_sigterm_server_deregisters_manager_and_embedded_worker(
     }
     if !ready {
         let _ = child.kill();
-        panic!("evento server failed to become ready with online manager + embedded worker");
+        panic!("atlasuri server failed to become ready with online manager + embedded worker");
     }
 
     // Send real OS SIGTERM via /bin/kill (zero unsafe code).
@@ -707,7 +707,7 @@ async fn test_56_real_os_sigterm_server_deregisters_manager_and_embedded_worker(
                 .map(|o| String::from_utf8_lossy(&o.stderr).into_owned())
                 .unwrap_or_default();
             panic!(
-                "evento server did not exit cleanly within 5s after SIGTERM\nstdout:\n{stdout_str}\nstderr:\n{stderr_str}"
+                "atlasuri server did not exit cleanly within 5s after SIGTERM\nstdout:\n{stdout_str}\nstderr:\n{stderr_str}"
             );
         }
     };

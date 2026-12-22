@@ -18,7 +18,7 @@ import {
   StatusVerifyIcon,
   StepTelemetryIcon,
   VuContextIcon,
-} from '@/components/icons/evento-icons';
+} from '@/components/icons/atlasuri-icons';
 import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
 import { formatJsonOrText } from '@/lib/format';

@@ -1192,7 +1192,7 @@ pub struct EnvironmentProfilesSection {
     pub variables: HashMap<String, VariableYamlEntry>,
 }
 
-/// Top-level schema for `~/.evento/profiles.yaml` and `--profiles <file>`.
+/// Top-level schema for `~/.atlasuri/profiles.yaml` and `--profiles <file>`.
 #[derive(Debug, Default, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProfilesFile {
@@ -1348,12 +1348,12 @@ impl FileProfileLoader {
         Ok(overlay)
     }
 
-    /// Loads `~/.evento/profiles.yaml` if it exists; returns `Ok(None)` if absent.
+    /// Loads `~/.atlasuri/profiles.yaml` if it exists; returns `Ok(None)` if absent.
     pub fn load_default_user_file() -> Result<Option<FileProfilesOverlay>, ProfileError> {
         let Some(mut path) = dirs::home_dir() else {
             return Ok(None);
         };
-        path.push(".evento");
+        path.push(".atlasuri");
         path.push("profiles.yaml");
         if !path.exists() {
             return Ok(None);

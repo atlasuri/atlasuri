@@ -1,25 +1,25 @@
 use actix_web::{App, HttpResponse, HttpServer, web};
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use evento::admin::metrics::PrometheusMetrics;
-use evento::admin::server::RunLimiter;
-use evento::cluster::coordinator::ClusterCoordinator;
-use evento::cluster::placement::compute_effective_available_vus;
-use evento::cluster::{
+use atlasuri::admin::metrics::PrometheusMetrics;
+use atlasuri::admin::server::RunLimiter;
+use atlasuri::cluster::coordinator::ClusterCoordinator;
+use atlasuri::cluster::placement::compute_effective_available_vus;
+use atlasuri::cluster::{
     LEASE_DISPATCHER, LEASE_REAPER, LEASE_SCHEDULER, NODE_OFFLINE_AFTER_SECS,
     SHARD_LEASE_TIMEOUT_SECS, SOFT_AFFINITY_RECLAIM_SECS,
 };
-use evento::dsl::dsl_parser::TestPlan;
-use evento::engine::compiler::Compiler;
-use evento::engine::config::StorageConfig;
-use evento::engine::state::RunState;
-use evento::engine::storage::{ControlPlaneStore, SqlStore, WorkerRecord};
-use evento::profiles::SledProfileStore;
-use evento::testcases::models::{
+use atlasuri::dsl::dsl_parser::TestPlan;
+use atlasuri::engine::compiler::Compiler;
+use atlasuri::engine::config::StorageConfig;
+use atlasuri::engine::state::RunState;
+use atlasuri::engine::storage::{ControlPlaneStore, SqlStore, WorkerRecord};
+use atlasuri::profiles::SledProfileStore;
+use atlasuri::testcases::models::{
     CreateScheduleRequest, ScheduleKind, ScheduleTarget, TestCaseStatus,
 };
-use evento::testcases::scheduler::TestScheduler;
-use evento::testcases::store::SledTestCaseStore;
-use evento::testcases::suite_runner::TestExecutionContext;
+use atlasuri::testcases::scheduler::TestScheduler;
+use atlasuri::testcases::store::SledTestCaseStore;
+use atlasuri::testcases::suite_runner::TestExecutionContext;
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -179,7 +179,7 @@ scenario:
     );
     let tc = testcases
         .create_test_case(
-            evento::testcases::models::CreateTestCaseRequest {
+            atlasuri::testcases::models::CreateTestCaseRequest {
                 name: Some("cluster failover tc".to_string()),
                 description: None,
                 tags: vec![],

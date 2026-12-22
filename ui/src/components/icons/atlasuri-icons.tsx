@@ -1,15 +1,15 @@
 import * as React from "react";
 import { cn } from "@/lib/utils";
 
-export interface EventoIconProps extends React.SVGProps<SVGSVGElement> {
+export interface AtlasuriIconProps extends React.SVGProps<SVGSVGElement> {
   size?: number | string;
 }
 
-function createEventoIcon(
+function createAtlasuriIcon(
   displayName: string,
   renderChildren: () => React.ReactNode
 ) {
-  const Component = React.forwardRef<SVGSVGElement, EventoIconProps>(
+  const Component = React.forwardRef<SVGSVGElement, AtlasuriIconProps>(
     ({ className, size = 24, strokeWidth = 1.75, ...props }, ref) => (
       <svg
         ref={ref}
@@ -33,8 +33,8 @@ function createEventoIcon(
   return Component;
 }
 
-/** evento Brand Mark: Primary evento emblem depicting directed causal DAG nodes converging into a verified execution loop. */
-export const EventoMarkIcon = createEventoIcon("EventoMarkIcon", () => (
+/** atlasuri Brand Mark: Primary atlasuri emblem depicting directed causal DAG nodes converging into a verified execution loop. */
+export const AtlasuriMarkIcon = createAtlasuriIcon("AtlasuriMarkIcon", () => (
   <>
     <circle cx="5.5" cy="6.5" r="2.5" fill="currentColor" fillOpacity="0.08" />
     <circle cx="5.5" cy="17.5" r="2.5" fill="currentColor" fillOpacity="0.08" />
@@ -46,7 +46,7 @@ export const EventoMarkIcon = createEventoIcon("EventoMarkIcon", () => (
 ));
 
 /** YAML DSL Spec: Declarative eDSL document parser supporting scenario steps, nested configs, extractors, and validators. */
-export const YamlDslIcon = createEventoIcon("YamlDslIcon", () => (
+export const YamlDslIcon = createAtlasuriIcon("YamlDslIcon", () => (
   <>
     <path d="M14.5 2.5H6a2 2 0 0 0-2 2v15a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" fill="currentColor" fillOpacity="0.08" />
     <polyline points="14 2.5 14 8 19.5 8" />
@@ -59,7 +59,7 @@ export const YamlDslIcon = createEventoIcon("YamlDslIcon", () => (
 ));
 
 /** Execution Compiler: Transforms parsed YAML DSL into a dependency-resolved ExecutionPlan graph of ExecutionTask nodes. */
-export const ExecutionCompilerIcon = createEventoIcon("ExecutionCompilerIcon", () => (
+export const ExecutionCompilerIcon = createAtlasuriIcon("ExecutionCompilerIcon", () => (
   <>
     <polygon points="3 4 21 4 14.5 11.5 14.5 18.5 9.5 20.5 9.5 11.5 3 4" fill="currentColor" fillOpacity="0.08" />
     <line x1="8" y1="7.5" x2="16" y2="7.5" stroke="#ea580c" />
@@ -68,7 +68,7 @@ export const ExecutionCompilerIcon = createEventoIcon("ExecutionCompilerIcon", (
 ));
 
 /** Run Manager: Central orchestrator coordinating plan compilation, VuWorker pool dispatch, run lifecycle, and completion state. */
-export const RunManagerIcon = createEventoIcon("RunManagerIcon", () => (
+export const RunManagerIcon = createAtlasuriIcon("RunManagerIcon", () => (
   <>
     <rect x="8.5" y="8.5" width="7" height="7" rx="1.5" stroke="#ea580c" fill="#ea580c" fillOpacity="0.14" />
     <path d="M12 3v5.5" />
@@ -83,7 +83,7 @@ export const RunManagerIcon = createEventoIcon("RunManagerIcon", () => (
 ));
 
 /** VuWorker Runtime: Async Tokio virtual user worker walking the task graph independently with retry, timeout, and branching state. */
-export const VuWorkerIcon = createEventoIcon("VuWorkerIcon", () => (
+export const VuWorkerIcon = createAtlasuriIcon("VuWorkerIcon", () => (
   <>
     <polygon points="12 2.5 19.5 6.8 19.5 15.2 12 19.5 4.5 15.2 4.5 6.8" fill="currentColor" fillOpacity="0.08" />
     <polygon points="10.2 8.2 15.5 11 10.2 13.8" stroke="#ea580c" />
@@ -93,7 +93,7 @@ export const VuWorkerIcon = createEventoIcon("VuWorkerIcon", () => (
 ));
 
 /** VuContext & Variables: Thread-local variable store supporting ${variable} interpolation, protocol extraction, and Rhai context mutation. */
-export const VuContextIcon = createEventoIcon("VuContextIcon", () => (
+export const VuContextIcon = createAtlasuriIcon("VuContextIcon", () => (
   <>
     <path d="M7.5 4.5C5.8 4.5 5 5.4 5 7v2.8c0 1.1-.6 1.8-1.5 2.2.9.4 1.5 1.1 1.5 2.2V17c0 1.6.8 2.5 2.5 2.5" />
     <path d="M16.5 4.5c1.7 0 2.5.9 2.5 2.5v2.8c0 1.1.6 1.8 1.5 2.2-.9.4-1.5 1.1-1.5 2.2V17c0 1.6-.8 2.5-2.5 2.5" />
@@ -103,7 +103,7 @@ export const VuContextIcon = createEventoIcon("VuContextIcon", () => (
 ));
 
 /** Sled Embedded Store: Zero-config embedded Rust key-value store persisting run plans, states, step telemetry, and context snapshots. */
-export const SledStorageIcon = createEventoIcon("SledStorageIcon", () => (
+export const SledStorageIcon = createAtlasuriIcon("SledStorageIcon", () => (
   <>
     <rect x="3.5" y="4" width="17" height="6" rx="1.5" fill="currentColor" fillOpacity="0.08" />
     <rect x="3.5" y="13.5" width="17" height="6.5" rx="1.5" fill="currentColor" fillOpacity="0.08" />
@@ -116,7 +116,7 @@ export const SledStorageIcon = createEventoIcon("SledStorageIcon", () => (
 ));
 
 /** HTTP Executor: reqwest-based HTTP/TLS client supporting GET/POST/PUT/DELETE, JSON serialization, header extraction, and cookies. */
-export const ProtocolHttpIcon = createEventoIcon("ProtocolHttpIcon", () => (
+export const ProtocolHttpIcon = createAtlasuriIcon("ProtocolHttpIcon", () => (
   <>
     <circle cx="12" cy="12" r="9" fill="currentColor" fillOpacity="0.08" />
     <path d="M3.6 9h16.8" />
@@ -127,7 +127,7 @@ export const ProtocolHttpIcon = createEventoIcon("ProtocolHttpIcon", () => (
 ));
 
 /** PostgreSQL Executor: sqlx-based async PostgreSQL executor with parameterized queries, connection pooling, and row value extraction. */
-export const ProtocolPostgresIcon = createEventoIcon("ProtocolPostgresIcon", () => (
+export const ProtocolPostgresIcon = createAtlasuriIcon("ProtocolPostgresIcon", () => (
   <>
     <ellipse cx="12" cy="5.5" rx="7.5" ry="2.75" fill="currentColor" fillOpacity="0.08" />
     <path d="M4.5 5.5v12.5c0 1.52 3.36 2.75 7.5 2.75s7.5-1.23 7.5-2.75V5.5" />
@@ -137,7 +137,7 @@ export const ProtocolPostgresIcon = createEventoIcon("ProtocolPostgresIcon", () 
 ));
 
 /** Cassandra Executor: scylla-based CQL driver for distributed wide-column queries, keyspaces, and eventual consistency verification. */
-export const ProtocolCassandraIcon = createEventoIcon("ProtocolCassandraIcon", () => (
+export const ProtocolCassandraIcon = createAtlasuriIcon("ProtocolCassandraIcon", () => (
   <>
     <circle cx="12" cy="12" r="7.5" fill="currentColor" fillOpacity="0.08" />
     <circle cx="12" cy="4.5" r="2" stroke="#ea580c" />
@@ -149,7 +149,7 @@ export const ProtocolCassandraIcon = createEventoIcon("ProtocolCassandraIcon", (
 ));
 
 /** Kafka / EventHub: Pure-Rust rskafka executor for partition-aware topic publishing, event consumption, and message validation. */
-export const ProtocolKafkaIcon = createEventoIcon("ProtocolKafkaIcon", () => (
+export const ProtocolKafkaIcon = createAtlasuriIcon("ProtocolKafkaIcon", () => (
   <>
     <circle cx="6" cy="12" r="2.5" stroke="#ea580c" fill="#ea580c" fillOpacity="0.14" />
     <circle cx="17.5" cy="5.5" r="2" fill="currentColor" fillOpacity="0.08" />
@@ -162,7 +162,7 @@ export const ProtocolKafkaIcon = createEventoIcon("ProtocolKafkaIcon", () => (
 ));
 
 /** Rhai Script Engine: Embedded sandboxed Rust-native scripting engine compiling directly to AST with bidirectional VuContext access. */
-export const ProtocolRhaiIcon = createEventoIcon("ProtocolRhaiIcon", () => (
+export const ProtocolRhaiIcon = createAtlasuriIcon("ProtocolRhaiIcon", () => (
   <>
     <rect x="3" y="4" width="18" height="16" rx="2.5" fill="currentColor" fillOpacity="0.08" />
     <polyline points="7.5 9.5 10.5 12 7.5 14.5" stroke="#ea580c" />
@@ -171,8 +171,8 @@ export const ProtocolRhaiIcon = createEventoIcon("ProtocolRhaiIcon", () => (
   </>
 ));
 
-/** gRPC Stream: High-throughput bidirectional protobuf RPC orchestration planned within evento's protocol-agnostic runner. */
-export const ProtocolGrpcIcon = createEventoIcon("ProtocolGrpcIcon", () => (
+/** gRPC Stream: High-throughput bidirectional protobuf RPC orchestration planned within atlasuri's protocol-agnostic runner. */
+export const ProtocolGrpcIcon = createAtlasuriIcon("ProtocolGrpcIcon", () => (
   <>
     <rect x="3" y="6.5" width="5" height="11" rx="1" fill="currentColor" fillOpacity="0.08" />
     <rect x="16" y="6.5" width="5" height="11" rx="1" fill="currentColor" fillOpacity="0.08" />
@@ -184,7 +184,7 @@ export const ProtocolGrpcIcon = createEventoIcon("ProtocolGrpcIcon", () => (
 ));
 
 /** CDC Pipeline Track: Change Data Capture verification tracking database writes propagating into downstream event streams and read models. */
-export const ProtocolCdcIcon = createEventoIcon("ProtocolCdcIcon", () => (
+export const ProtocolCdcIcon = createAtlasuriIcon("ProtocolCdcIcon", () => (
   <>
     <ellipse cx="6.5" cy="7" rx="3.5" ry="1.75" fill="currentColor" fillOpacity="0.08" />
     <path d="M3 7v10c0 .97 1.57 1.75 3.5 1.75S10 17.97 10 17V7" />
@@ -195,7 +195,7 @@ export const ProtocolCdcIcon = createEventoIcon("ProtocolCdcIcon", () => (
 ));
 
 /** Control Flow DAG: Directed graph of stateful, protocol-agnostic execution tasks supporting non-linear dependencies and branching. */
-export const ControlFlowDagIcon = createEventoIcon("ControlFlowDagIcon", () => (
+export const ControlFlowDagIcon = createAtlasuriIcon("ControlFlowDagIcon", () => (
   <>
     <rect x="3" y="9.5" width="4.5" height="5" rx="1" fill="currentColor" fillOpacity="0.08" />
     <rect x="11" y="4" width="4.5" height="4.5" rx="1" stroke="#ea580c" fill="#ea580c" fillOpacity="0.14" />
@@ -209,7 +209,7 @@ export const ControlFlowDagIcon = createEventoIcon("ControlFlowDagIcon", () => (
 ));
 
 /** Temporal Within: First-class temporal assertion (within: 5s) that polls a step repeatedly until conditions converge or deadline expires. */
-export const TemporalWithinIcon = createEventoIcon("TemporalWithinIcon", () => (
+export const TemporalWithinIcon = createAtlasuriIcon("TemporalWithinIcon", () => (
   <>
     <path d="M20 12a8 8 0 1 1-2.34-5.66" />
     <polyline points="20 3.5 20 7.5 16 7.5" stroke="#ea580c" />
@@ -218,7 +218,7 @@ export const TemporalWithinIcon = createEventoIcon("TemporalWithinIcon", () => (
 ));
 
 /** on_success Branch: Causal control flow transition routing execution to a named target step when validation succeeds. */
-export const BranchOnSuccessIcon = createEventoIcon("BranchOnSuccessIcon", () => (
+export const BranchOnSuccessIcon = createAtlasuriIcon("BranchOnSuccessIcon", () => (
   <>
     <circle cx="5.5" cy="12" r="2.25" fill="currentColor" fillOpacity="0.08" />
     <path d="M7.75 12h4.25a3 3 0 0 0 3-3V7.5h4.5" stroke="#ea580c" />
@@ -229,7 +229,7 @@ export const BranchOnSuccessIcon = createEventoIcon("BranchOnSuccessIcon", () =>
 ));
 
 /** on_failure Recovery: First-class failure routing executing dedicated recovery, alerting, or compensation steps when a check fails. */
-export const BranchOnFailureIcon = createEventoIcon("BranchOnFailureIcon", () => (
+export const BranchOnFailureIcon = createAtlasuriIcon("BranchOnFailureIcon", () => (
   <>
     <circle cx="5.5" cy="12" r="2.25" fill="currentColor" fillOpacity="0.08" />
     <path d="M7.75 12H12a3 3 0 0 1 3 3v1.5h4.5" stroke="#ea580c" />
@@ -241,7 +241,7 @@ export const BranchOnFailureIcon = createEventoIcon("BranchOnFailureIcon", () =>
 ));
 
 /** Loop Semantics: Fixed count loops (count: 5), collection iteration (over/from), and dynamic count resolution from VuContext. */
-export const LoopIteratorIcon = createEventoIcon("LoopIteratorIcon", () => (
+export const LoopIteratorIcon = createAtlasuriIcon("LoopIteratorIcon", () => (
   <>
     <path d="M17 4.5l2.5 2.5L17 9.5" stroke="#ea580c" />
     <path d="M4.5 11.5V9.5A2.5 2.5 0 0 1 7 7h12.5" stroke="#ea580c" />
@@ -252,7 +252,7 @@ export const LoopIteratorIcon = createEventoIcon("LoopIteratorIcon", () => (
 ));
 
 /** Async Background: Non-blocking step declaration (async: true) spawning concurrent background Tokio execution alongside main flow. */
-export const AsyncBackgroundIcon = createEventoIcon("AsyncBackgroundIcon", () => (
+export const AsyncBackgroundIcon = createAtlasuriIcon("AsyncBackgroundIcon", () => (
   <>
     <path d="M4 6h14.5" />
     <polyline points="16 3.5 18.5 6 16 8.5" />
@@ -263,7 +263,7 @@ export const AsyncBackgroundIcon = createEventoIcon("AsyncBackgroundIcon", () =>
 ));
 
 /** wait_for Barrier: Explicit dependency synchronization barrier pausing downstream execution until listed async tasks complete. */
-export const WaitForSyncIcon = createEventoIcon("WaitForSyncIcon", () => (
+export const WaitForSyncIcon = createAtlasuriIcon("WaitForSyncIcon", () => (
   <>
     <path d="M4 6h6.5a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4" />
     <line x1="4" y1="12" x2="12.5" y2="12" />
@@ -274,7 +274,7 @@ export const WaitForSyncIcon = createEventoIcon("WaitForSyncIcon", () => (
 ));
 
 /** Execution Timeout: Hard tokio::time::timeout guardrail wrapping individual steps or capping global run duration. */
-export const StepTimeoutIcon = createEventoIcon("StepTimeoutIcon", () => (
+export const StepTimeoutIcon = createAtlasuriIcon("StepTimeoutIcon", () => (
   <>
     <line x1="6.5" y1="3.5" x2="17.5" y2="3.5" />
     <line x1="6.5" y1="20.5" x2="17.5" y2="20.5" />
@@ -286,14 +286,14 @@ export const StepTimeoutIcon = createEventoIcon("StepTimeoutIcon", () => (
 ));
 
 /** Chaos Injection: Declarative chaos engineering embedded directly inside YAML DSL to inject faults and test hypothesis boundaries. */
-export const ChaosInjectionIcon = createEventoIcon("ChaosInjectionIcon", () => (
+export const ChaosInjectionIcon = createAtlasuriIcon("ChaosInjectionIcon", () => (
   <>
     <polygon points="13 2.5 5 13 11.5 13 10.5 21.5 19 10.5 12.5 10.5 13 2.5" stroke="#ea580c" fill="#ea580c" fillOpacity="0.14" />
   </>
 ));
 
 /** Probabilistic Error Rate: Configurable probabilistic failure injection (e.g. error_rate: 0.1 returning 503) to stress retry recovery paths. */
-export const ErrorRateIcon = createEventoIcon("ErrorRateIcon", () => (
+export const ErrorRateIcon = createAtlasuriIcon("ErrorRateIcon", () => (
   <>
     <path d="M20.2 14.5A8.5 8.5 0 1 1 9.5 3.8" fill="currentColor" fillOpacity="0.08" />
     <path d="M12 12V3.5A8.5 8.5 0 0 1 20.5 12H12z" stroke="#ea580c" fill="#ea580c" fillOpacity="0.14" />
@@ -302,7 +302,7 @@ export const ErrorRateIcon = createEventoIcon("ErrorRateIcon", () => (
 ));
 
 /** Simulated Latency: Injected fixed or jittered network delay (latency.fixed: 200ms) for boundary discovery and SLA stress tests. */
-export const LatencyDelayIcon = createEventoIcon("LatencyDelayIcon", () => (
+export const LatencyDelayIcon = createAtlasuriIcon("LatencyDelayIcon", () => (
   <>
     <path d="M3 12h3.5l2-5 2.5 10 2-5h1.5" />
     <line x1="16.5" y1="12" x2="18" y2="12" stroke="#ea580c" />
@@ -313,7 +313,7 @@ export const LatencyDelayIcon = createEventoIcon("LatencyDelayIcon", () => (
 ));
 
 /** Mock Simulator (:8081): Built-in mock HTTP simulator server on port 8081 enabling zero-dependency isolated scenario testing. */
-export const MockSimulatorIcon = createEventoIcon("MockSimulatorIcon", () => (
+export const MockSimulatorIcon = createAtlasuriIcon("MockSimulatorIcon", () => (
   <>
     <rect x="3.5" y="4.5" width="17" height="15" rx="2" fill="currentColor" fillOpacity="0.08" />
     <line x1="3.5" y1="9" x2="20.5" y2="9" />
@@ -324,7 +324,7 @@ export const MockSimulatorIcon = createEventoIcon("MockSimulatorIcon", () => (
 ));
 
 /** Mock Strategy Mode: Global or step-level mock override switchboard controlling auto, disabled, or required mock execution. */
-export const MockStrategyIcon = createEventoIcon("MockStrategyIcon", () => (
+export const MockStrategyIcon = createAtlasuriIcon("MockStrategyIcon", () => (
   <>
     <rect x="3" y="5" width="18" height="6" rx="3" fill="currentColor" fillOpacity="0.08" />
     <circle cx="18" cy="8" r="1.75" stroke="#ea580c" />
@@ -334,7 +334,7 @@ export const MockStrategyIcon = createEventoIcon("MockStrategyIcon", () => (
 ));
 
 /** Resilience Validation: Verifies that retry logic, circuit breakers, and on_failure recovery flows succeed under active chaos. */
-export const ResilienceCheckIcon = createEventoIcon("ResilienceCheckIcon", () => (
+export const ResilienceCheckIcon = createAtlasuriIcon("ResilienceCheckIcon", () => (
   <>
     <path d="M12 2.75l7.5 3.2v5.8c0 4.6-3.1 8.4-7.5 9.75-4.4-1.35-7.5-5.15-7.5-9.75v-5.8L12 2.75z" fill="currentColor" fillOpacity="0.08" />
     <polyline points="8.75 12.2 11 14.4 15.5 9.8" stroke="#ea580c" />
@@ -342,7 +342,7 @@ export const ResilienceCheckIcon = createEventoIcon("ResilienceCheckIcon", () =>
 ));
 
 /** Agent Closed Loop: Autonomous write -> submit -> telemetry -> diagnose -> fix verification loop closing the gap for AI coding agents. */
-export const AgentClosedLoopIcon = createEventoIcon("AgentClosedLoopIcon", () => (
+export const AgentClosedLoopIcon = createAtlasuriIcon("AgentClosedLoopIcon", () => (
   <>
     <path d="M4.5 12a7.5 7.5 0 0 1 13.2-4.8" stroke="#ea580c" />
     <polyline points="17.7 4 17.7 7.2 14.5 7.2" stroke="#ea580c" />
@@ -353,7 +353,7 @@ export const AgentClosedLoopIcon = createEventoIcon("AgentClosedLoopIcon", () =>
 ));
 
 /** AI Coding Agent: First-class autonomous user persona generating YAML test plans, querying results, and patching distributed systems. */
-export const AiAgentIcon = createEventoIcon("AiAgentIcon", () => (
+export const AiAgentIcon = createAtlasuriIcon("AiAgentIcon", () => (
   <>
     <rect x="4.5" y="6.5" width="15" height="12" rx="2.5" fill="currentColor" fillOpacity="0.08" />
     <line x1="12" y1="3" x2="12" y2="6.5" stroke="#ea580c" />
@@ -367,7 +367,7 @@ export const AiAgentIcon = createEventoIcon("AiAgentIcon", () => (
 ));
 
 /** Context Snapshot Diff: Structured comparison of context_before and context_after variable snapshots for deterministic root-cause analysis. */
-export const ContextDiffIcon = createEventoIcon("ContextDiffIcon", () => (
+export const ContextDiffIcon = createAtlasuriIcon("ContextDiffIcon", () => (
   <>
     <rect x="3" y="4" width="7.5" height="16" rx="1.5" fill="currentColor" fillOpacity="0.08" />
     <rect x="13.5" y="4" width="7.5" height="16" rx="1.5" stroke="#ea580c" fill="#ea580c" fillOpacity="0.14" />
@@ -380,7 +380,7 @@ export const ContextDiffIcon = createEventoIcon("ContextDiffIcon", () => (
 ));
 
 /** Machine-Readable I/O: Programmatic contract pairing declarative YAML plans in with structured, causally-rich JSON telemetry out. */
-export const MachineIoIcon = createEventoIcon("MachineIoIcon", () => (
+export const MachineIoIcon = createAtlasuriIcon("MachineIoIcon", () => (
   <>
     <path d="M4 7h6" />
     <path d="M4 11h4.5" />
@@ -392,8 +392,8 @@ export const MachineIoIcon = createEventoIcon("MachineIoIcon", () => (
   </>
 ));
 
-/** MCP Integration: Model Context Protocol server bridge exposing evento test submission and failure diagnostics directly to AI IDEs. */
-export const McpToolingIcon = createEventoIcon("McpToolingIcon", () => (
+/** MCP Integration: Model Context Protocol server bridge exposing atlasuri test submission and failure diagnostics directly to AI IDEs. */
+export const McpToolingIcon = createAtlasuriIcon("McpToolingIcon", () => (
   <>
     <path d="M9 4v4" stroke="#ea580c" />
     <path d="M15 4v4" stroke="#ea580c" />
@@ -404,7 +404,7 @@ export const McpToolingIcon = createEventoIcon("McpToolingIcon", () => (
 ));
 
 /** Causal Insight Engine: Automated failure analysis correlating multi-step latency spikes, 503 cascades, and root-cause code locations. */
-export const InsightEngineIcon = createEventoIcon("InsightEngineIcon", () => (
+export const InsightEngineIcon = createAtlasuriIcon("InsightEngineIcon", () => (
   <>
     <circle cx="10.5" cy="10.5" r="6.5" fill="currentColor" fillOpacity="0.08" />
     <line x1="15.2" y1="15.2" x2="20.5" y2="20.5" />
@@ -413,7 +413,7 @@ export const InsightEngineIcon = createEventoIcon("InsightEngineIcon", () => (
 ));
 
 /** Step Telemetry Trace: Per-step execution record capturing latency_ms, status, retry_attempt, UTC timestamp, and context transitions. */
-export const StepTelemetryIcon = createEventoIcon("StepTelemetryIcon", () => (
+export const StepTelemetryIcon = createAtlasuriIcon("StepTelemetryIcon", () => (
   <>
     <line x1="4" y1="4" x2="4" y2="20" />
     <rect x="6.5" y="5.5" width="7.5" height="3" rx="1" fill="currentColor" fillOpacity="0.08" />
@@ -423,7 +423,7 @@ export const StepTelemetryIcon = createEventoIcon("StepTelemetryIcon", () => (
 ));
 
 /** Latency Percentiles: Distribution histogram tracking min, mean, p50, p90, p95, and p99 response latency across protocols. */
-export const LatencyPercentileIcon = createEventoIcon("LatencyPercentileIcon", () => (
+export const LatencyPercentileIcon = createAtlasuriIcon("LatencyPercentileIcon", () => (
   <>
     <path d="M3.5 19.5h17" />
     <path d="M4.5 19.5c2.2 0 3.2-11.5 5.8-11.5 2.4 0 3.5 7 6.2 9.5 1.1 1 2.2 2 3.5 2" fill="currentColor" fillOpacity="0.08" />
@@ -433,7 +433,7 @@ export const LatencyPercentileIcon = createEventoIcon("LatencyPercentileIcon", (
 ));
 
 /** Throughput (RPS): Requests-per-second throughput meter aggregated per protocol executor and virtual user pool. */
-export const ThroughputRpsIcon = createEventoIcon("ThroughputRpsIcon", () => (
+export const ThroughputRpsIcon = createAtlasuriIcon("ThroughputRpsIcon", () => (
   <>
     <path d="M4.5 17.5a8.5 8.5 0 1 1 15 0" fill="currentColor" fillOpacity="0.08" />
     <line x1="12" y1="15" x2="16.5" y2="9.5" stroke="#ea580c" />
@@ -443,7 +443,7 @@ export const ThroughputRpsIcon = createEventoIcon("ThroughputRpsIcon", () => (
 ));
 
 /** VU Ramp-Up Profile: Configurable gradual virtual user scaling patterns stepping load up smoothly across test stages. */
-export const RampUpLoadIcon = createEventoIcon("RampUpLoadIcon", () => (
+export const RampUpLoadIcon = createAtlasuriIcon("RampUpLoadIcon", () => (
   <>
     <polyline points="3.5 19.5 3.5 4.5" />
     <polyline points="3.5 19.5 20.5 19.5" />
@@ -454,7 +454,7 @@ export const RampUpLoadIcon = createEventoIcon("RampUpLoadIcon", () => (
 ));
 
 /** track_metric Counter: Custom domain business metric collection and aggregation declared directly inside scenario steps. */
-export const TrackMetricIcon = createEventoIcon("TrackMetricIcon", () => (
+export const TrackMetricIcon = createAtlasuriIcon("TrackMetricIcon", () => (
   <>
     <rect x="4" y="13.5" width="3.5" height="6.5" rx="0.8" fill="currentColor" fillOpacity="0.08" />
     <rect x="10.25" y="9.5" width="3.5" height="10.5" rx="0.8" fill="currentColor" fillOpacity="0.08" />
@@ -464,7 +464,7 @@ export const TrackMetricIcon = createEventoIcon("TrackMetricIcon", () => (
 ));
 
 /** Prometheus Export: Real-time telemetry push and scrape integration for Prometheus and Grafana observability stacks. */
-export const PrometheusExportIcon = createEventoIcon("PrometheusExportIcon", () => (
+export const PrometheusExportIcon = createAtlasuriIcon("PrometheusExportIcon", () => (
   <>
     <path d="M12 3.5c2.2 2.4 3.5 4.6 3.5 7a3.5 3.5 0 0 1-7 0c0-1.6.7-3 1.7-4.5.3 1.1 1 1.8 1.8 2-.2-1.7.2-3.2 0-4.5z" stroke="#ea580c" fill="#ea580c" fillOpacity="0.14" />
     <line x1="6.5" y1="17.5" x2="17.5" y2="17.5" />
@@ -473,7 +473,7 @@ export const PrometheusExportIcon = createEventoIcon("PrometheusExportIcon", () 
 ));
 
 /** Validation Assertion: Boolean rule evaluation for step validate: blocks and global end-of-run quality gates. */
-export const StatusVerifyIcon = createEventoIcon("StatusVerifyIcon", () => (
+export const StatusVerifyIcon = createAtlasuriIcon("StatusVerifyIcon", () => (
   <>
     <path d="M7 4.5H5a1.5 1.5 0 0 0-1.5 1.5v12A1.5 1.5 0 0 0 5 19.5h2" />
     <path d="M17 4.5h2a1.5 1.5 0 0 1 1.5 1.5v12a1.5 1.5 0 0 1-1.5 1.5h-2" />
@@ -482,7 +482,7 @@ export const StatusVerifyIcon = createEventoIcon("StatusVerifyIcon", () => (
 ));
 
 /** Admin REST API (:8080): High-performance Actix-web REST server exposing /api/v1/tests/run, run listings, status, and step results. */
-export const AdminApiIcon = createEventoIcon("AdminApiIcon", () => (
+export const AdminApiIcon = createAtlasuriIcon("AdminApiIcon", () => (
   <>
     <rect x="3.5" y="4.5" width="17" height="15" rx="2" fill="currentColor" fillOpacity="0.08" />
     <polyline points="8.5 9.5 6.5 12 8.5 14.5" stroke="#ea580c" />
@@ -491,8 +491,8 @@ export const AdminApiIcon = createEventoIcon("AdminApiIcon", () => (
   </>
 ));
 
-/** evento-client CLI: Clap-powered command-line tool for submitting YAML plans, inspecting run status, and listing executions. */
-export const EventoCliIcon = createEventoIcon("EventoCliIcon", () => (
+/** atlasuri-client CLI: Clap-powered command-line tool for submitting YAML plans, inspecting run status, and listing executions. */
+export const AtlasuriCliIcon = createAtlasuriIcon("AtlasuriCliIcon", () => (
   <>
     <rect x="3" y="4.5" width="18" height="15" rx="2" fill="currentColor" fillOpacity="0.08" />
     <polyline points="7 9.5 10 12 7 14.5" stroke="#ea580c" />
@@ -501,7 +501,7 @@ export const EventoCliIcon = createEventoIcon("EventoCliIcon", () => (
 ));
 
 /** Distributed Workers: Manager-worker cluster architecture scaling multi-machine load generation across nodes. */
-export const DistributedWorkersIcon = createEventoIcon("DistributedWorkersIcon", () => (
+export const DistributedWorkersIcon = createAtlasuriIcon("DistributedWorkersIcon", () => (
   <>
     <rect x="9" y="3.5" width="6" height="4.5" rx="1" stroke="#ea580c" fill="#ea580c" fillOpacity="0.14" />
     <rect x="3" y="15.5" width="5" height="4.5" rx="1" fill="currentColor" fillOpacity="0.08" />
@@ -512,7 +512,7 @@ export const DistributedWorkersIcon = createEventoIcon("DistributedWorkersIcon",
 ));
 
 /** Subflow Module: Reusable composable test fragments with typed inputs, outputs, and inheritance overrides. */
-export const SubflowModuleIcon = createEventoIcon("SubflowModuleIcon", () => (
+export const SubflowModuleIcon = createAtlasuriIcon("SubflowModuleIcon", () => (
   <>
     <rect x="6.5" y="5" width="11" height="14" rx="2" fill="currentColor" fillOpacity="0.08" />
     <line x1="3" y1="9.5" x2="6.5" y2="9.5" stroke="#ea580c" />
@@ -523,7 +523,7 @@ export const SubflowModuleIcon = createEventoIcon("SubflowModuleIcon", () => (
 ));
 
 /** Rust Trait Plugin: Rust trait and WASM extension interface for custom protocols, validators, and synthetic data generators. */
-export const PluginTraitIcon = createEventoIcon("PluginTraitIcon", () => (
+export const PluginTraitIcon = createAtlasuriIcon("PluginTraitIcon", () => (
   <>
     <path d="M10 4.5a2 2 0 1 1 4 0H18a1.5 1.5 0 0 1 1.5 1.5v4a2 2 0 1 1 0 4v4a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 18v-4a2 2 0 1 0 0-4V6A1.5 1.5 0 0 1 6 4.5h4z" fill="currentColor" fillOpacity="0.08" />
     <circle cx="12" cy="12" r="2" stroke="#ea580c" />
@@ -531,7 +531,7 @@ export const PluginTraitIcon = createEventoIcon("PluginTraitIcon", () => (
 ));
 
 /** Scheduled Mode (CRON): CRON-based recurring execution schedules for continuous synthetic validation and SLA monitoring. */
-export const ScheduledCronIcon = createEventoIcon("ScheduledCronIcon", () => (
+export const ScheduledCronIcon = createAtlasuriIcon("ScheduledCronIcon", () => (
   <>
     <rect x="3.5" y="5" width="15" height="14" rx="2" fill="currentColor" fillOpacity="0.08" />
     <line x1="7.5" y1="3" x2="7.5" y2="6.5" />
@@ -543,7 +543,7 @@ export const ScheduledCronIcon = createEventoIcon("ScheduledCronIcon", () => (
 ));
 
 /** Traffic Replay Mode: Capture and replay production traffic streams at configurable speed multipliers for realistic validation. */
-export const ReplayTrafficIcon = createEventoIcon("ReplayTrafficIcon", () => (
+export const ReplayTrafficIcon = createAtlasuriIcon("ReplayTrafficIcon", () => (
   <>
     <path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4 9.5" />
     <polyline points="4 4.5 4 9.5 9 9.5" />
@@ -551,8 +551,8 @@ export const ReplayTrafficIcon = createEventoIcon("ReplayTrafficIcon", () => (
   </>
 ));
 
-export const EVENTO_ICON_MAP = {
-  "evento-mark": EventoMarkIcon,
+export const ATLASURI_ICON_MAP = {
+  "atlasuri-mark": AtlasuriMarkIcon,
   "yaml-dsl": YamlDslIcon,
   "execution-compiler": ExecutionCompilerIcon,
   "run-manager": RunManagerIcon,
@@ -594,7 +594,7 @@ export const EVENTO_ICON_MAP = {
   "prometheus-export": PrometheusExportIcon,
   "status-verify": StatusVerifyIcon,
   "admin-api": AdminApiIcon,
-  "evento-client-cli": EventoCliIcon,
+  "atlasuri-client-cli": AtlasuriCliIcon,
   "distributed-workers": DistributedWorkersIcon,
   "subflow-module": SubflowModuleIcon,
   "plugin-trait": PluginTraitIcon,
@@ -602,4 +602,4 @@ export const EVENTO_ICON_MAP = {
   "replay-traffic": ReplayTrafficIcon,
 } as const;
 
-export type EventoIconSlug = keyof typeof EVENTO_ICON_MAP;
+export type AtlasuriIconSlug = keyof typeof ATLASURI_ICON_MAP;

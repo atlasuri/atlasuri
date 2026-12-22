@@ -1,4 +1,4 @@
-### <img src="https://raw.githubusercontent.com/gratluri/evento/master/evento-asset-library/assets/icons/adaptive/evento-mark.svg" width="18" height="18" alt="evento" /> evento Wiki
+### <img src="https://raw.githubusercontent.com/atlasuri/atlasuri/master/atlasuri-asset-library/assets/icons/adaptive/atlasuri-mark.svg" width="18" height="18" alt="atlasuri" /> atlasuri Wiki
 
 - [[Home]]
 - [[Architecture]]
