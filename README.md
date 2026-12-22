@@ -36,6 +36,7 @@ Use `atlasuri` or `atl` with the same commands and options. Both names are insta
 
 ```bash
 brew tap atlasuri/atlasuri https://github.com/atlasuri/atlasuri
+brew trust --formula atlasuri/atlasuri/atlasuri
 brew install atlasuri/atlasuri/atlasuri
 ```
 
