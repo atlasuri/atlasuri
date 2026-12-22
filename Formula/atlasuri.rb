@@ -12,6 +12,10 @@ class Atlasuri < Formula
   depends_on "openssl@3"
 
   def install
+    openssl = Formula["openssl@3"].opt_prefix.to_s
+    ENV["OPENSSL_DIR"] = openssl
+    ENV["OPENSSL_ROOT_DIR"] = openssl
+
     system "npm", "--prefix", "ui", "ci"
     system "npm", "--prefix", "ui", "run", "build"
     system "cargo", "build", "--locked", "--release", "--bins"
