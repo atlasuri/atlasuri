@@ -628,7 +628,8 @@ impl RunManager {
                 Arc::clone(&resolved_vars),
                 self.plan.config.strict_variables,
             )
-            .with_cosmos_defaults(self.plan.config.cosmos.clone()),
+            .with_cosmos_defaults(self.plan.config.cosmos.clone())
+            .with_solr_defaults(self.plan.config.solr.clone()),
         );
 
         let is_until_eof = matches!(
@@ -1195,7 +1196,8 @@ async fn execute_shard_stateless_inner(spec: ShardExecutionSpec) -> Result<Shard
             Arc::clone(&spec.resolved_variables),
             spec.plan.config.strict_variables,
         )
-        .with_cosmos_defaults(spec.plan.config.cosmos.clone()),
+        .with_cosmos_defaults(spec.plan.config.cosmos.clone())
+        .with_solr_defaults(spec.plan.config.solr.clone()),
     );
 
     if let Err(e) = crate::engine::compiler::validate_profile_references_with_vars(

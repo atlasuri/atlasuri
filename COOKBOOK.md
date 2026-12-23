@@ -173,6 +173,8 @@ data_sources:
 | `6.9` | Apache Arrow Flight & FlightSQL OLAP Basics | `arrow_flight`, `flight_sql`, `sql_info`, `noop`, `config.arrow_flight.max_bytes` | [`09_arrow_flight_olap.yaml`](./cookbook/recipes/06_multi_protocol/09_arrow_flight_olap.yaml) | `Verified` |
 | `6.10` | Azure Cosmos DB NoSQL CRUD, Patch, Query & Batch | `cosmos`, `create_item`, `read_item`, `patch_item`, `query_items`, `transactional_batch`, `delete_item` | [`10_cosmos_nosql_crud_and_query.yaml`](./cookbook/recipes/06_multi_protocol/10_cosmos_nosql_crud_and_query.yaml) | `Verified` |
 | `6.11` | Azure Cosmos DB NoSQL File Feed + Faker Writes | `cosmos`, `data_sources` (`json` + `faker`), `iterations: until_eof`, `upsert_item` | [`11_cosmos_nosql_file_feed_and_faker.yaml`](./cookbook/recipes/06_multi_protocol/11_cosmos_nosql_file_feed_and_faker.yaml) | `Verified` |
+| `6.12` | Apache Solr Search, Facets, JSON Facet & `cursorMark` | `solr`, `select`, `fq`, `fl`, `sort`, `cursor_mark`, `facet_fields`, `json_facet`, `ping` | [`12_solr_search_and_facets.yaml`](./cookbook/recipes/06_multi_protocol/12_solr_search_and_facets.yaml) | `Verified` |
+| `6.13` | Apache Solr File Feed, Faker, Atomic Updates & XML Delete | `solr`, `data_sources` (`json` + `faker`), `soft_commit`, `atomic_update`, XML `/update` | [`13_solr_writes_atomic_and_feed.yaml`](./cookbook/recipes/06_multi_protocol/13_solr_writes_atomic_and_feed.yaml) | `Verified` |
 
 #### gRPC request payload
 
@@ -482,6 +484,8 @@ environments:
 
 The bearer profile supplies the key for request signing. Atlasuri sends the signature in the authorization header.
 For full CRUD, query, patch, transactional batch, and `source: cosmos` data sources, use `protocol: cosmos` (aliases `cosmos_nosql`, `cosmosdb.nosql`). See Recipes 6.10 and 6.11.
+
+For Apache Solr / SolrCloud `/select`, facets, `cursorMark`, JSON/XML `/update`, atomic field updates, multi-node failover, and `source: solr` data sources, use `protocol: solr` (aliases `solrcloud`, `apache_solr`). See Recipes 6.12 and 6.13.
 See [Cosmos DB request signing](https://learn.microsoft.com/en-us/rest/api/cosmos-db/access-control-on-cosmosdb-resources) and [List Databases](https://learn.microsoft.com/en-us/rest/api/cosmos-db/list-databases).
 
 #### Mutual TLS and credential isolation

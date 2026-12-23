@@ -10,8 +10,6 @@
 - [48. Add `config.grpc.preserve_proto_field_names` Option for gRPC JSON Responses](#48-add-configgrpcpreserve_proto_field_names-option-for-grpc-json-responses)
 - [66. Accurate Circuit Breaker Status and VU Display](#66-accurate-circuit-breaker-status-and-vu-display)
 - [67. Full Write & Mutation Support for LDAP, PostgreSQL, and Cassandra](#67-full-write-mutation-support-for-ldap-postgresql-and-cassandra)
-- [68. Azure Cosmos DB NoSQL Protocol Connector (Read & Write)](#68-azure-cosmos-db-nosql-protocol-connector-read-write)
-- [69. Apache Solr Protocol Connector (Read & Write)](#69-apache-solr-protocol-connector-read-write)
 
 ### Partially completed
 
@@ -78,6 +76,8 @@
 - [56. Graceful `SIGTERM` Node Deregistration for Sub-Second Rolling Updates — COMPLETED](#56-graceful-sigterm-node-deregistration-for-sub-second-rolling-updates-completed)
 - [57. Default Worker-Shared `reqwest::Client` Pool for HTTP Steps — COMPLETED](#57-default-worker-shared-reqwestclient-pool-for-http-steps-completed)
 - [58. Configurable PostgreSQL Storage Pool Size (`--db-max-connections` / `ATLASURI_DB_MAX_CONNECTIONS`) — COMPLETED](#58-configurable-postgresql-storage-pool-size---db-max-connections-atlasuri_db_max_connections-completed)
+- [68. Azure Cosmos DB NoSQL Protocol Connector (Read & Write) — COMPLETED](#68-azure-cosmos-db-nosql-protocol-connector-read-write)
+- [69. Apache Solr Protocol Connector (Read & Write) — COMPLETED](#69-apache-solr-protocol-connector-read-write)
 - [60. Unified `ConnectorError` Taxonomy, Cancellable Retry Backoff & Circuit-Breaker Classification (PR 1) — COMPLETED](#60-unified-connectorerror-taxonomy-cancellable-retry-backoff-circuit-breaker-classification-pr-1-completed)
 - [61. `SecretString` Wrapper, `EnforceSecret` Policy & Centralized Redaction Gate (PR 2) — COMPLETED](#61-secretstring-wrapper-enforcesecret-policy-centralized-redaction-gate-pr-2-completed)
 - [62. Shared TLS/OAuth Builders, Typed `PoolKey`, and Bounded Pool Lifecycle (PR 3)](#62-shared-tlsoauth-builders-typed-poolkey-and-bounded-pool-lifecycle-pr-3)
@@ -605,15 +605,21 @@ Update the Atlasuri Admin UI page titles, refresh controls, tabs, tables, health
   - Docs & Cookbook synced: `cookbook/recipes/06_multi_protocol/10_cosmos_nosql_crud_and_query.yaml`, `11_cosmos_nosql_file_feed_and_faker.yaml`, `tests/fixtures/cosmos_input_data.json`, `COOKBOOK.md`, `docs/cookbook/06_multi_protocol_orchestration.md`, `DSL_SPECIFICATION.md` (§3.10, §4, §7.9), `ARCHITECTURE.md`, `README.md`.
 
 ### 69. Apache Solr Protocol Connector (Read & Write)
+- **Status:** **COMPLETED**
 - **Goal:** Add pure-Rust Apache Solr read and write support over `PoolManager`'s shared `reqwest::Client` pool, emitting the uniform `rows` / `row_count` response shape.
-- **Profiles, Pooling & TLS:**
-  - Add `ConnectionProfile` protocol `solr` with `base_url` / multi-node `endpoints` (round-robin/failover HTTP access; SolrCloud routes internally via ZooKeeper without needing a Rust ZK client), `collection`, `AuthProfile` (Basic, Bearer, OAuth), and `TlsProfile` (TLS/mTLS).
-- **Read & Write Operations:**
-  - Reads: `/select` queries supporting `q`, `fq`, `fl`, `sort`, `rows`, `start`, `cursorMark`, and facet extraction (`docs` mapped to uniform `rows`).
-  - Writes: `/update` JSON/XML document add/upsert, atomic field updates (`set`, `add`, `inc`), delete by ID/query, with configurable commit mode: default `softCommit` (or `commitWithin`) for load tests and explicit `commit=true` option for functional tests.
-- **Resilience & Verification:**
-  - Expose `responseHeader.QTime`, `numFound`, `status`, and `rows`; classify `4xx` query/schema errors as `business` and `5xx`/transport errors as `system` (identically for reads and writes).
-  - Add `--probe` (`/admin/ping` or `/admin/info/system`), `noop` mode, `trace_mode` redaction, and live wire tests using a **Podman** Solr / SolrCloud+ZooKeeper cluster.
+- **Completed Implementation:**
+  - `ConnectionProfile` protocol `solr` (aliases `solrcloud`, `apache_solr`) with `base_url` / `endpoint` / multi-node `endpoints`, default `collection`, `headers`, `timeout`, `pool`, `AuthProfile` (Basic, Bearer, OAuth2 client-credentials + single-retry `401` refresh), and `TlsProfile` (TLS/mTLS). Embedded URL passwords are masked, preserved on update, and redacted in `Debug` and traces.
+  - Lock-free `SolrNodeRing` in `PoolManager` providing round-robin routing with temporary unhealthy-node cooldown (default `10s`). Reads fail over on any transport error or HTTP `5xx`; writes fail over only on connect refusal (`is_connect()`) or HTTP `503` (never blindly duplicating post-connect write timeouts).
+  - Read operations (`/select`): `q`, multiple `fq`, `fl`, `sort`, `rows`, `start`, `cursor_mark` (`cursorMark`), `def_type`, `qf`, classic facets (normalized `facet_fields` maps alongside raw `facet_counts`), `json_facet`, and `extra_params`, exposing `status`, `qtime_ms`, `num_found`, `row_count`, `rows`, and `next_cursor_mark`.
+  - Write operations (`/update`): JSON `doc`/`docs`, raw XML (`xml` / `format: xml`), atomic field updates (`set`, `add`, `add_distinct`, `inc`, `remove`, `_version_`), `delete_by_id` (`id`/`ids`), `delete_by_query`, and explicit `commit`, defaulting to `softCommit=true` (overridable via `commit: true`, `commit_within_ms`, or `commit_mode: none`).
+  - Streaming `data_sources` (`source: solr` / `solrcloud`) using `cursorMark` deep paging into temp NDJSON files wrapped in `MappedDataSource` (`iterations: until_eof`), bounded streaming `max_bytes` (`10 MiB` default, `1024..=1 GiB`) / optional `max_rows` guardrails, circuit-breaker classification (`4xx` `business`, `5xx`/transport `system`), `noop` mode, and `validate --probe` (`/{collection}/admin/ping` or `/admin/info/system`).
+  - Admin UI `ProfilesPage.tsx` support for `solr` connection profiles (`base_url`, `endpoints`, `collection`, default headers).
+- **Verification:**
+  - `tests/solr_test.rs`: 5/5 passed (all 6 layers: parser/schema/profiles/masking/noop, `/select` + facets + JSON facets + writes/XML/atomic/delete/commit modes, multi-node failover + cooldown + no duplicate write on timeout, Basic/OAuth2 + 401 refresh + custom CA TLS probe + `max_rows`/`max_bytes` + HTML 502 + secret redaction, circuit breaker + `source: solr` `cursorMark` streaming + `--probe`).
+  - Live Podman Standalone Solr (`docker.io/library/solr:9-slim`): `solr_live_standalone_end_to_end` passed in 0.73s (`--probe`, JSON fixture load preserving `"00123"` & `"Espresso Machine café-日本語"`, facets + JSON facets, atomic `set`/`inc`, XML `/update` + `delete_by_id`, negative `400`, `source: solr` `cursorMark` streaming `until_eof`, 3×3 multi-VU faker random inserts + cleanup).
+  - Live Podman 2-Node SolrCloud + ZooKeeper (`cp-zookeeper:7.6.0` + 2 `solr:9-slim` replicas, `numShards=1&replicationFactor=2`): `solr_live_solrcloud_failover` passed in 3.09s (killed `atlasuri-solr-node1` mid-test; all 6 failover read/write steps succeeded automatically on `atlasuri-solr-node2`; all temp containers/networks cleaned up).
+  - Admin UI: `npm --prefix ui run typecheck && npm --prefix ui test && npm --prefix ui run build` passed (14/14 test files, 50/50 tests).
+  - Docs & Cookbook synced: `tests/fixtures/solr_input_data.json`, `cookbook/recipes/06_multi_protocol/12_solr_search_and_facets.yaml`, `13_solr_writes_atomic_and_feed.yaml`, `COOKBOOK.md`, `docs/cookbook/06_multi_protocol_orchestration.md`, `DSL_SPECIFICATION.md` (§3.2, §3.10, §7.10), `ARCHITECTURE.md`, `README.md`.
 
 ### 70. OLAP Arrow Flight & FlightSQL Connector (Read, Write & Data Source)
 - **Status:** **COMPLETED**

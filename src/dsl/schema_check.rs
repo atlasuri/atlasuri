@@ -264,6 +264,12 @@ fn validate_config(value: &Value, path: &str, out: &mut Vec<UnknownKeyDiagnostic
                 fields::<crate::dsl::dsl_parser::CosmosDefaults>(),
                 o,
             ),
+            "solr" | "solrcloud" => validate_flat_mapping(
+                v,
+                child_path,
+                fields::<crate::dsl::dsl_parser::SolrDefaults>(),
+                o,
+            ),
             "variables" => {}
             _ => {}
         },
@@ -348,6 +354,12 @@ fn validate_step(value: &Value, path: &str, out: &mut Vec<UnknownKeyDiagnostic>)
                 o,
             ),
             "cosmos" | "cosmos_nosql" => validate_cosmos_step(v, child_path, o),
+            "solr" | "solrcloud" => validate_flat_mapping(
+                v,
+                child_path,
+                fields::<crate::dsl::dsl_parser::SolrStepConfig>(),
+                o,
+            ),
             "parallel" => {
                 if let Some(branches) = v.as_sequence() {
                     for (b_idx, branch) in branches.iter().enumerate() {
@@ -428,6 +440,12 @@ fn validate_do_block(value: &Value, path: &str, out: &mut Vec<UnknownKeyDiagnost
                         o,
                     ),
                     "cosmos" | "cosmos_nosql" => validate_cosmos_step(v, child_path, o),
+                    "solr" | "solrcloud" => validate_flat_mapping(
+                        v,
+                        child_path,
+                        fields::<crate::dsl::dsl_parser::SolrStepConfig>(),
+                        o,
+                    ),
                     _ => {}
                 },
             );

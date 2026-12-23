@@ -157,6 +157,7 @@ args = ["mcp", "--transport", "stdio", "--server", "http://127.0.0.1:8080"]
 | `cassandra` | CQL execution and row-count telemetry |
 | `arrow_flight` / `flight_sql` | Pure-Rust OLAP FlightSQL reads/writes, bulk ingest, lossless types, streaming `data_sources` |
 | `cosmos` / `cosmos_nosql` | Pure-Rust Azure Cosmos DB NoSQL CRUD, `patch_item`, `transactional_batch`, parameterized queries, Entra ID, emulator TLS, streaming `data_sources` |
+| `solr` / `solrcloud` | Pure-Rust Apache Solr / SolrCloud `/select`, facets, `cursorMark`, JSON/XML `/update`, atomic updates, multi-node failover, streaming `data_sources` |
 | `kafka` / `eventhub` | Event production and topic observation |
 | `script` (Rhai) | Sandboxed scripting for dynamic payloads and state machines |
 | Step-level `mock` | Static/sequence responses, `$faker.*`, chaos latency & error injection |

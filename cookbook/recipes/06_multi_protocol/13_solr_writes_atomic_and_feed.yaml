@@ -1,0 +1,67 @@
+test: cookbook.solr.writes_atomic_and_feed
+description: |
+  Demonstrates combining a JSON fixture file data source and faker synthetic generator
+  to index documents into Apache Solr with softCommit, apply atomic updates (set/add/inc),
+  send XML /update payloads, and delete by ID in local noop mode.
+
+config:
+  virtual_users: 1
+  iterations: until_eof
+  trace_mode: full
+  mock_strategy: disabled
+  solr:
+    endpoint: solr://noop
+    collection: products
+    commit_mode: soft
+
+data_sources:
+  - name: seed_docs
+    source: json
+    path: tests/fixtures/solr_input_data.json
+    sampling: sequential
+  - name: fake_meta
+    generator: faker
+    fields:
+      trace_id: "${$faker.uuid()}"
+      reviewer: "${$faker.name()}"
+
+scenario:
+  - name: upsert_seed_doc
+    protocol: solr
+    solr:
+      operation: update
+      soft_commit: true
+      doc:
+        id: "${$seed_docs.id}"
+        sku: "${$seed_docs.sku}"
+        title: "${$seed_docs.title}"
+        category: "${$seed_docs.category}"
+        price: "${$seed_docs.price}"
+        stock: "${$seed_docs.stock}"
+        trace_id: "${$fake_meta.trace_id}"
+    validate:
+      - response.status == 200
+
+  - name: atomic_adjust_stock
+    protocol: solr
+    solr:
+      operation: atomic_update
+      id: "${$seed_docs.id}"
+      set:
+        reviewed_by: "${$fake_meta.reviewer}"
+      add:
+        tags: "verified"
+      inc:
+        stock: 1
+    validate:
+      - response.status == 200
+
+  - name: cleanup_xml_delete
+    protocol: solr
+    solr:
+      operation: update
+      format: xml
+      xml: "<delete><id>${$seed_docs.id}</id></delete>"
+      commit: true
+    validate:
+      - response.status == 200

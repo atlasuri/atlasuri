@@ -19,7 +19,7 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::str::FromStr as _;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
@@ -156,6 +156,7 @@ pub struct PoolManager {
     pub resolved_variables: Arc<ResolvedVariables>,
     pub strict_variables: bool,
     pub cosmos_defaults: Option<crate::dsl::dsl_parser::CosmosDefaults>,
+    pub solr_defaults: Option<crate::dsl::dsl_parser::SolrDefaults>,
     pub resolver: Arc<CompositeSecretResolver>,
     pub oauth_cache: Arc<OAuthTokenCache>,
     closed: AtomicBool,
@@ -167,6 +168,7 @@ pub struct PoolManager {
     kafka_clients: SlotMap<Arc<super::kafka_client::KafkaClient>>,
     cassandra_sessions: SlotMap<Arc<scylla::Session>>,
     cosmos_clients: SlotMap<Arc<azure_data_cosmos::CosmosClient>>,
+    solr_rings: RwLock<HashMap<super::connector_common::Fingerprint, Arc<SolrNodeRing>>>,
     flight_tokens: RwLock<
         HashMap<
             super::connector_common::Fingerprint,
@@ -194,6 +196,68 @@ impl GrpcChannelRing {
     fn pick(&self) -> tonic::transport::Channel {
         let idx = self.next.fetch_add(1, Ordering::Relaxed) % self.channels.len();
         self.channels[idx].clone()
+    }
+}
+
+/// Lock-free round-robin ring with per-node cooldown deadlines for multi-node Solr routing.
+#[derive(Debug)]
+pub struct SolrNodeRing {
+    node_count: usize,
+    next: AtomicUsize,
+    unhealthy_until_ms: Vec<AtomicU64>,
+}
+
+impl SolrNodeRing {
+    /// Creates a new ring tracking `node_count` endpoints (clamped to at least 1).
+    #[must_use]
+    pub fn new(node_count: usize) -> Self {
+        let count = node_count.max(1);
+        let unhealthy_until_ms = (0..count).map(|_| AtomicU64::new(0)).collect();
+        Self {
+            node_count: count,
+            next: AtomicUsize::new(0),
+            unhealthy_until_ms,
+        }
+    }
+
+    /// Returns candidate node indices in round-robin order, skipping nodes still in cooldown.
+    ///
+    /// If every node is currently in cooldown, returns all nodes in round-robin order so recovery
+    /// attempts are never blocked.
+    #[must_use]
+    pub fn pick_candidates(&self, now_ms: u64) -> Vec<usize> {
+        let start = self.next.fetch_add(1, Ordering::Relaxed) % self.node_count;
+        let mut healthy = Vec::with_capacity(self.node_count);
+        for offset in 0..self.node_count {
+            let idx = (start + offset) % self.node_count;
+            let until = self.unhealthy_until_ms[idx].load(Ordering::Acquire);
+            if until <= now_ms {
+                healthy.push(idx);
+            }
+        }
+        if healthy.is_empty() {
+            (0..self.node_count)
+                .map(|offset| (start + offset) % self.node_count)
+                .collect()
+        } else {
+            healthy
+        }
+    }
+
+    /// Marks `idx` unhealthy until `now_ms + cooldown_ms`.
+    pub fn mark_unhealthy(&self, idx: usize, now_ms: u64, cooldown_ms: u64) {
+        if let Some(slot) = self.unhealthy_until_ms.get(idx) {
+            slot.store(now_ms.saturating_add(cooldown_ms), Ordering::Release);
+        }
+    }
+
+    /// Clears any unhealthy cooldown on `idx`.
+    pub fn mark_healthy(&self, idx: usize) {
+        if let Some(slot) = self.unhealthy_until_ms.get(idx)
+            && slot.load(Ordering::Acquire) != 0
+        {
+            slot.store(0, Ordering::Release);
+        }
     }
 }
 
@@ -232,6 +296,7 @@ impl PoolManager {
             resolved_variables: Arc::new(ResolvedVariables::default()),
             strict_variables: false,
             cosmos_defaults: None,
+            solr_defaults: None,
             resolver: Arc::new(CompositeSecretResolver::with_defaults()),
             oauth_cache: Arc::new(OAuthTokenCache::new()),
             closed: AtomicBool::new(false),
@@ -243,6 +308,7 @@ impl PoolManager {
             kafka_clients: RwLock::new(HashMap::new()),
             cassandra_sessions: RwLock::new(HashMap::new()),
             cosmos_clients: RwLock::new(HashMap::new()),
+            solr_rings: RwLock::new(HashMap::new()),
             flight_tokens: RwLock::new(HashMap::new()),
         }
     }
@@ -267,6 +333,37 @@ impl PoolManager {
     ) -> Self {
         self.cosmos_defaults = defaults;
         self
+    }
+
+    /// Attaches plan-level Apache Solr defaults (`config.solr`) for `source: solr` data sources.
+    #[must_use]
+    pub fn with_solr_defaults(
+        mut self,
+        defaults: Option<crate::dsl::dsl_parser::SolrDefaults>,
+    ) -> Self {
+        self.solr_defaults = defaults;
+        self
+    }
+
+    /// Returns a shared round-robin/cooldown ring for the given Solr endpoint list.
+    pub fn get_solr_ring(&self, endpoints: &[String]) -> Result<Arc<SolrNodeRing>> {
+        let key = fingerprint(endpoints);
+        if let Some(existing) = self
+            .solr_rings
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+        {
+            return Ok(Arc::clone(existing));
+        }
+        let mut guard = self.solr_rings.write().unwrap_or_else(|e| e.into_inner());
+        anyhow::ensure!(
+            !self.closed.load(Ordering::Acquire),
+            "pool manager is shut down"
+        );
+        Ok(Arc::clone(guard.entry(key).or_insert_with(|| {
+            Arc::new(SolrNodeRing::new(endpoints.len()))
+        })))
     }
 
     /// Resolves effective connection, auth, and TLS profiles for a step.
@@ -1184,6 +1281,10 @@ impl PoolManager {
         self.closed.store(true, Ordering::Release);
         self.oauth_cache.clear();
         self.flight_tokens
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.solr_rings
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .clear();

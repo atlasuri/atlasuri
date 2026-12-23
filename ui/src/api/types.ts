@@ -530,7 +530,8 @@ export type ConnectionProtocol =
   | 'eventhub'
   | 'cassandra'
   | 'arrow_flight'
-  | 'cosmos';
+  | 'cosmos'
+  | 'solr';
 
 export interface PoolConfig {
   max_connections?: number | null;
@@ -579,6 +580,8 @@ export interface ConnectionProfileView {
   container?: string | null;
   region?: string | null;
   preferred_regions?: string[] | null;
+  endpoints?: string[] | null;
+  collection?: string | null;
 }
 
 export type TestCaseStatus = 'draft' | 'active' | 'archived';

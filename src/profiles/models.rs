@@ -1190,6 +1190,8 @@ pub enum ConnectionProtocol {
     ArrowFlight,
     #[serde(alias = "cosmos_nosql", alias = "cosmosdb.nosql")]
     Cosmos,
+    #[serde(alias = "solrcloud", alias = "apache_solr")]
+    Solr,
 }
 
 impl ConnectionProtocol {
@@ -1206,6 +1208,7 @@ impl ConnectionProtocol {
             Self::Cassandra => "cassandra",
             Self::ArrowFlight => "arrow_flight",
             Self::Cosmos => "cosmos",
+            Self::Solr => "solr",
         }
     }
 }
@@ -1281,6 +1284,12 @@ pub struct ConnectionProfile {
     pub region: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferred_regions: Option<Vec<String>>,
+
+    // Apache Solr fields
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoints: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection: Option<String>,
 }
 
 impl fmt::Debug for ConnectionProfile {
@@ -1317,6 +1326,19 @@ impl fmt::Debug for ConnectionProfile {
             .url
             .as_deref()
             .map(crate::profiles::secret_value::redact_url_credentials);
+        let redacted_base_url = self
+            .base_url
+            .as_deref()
+            .map(crate::profiles::secret_value::redact_url_credentials);
+        let redacted_endpoint = self
+            .endpoint
+            .as_deref()
+            .map(crate::profiles::secret_value::redact_url_credentials);
+        let redacted_endpoints: Option<Vec<String>> = self.endpoints.as_ref().map(|eps| {
+            eps.iter()
+                .map(|u| crate::profiles::secret_value::redact_url_credentials(u))
+                .collect()
+        });
 
         f.debug_struct("ConnectionProfile")
             .field("protocol", &self.protocol)
@@ -1325,10 +1347,10 @@ impl fmt::Debug for ConnectionProfile {
             .field("tls_profile", &self.tls_profile)
             .field("tls", &self.tls)
             .field("pool", &self.pool)
-            .field("base_url", &self.base_url)
+            .field("base_url", &redacted_base_url)
             .field("headers", &redacted_headers)
             .field("timeout", &self.timeout)
-            .field("endpoint", &self.endpoint)
+            .field("endpoint", &redacted_endpoint)
             .field("metadata", &redacted_metadata)
             .field("url", &redacted_url)
             .field("host", &self.host)
@@ -1344,6 +1366,8 @@ impl fmt::Debug for ConnectionProfile {
             .field("container", &self.container)
             .field("region", &self.region)
             .field("preferred_regions", &self.preferred_regions)
+            .field("endpoints", &redacted_endpoints)
+            .field("collection", &self.collection)
             .finish_non_exhaustive()
     }
 }
@@ -1497,6 +1521,43 @@ impl ConnectionProfile {
                     }
                 }
             }
+            ConnectionProtocol::Solr => {
+                let base = self.base_url.as_deref().map(str::trim).unwrap_or("");
+                let ep = self.endpoint.as_deref().map(str::trim).unwrap_or("");
+                let has_endpoints = if let Some(eps) = &self.endpoints {
+                    if eps.is_empty() {
+                        return Err(ProfileError::Validation(
+                            "solr connection 'endpoints' must not be empty when specified"
+                                .to_string(),
+                        ));
+                    }
+                    for item in eps {
+                        let trimmed = item.trim();
+                        if trimmed.is_empty() {
+                            return Err(ProfileError::Validation(
+                                "solr connection 'endpoints' must not contain blank entries"
+                                    .to_string(),
+                            ));
+                        }
+                        validate_http_url("endpoints", trimmed)?;
+                    }
+                    true
+                } else {
+                    false
+                };
+                if base.is_empty() && ep.is_empty() && !has_endpoints {
+                    return Err(ProfileError::Validation(
+                        "solr connection requires 'base_url', 'endpoint', or 'endpoints'"
+                            .to_string(),
+                    ));
+                }
+                if !base.is_empty() {
+                    validate_http_url("base_url", base)?;
+                }
+                if !ep.is_empty() {
+                    validate_http_url("endpoint", ep)?;
+                }
+            }
         }
 
         Ok(())
@@ -1542,6 +1603,33 @@ impl ConnectionProfile {
             *url = parsed.to_string();
             has_secret = true;
         }
+        if let Some(base_url) = &mut copy.base_url
+            && let Ok(mut parsed) = url::Url::parse(base_url)
+            && parsed.password().is_some()
+        {
+            let _ = parsed.set_password(Some(REDACTED_SENTINEL));
+            *base_url = parsed.to_string();
+            has_secret = true;
+        }
+        if let Some(endpoint) = &mut copy.endpoint
+            && let Ok(mut parsed) = url::Url::parse(endpoint)
+            && parsed.password().is_some()
+        {
+            let _ = parsed.set_password(Some(REDACTED_SENTINEL));
+            *endpoint = parsed.to_string();
+            has_secret = true;
+        }
+        if let Some(endpoints) = &mut copy.endpoints {
+            for ep in endpoints.iter_mut() {
+                if let Ok(mut parsed) = url::Url::parse(ep)
+                    && parsed.password().is_some()
+                {
+                    let _ = parsed.set_password(Some(REDACTED_SENTINEL));
+                    *ep = parsed.to_string();
+                    has_secret = true;
+                }
+            }
+        }
 
         (copy, has_secret)
     }
@@ -1585,6 +1673,42 @@ impl ConnectionProfile {
         {
             let _ = parsed_in.set_password(Some(old_pw));
             *in_url = parsed_in.to_string();
+        }
+        if let (Some(in_url), Some(ex_url)) = (&mut self.base_url, &existing.base_url)
+            && let (Ok(mut parsed_in), Ok(parsed_ex)) =
+                (url::Url::parse(in_url), url::Url::parse(ex_url))
+            && parsed_in
+                .password()
+                .is_some_and(|p| p == REDACTED_SENTINEL || p == "%5BREDACTED%5D")
+            && let Some(old_pw) = parsed_ex.password()
+        {
+            let _ = parsed_in.set_password(Some(old_pw));
+            *in_url = parsed_in.to_string();
+        }
+        if let (Some(in_url), Some(ex_url)) = (&mut self.endpoint, &existing.endpoint)
+            && let (Ok(mut parsed_in), Ok(parsed_ex)) =
+                (url::Url::parse(in_url), url::Url::parse(ex_url))
+            && parsed_in
+                .password()
+                .is_some_and(|p| p == REDACTED_SENTINEL || p == "%5BREDACTED%5D")
+            && let Some(old_pw) = parsed_ex.password()
+        {
+            let _ = parsed_in.set_password(Some(old_pw));
+            *in_url = parsed_in.to_string();
+        }
+        if let (Some(in_eps), Some(ex_eps)) = (&mut self.endpoints, &existing.endpoints) {
+            for (in_ep, ex_ep) in in_eps.iter_mut().zip(ex_eps.iter()) {
+                if let (Ok(mut parsed_in), Ok(parsed_ex)) =
+                    (url::Url::parse(in_ep), url::Url::parse(ex_ep))
+                    && parsed_in
+                        .password()
+                        .is_some_and(|p| p == REDACTED_SENTINEL || p == "%5BREDACTED%5D")
+                    && let Some(old_pw) = parsed_ex.password()
+                {
+                    let _ = parsed_in.set_password(Some(old_pw));
+                    *in_ep = parsed_in.to_string();
+                }
+            }
         }
     }
 }

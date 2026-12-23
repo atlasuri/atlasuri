@@ -119,12 +119,14 @@ impl Compiler {
                                     | "flight_sql"
                                     | "cosmos"
                                     | "cosmos_nosql"
+                                    | "solr"
+                                    | "solrcloud"
                             )
                         })
                 });
             if !has_finite_source {
                 bail!(
-                    "config.iterations 'until_eof' requires at least one finite data_sources entry ('csv', 'json', 'database', 'postgres', 'arrow_flight', 'flight_sql', 'cosmos', or 'cosmos_nosql')"
+                    "config.iterations 'until_eof' requires at least one finite data_sources entry ('csv', 'json', 'database', 'postgres', 'arrow_flight', 'flight_sql', 'cosmos', 'cosmos_nosql', 'solr', or 'solrcloud')"
                 );
             }
         }
@@ -338,6 +340,7 @@ impl Compiler {
         let ldap = plan.config.as_ref().and_then(|c| c.ldap.clone());
         let arrow_flight = plan.config.as_ref().and_then(|c| c.arrow_flight.clone());
         let cosmos = plan.config.as_ref().and_then(|c| c.cosmos.clone());
+        let solr = plan.config.as_ref().and_then(|c| c.solr.clone());
         let think_time = plan.config.as_ref().and_then(|c| c.think_time.clone());
         validate_think_time(think_time.as_deref(), "config.think_time")?;
 
@@ -363,6 +366,7 @@ impl Compiler {
             ldap,
             arrow_flight,
             cosmos,
+            solr,
         };
 
         // Check for duplicate step names first
@@ -1154,6 +1158,45 @@ pub fn validate_profile_references_with_vars(
                 );
             }
         }
+        if matches!(src_lower.as_deref(), Some("solr" | "solrcloud"))
+            && let Some(conn_raw) = ds.connection.as_deref()
+            && crate::engine::pool::looks_like_profile_name(conn_raw)
+        {
+            let conn = ensure_connection_exists(
+                registry,
+                env,
+                conn_raw,
+                &format!("data_sources.{}.connection", ds.name),
+                vars,
+                strict,
+            )?;
+            if conn.spec.protocol != crate::profiles::ConnectionProtocol::Solr {
+                bail!(
+                    "data_sources.{}.connection '{}' uses protocol '{}', expected 'solr'",
+                    ds.name,
+                    conn_raw,
+                    conn.spec.protocol.as_str()
+                );
+            }
+            let has_collection = ds
+                .collection
+                .as_deref()
+                .or(conn.spec.collection.as_deref())
+                .or_else(|| {
+                    plan.config
+                        .solr
+                        .as_ref()
+                        .and_then(|s| s.collection.as_deref())
+                })
+                .is_some_and(|s| !s.trim().is_empty());
+            if !has_collection {
+                bail!(
+                    "data_sources.{} (source: solr) requires 'collection' on the data source, connection profile '{}', or config.solr",
+                    ds.name,
+                    conn_raw
+                );
+            }
+        }
     }
 
     for task in &plan.tasks {
@@ -1275,6 +1318,19 @@ pub fn scrub_plan_for_storage(plan: &ExecutionPlan, secret_values: &[String]) ->
             && !crate::profiles::is_secret_reference(key)
         {
             *key = "[REDACTED]".to_string();
+        }
+    }
+    if let Some(solr) = &mut sanitized.config.solr {
+        if let Some(base) = &mut solr.base_url {
+            *base = redact_text_secrets(base, secret_values);
+        }
+        if let Some(ep) = &mut solr.endpoint {
+            *ep = redact_text_secrets(ep, secret_values);
+        }
+        if let Some(eps) = &mut solr.endpoints {
+            for ep in eps.iter_mut() {
+                *ep = redact_text_secrets(ep, secret_values);
+            }
         }
     }
     if let Some(cosmos) = &mut sanitized.config.cosmos {
@@ -1420,6 +1476,54 @@ fn scrub_step_for_storage(step: &mut crate::dsl::dsl_parser::Step, secret_values
                     scrub_yaml_value_for_storage(val, secret_values);
                 }
             }
+        }
+    }
+    if let Some(solr) = &mut step.solr {
+        if let Some(q) = &mut solr.q {
+            *q = redact_text_secrets(q, secret_values);
+        }
+        if let Some(fqs) = &mut solr.fq {
+            for fq in fqs.iter_mut() {
+                *fq = redact_text_secrets(fq, secret_values);
+            }
+        }
+        if let Some(dq) = &mut solr.delete_query {
+            *dq = redact_text_secrets(dq, secret_values);
+        }
+        if let Some(xml) = &mut solr.xml {
+            *xml = redact_text_secrets(xml, secret_values);
+        }
+        if let Some(doc) = &mut solr.doc {
+            scrub_yaml_value_for_storage(doc, secret_values);
+        }
+        if let Some(docs) = &mut solr.docs {
+            for doc in docs.iter_mut() {
+                scrub_yaml_value_for_storage(doc, secret_values);
+            }
+        }
+        if let Some(jf) = &mut solr.json_facet {
+            scrub_yaml_value_for_storage(jf, secret_values);
+        }
+        for map in [
+            &mut solr.set,
+            &mut solr.add,
+            &mut solr.add_distinct,
+            &mut solr.inc,
+            &mut solr.remove,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for (k, v) in map.iter_mut() {
+                if crate::profiles::is_sensitive_key_name(k) {
+                    *v = serde_yaml::Value::String("[REDACTED]".to_string());
+                } else {
+                    scrub_yaml_value_for_storage(v, secret_values);
+                }
+            }
+        }
+        if let Some(extra) = &mut solr.extra_params {
+            scrub_string_map_for_storage(extra, secret_values);
         }
     }
     if let Some(body) = &mut step.body {
@@ -1912,6 +2016,7 @@ mod tests {
             ldap: None,
             flight: None,
             cosmos: None,
+            solr: None,
             connection: None,
             query: None,
             r#async: None,

@@ -152,6 +152,7 @@ fn make_http_step(name: &str, endpoint: &str, isolated_client: Option<bool>) -> 
         ldap: None,
         flight: None,
         cosmos: None,
+        solr: None,
         connection: None,
         query: None,
         r#async: None,

@@ -72,6 +72,11 @@ pub fn classify_failure(
             }
             _ => FailureClass::Business,
         },
+        // Apache Solr: 5xx or 0 (transport) are system; 4xx query/schema errors are business
+        "solr" | "solrcloud" | "apache_solr" => match status_code {
+            Some(code) if code >= 500 || code == 0 => FailureClass::System,
+            _ => FailureClass::Business,
+        },
         _ => FailureClass::Business,
     }
 }

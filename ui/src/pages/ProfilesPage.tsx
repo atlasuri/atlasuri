@@ -140,6 +140,8 @@ export function ProfilesPage() {
   const [connNodes, setConnNodes] = React.useState('');
   const [connKeyspace, setConnKeyspace] = React.useState('');
   const [connContainer, setConnContainer] = React.useState('');
+  const [connEndpoints, setConnEndpoints] = React.useState('');
+  const [connCollection, setConnCollection] = React.useState('');
   const [connRegion, setConnRegion] = React.useState('');
   const [connConnectionString, setConnConnectionString] = React.useState('');
   const [connProto, setConnProto] = React.useState('');
@@ -327,6 +329,8 @@ export function ProfilesPage() {
     setConnNodes('');
     setConnKeyspace('');
     setConnContainer('');
+    setConnEndpoints('');
+    setConnCollection('');
     setConnRegion('');
     setConnConnectionString('');
     setConnProto('');
@@ -361,6 +365,8 @@ export function ProfilesPage() {
     setConnNodes((item.nodes ?? []).join(', '));
     setConnKeyspace(item.keyspace ?? '');
     setConnContainer(item.container ?? '');
+    setConnEndpoints((item.endpoints ?? []).join(', '));
+    setConnCollection(item.collection ?? '');
     setConnRegion(item.region ?? '');
     setConnConnectionString('');
     setConnProto(
@@ -460,6 +466,23 @@ export function ProfilesPage() {
         if (connDatabase.trim()) payload.database = connDatabase.trim();
         if (connContainer.trim()) payload.container = connContainer.trim();
         if (connRegion.trim()) payload.region = connRegion.trim();
+      } else if (connProtocol === 'solr') {
+        const eps = connEndpoints
+          .split(/[,\n]/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (eps.length > 0) {
+          payload.endpoints = eps;
+        }
+        if (connBaseUrl.trim()) {
+          payload.base_url = connBaseUrl.trim();
+        }
+        if (connCollection.trim()) {
+          payload.collection = connCollection.trim();
+        }
+        if (connHeadersJson.trim()) {
+          payload.headers = JSON.parse(connHeadersJson) as Record<string, string>;
+        }
       }
 
       if (editingConn) {
@@ -987,6 +1010,7 @@ export function ProfilesPage() {
                         (conn.host ? `${conn.host}:${conn.port ?? 5432}` : null) ??
                         conn.brokers?.join(', ') ??
                         conn.nodes?.join(', ') ??
+                        conn.endpoints?.join(', ') ??
                         '-';
                       return (
                         <TableRow key={conn.name}>
@@ -1411,6 +1435,7 @@ export function ProfilesPage() {
                     <SelectItem value="cassandra">cassandra</SelectItem>
                     <SelectItem value="arrow_flight">arrow_flight</SelectItem>
                     <SelectItem value="cosmos">cosmos</SelectItem>
+                    <SelectItem value="solr">solr</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -1522,6 +1547,50 @@ export function ProfilesPage() {
                     placeholder="Region (Central US)"
                     value={connRegion}
                     onChange={(e) => setConnRegion(e.target.value)}
+                  />
+                </div>
+              </div>
+            )}
+
+            {connProtocol === 'solr' && (
+              <div className="space-y-2">
+                <div className="space-y-1">
+                  <label className="text-xs font-medium">Base URL (single node)</label>
+                  <Input
+                    aria-label="Solr Base URL"
+                    value={connBaseUrl}
+                    onChange={(e) => setConnBaseUrl(e.target.value)}
+                    placeholder="http://127.0.0.1:8983/solr"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-medium">
+                    Endpoints (comma or newline separated for multi-node / SolrCloud)
+                  </label>
+                  <textarea
+                    aria-label="Solr Endpoints"
+                    className="w-full min-h-14 rounded-md border border-input bg-background px-3 py-2 text-xs font-mono"
+                    value={connEndpoints}
+                    onChange={(e) => setConnEndpoints(e.target.value)}
+                    placeholder="http://solr-1:8983/solr, http://solr-2:8983/solr"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-medium">Default Collection / Core</label>
+                  <Input
+                    aria-label="Solr Collection"
+                    value={connCollection}
+                    onChange={(e) => setConnCollection(e.target.value)}
+                    placeholder="products"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-medium">Default Headers (JSON)</label>
+                  <textarea
+                    className="w-full min-h-14 rounded-md border border-input bg-background px-3 py-2 text-xs font-mono"
+                    value={connHeadersJson}
+                    onChange={(e) => setConnHeadersJson(e.target.value)}
+                    placeholder='{"X-Client": "atlasuri"}'
                   />
                 </div>
               </div>

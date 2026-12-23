@@ -18,6 +18,7 @@ use crate::engine::protocol::{
     CassandraExecutor, GrpcExecutor, HttpExecutor, KafkaExecutor, PostgresExecutor,
     ProtocolExecutor, ProtocolResponse, ScriptExecutor, build_url_with_params,
 };
+use crate::engine::solr::SolrExecutor;
 use crate::engine::state::{
     CompiledIterations, ExecutionPlan, ExecutionTask, PollObservedState, PollTerminationLimit,
     PollTimeoutDiagnostic, StepRequestTrace, StepResponseTrace, StepResult, StepStatus,
@@ -534,6 +535,7 @@ impl VuWorker {
         context.ldap_defaults = self.plan.config.ldap.clone();
         context.flight_defaults = self.plan.config.arrow_flight.clone();
         context.cosmos_defaults = self.plan.config.cosmos.clone();
+        context.solr_defaults = self.plan.config.solr.clone();
         context.profile_defaults = PlanProfileDefaults {
             env: self.plan.config.env.clone(),
             connection: self.plan.config.connection.clone(),
@@ -1474,6 +1476,7 @@ impl VuWorker {
                     "grpc" => GrpcExecutor.execute(step_def, ctx).await,
                     "arrow_flight" => ArrowFlightExecutor.execute(step_def, ctx).await,
                     "cosmos" => CosmosExecutor.execute(step_def, ctx).await,
+                    "solr" => SolrExecutor.execute(step_def, ctx).await,
                     "ldap" => LdapExecutor.execute(step_def, ctx).await,
                     "postgres" => PostgresExecutor.execute(step_def, ctx).await,
                     "cassandra" => CassandraExecutor.execute(step_def, ctx).await,
@@ -2687,6 +2690,7 @@ fn static_protocol_label(protocol: &str) -> &'static str {
         "grpc" => "grpc",
         "arrow_flight" | "flight_sql" => "arrow_flight",
         "cosmos" | "cosmos_nosql" | "cosmosdb.nosql" => "cosmos",
+        "solr" | "solrcloud" | "apache_solr" => "solr",
         "ldap" => "ldap",
         "postgres" => "postgres",
         "cassandra" => "cassandra",
@@ -2878,6 +2882,88 @@ fn validate_step_strict_variables(
                 "cosmos.parameters",
                 &empty_extras,
             ));
+        }
+    }
+    if let Some(solr) = &step_def.solr {
+        for (field, val) in [
+            ("solr.operation", solr.operation.as_deref()),
+            ("solr.collection", solr.collection.as_deref()),
+            ("solr.handler", solr.handler.as_deref()),
+            ("solr.q", solr.q.as_deref()),
+            ("solr.sort", solr.sort.as_deref()),
+            ("solr.cursor_mark", solr.cursor_mark.as_deref()),
+            ("solr.def_type", solr.def_type.as_deref()),
+            ("solr.qf", solr.qf.as_deref()),
+            ("solr.xml", solr.xml.as_deref()),
+            ("solr.id", solr.id.as_deref()),
+            ("solr.id_field", solr.id_field.as_deref()),
+            ("solr.delete_query", solr.delete_query.as_deref()),
+        ] {
+            if let Some(s) = val {
+                push_str_findings(ctx, field.to_string(), s, &empty_extras, &mut findings);
+            }
+        }
+        for (label, list_opt) in [
+            ("solr.fq", solr.fq.as_deref()),
+            ("solr.fl", solr.fl.as_deref()),
+            ("solr.ids", solr.ids.as_deref()),
+            ("solr.facet_fields", solr.facet_fields.as_deref()),
+            ("solr.facet_queries", solr.facet_queries.as_deref()),
+        ] {
+            if let Some(list) = list_opt {
+                for (idx, item) in list.iter().enumerate() {
+                    push_str_findings(
+                        ctx,
+                        format!("{label}[{idx}]"),
+                        item,
+                        &empty_extras,
+                        &mut findings,
+                    );
+                }
+            }
+        }
+        if let Some(doc) = &solr.doc
+            && let Ok(doc_json) = serde_json::to_value(doc)
+        {
+            findings.extend(ctx.find_unresolved_in_json(&doc_json, "solr.doc", &empty_extras));
+        }
+        if let Some(docs) = &solr.docs
+            && let Ok(docs_json) = serde_json::to_value(docs)
+        {
+            findings.extend(ctx.find_unresolved_in_json(&docs_json, "solr.docs", &empty_extras));
+        }
+        if let Some(jf) = &solr.json_facet
+            && let Ok(jf_json) = serde_json::to_value(jf)
+        {
+            findings.extend(ctx.find_unresolved_in_json(
+                &jf_json,
+                "solr.json_facet",
+                &empty_extras,
+            ));
+        }
+        for (label, map_opt) in [
+            ("solr.set", solr.set.as_ref()),
+            ("solr.add", solr.add.as_ref()),
+            ("solr.add_distinct", solr.add_distinct.as_ref()),
+            ("solr.inc", solr.inc.as_ref()),
+            ("solr.remove", solr.remove.as_ref()),
+        ] {
+            if let Some(map) = map_opt
+                && let Ok(map_json) = serde_json::to_value(map)
+            {
+                findings.extend(ctx.find_unresolved_in_json(&map_json, label, &empty_extras));
+            }
+        }
+        if let Some(extra) = &solr.extra_params {
+            for (k, v) in extra {
+                push_str_findings(
+                    ctx,
+                    format!("solr.extra_params.{k}"),
+                    v,
+                    &empty_extras,
+                    &mut findings,
+                );
+            }
         }
     }
 
@@ -3451,6 +3537,28 @@ fn build_request_trace(
             Some(e) => Some(format!("{} ({})", e, op)),
             None => Some(op),
         }
+    } else if protocol == "solr" {
+        let ep = step_def
+            .connection
+            .as_deref()
+            .or(step_def.endpoint.as_deref())
+            .or_else(|| {
+                ctx.solr_defaults
+                    .as_ref()
+                    .and_then(|s| s.base_url.as_deref().or(s.endpoint.as_deref()))
+            })
+            .map(|s| crate::profiles::redact_text_secrets(&ctx.interpolate(s), &ctx.secret_values));
+        let op = step_def
+            .solr
+            .as_ref()
+            .and_then(|s| s.operation.as_deref())
+            .or(step_def.method.as_deref())
+            .map(|s| ctx.interpolate(s))
+            .unwrap_or_else(|| "select".to_string());
+        match ep {
+            Some(e) => Some(format!("{} ({})", e, op)),
+            None => Some(op),
+        }
     } else {
         step_def
             .endpoint
@@ -3604,6 +3712,7 @@ pub(crate) fn inline_step(inline: &crate::dsl::dsl_parser::InlineStepBody, name:
         ldap: inline.ldap.clone(),
         flight: inline.flight.clone(),
         cosmos: inline.cosmos.clone(),
+        solr: inline.solr.clone(),
         connection: inline.connection.clone(),
         think_time: inline.think_time.clone(),
         ..Default::default()
@@ -3619,6 +3728,9 @@ pub(crate) fn resolve_protocol_name<'a>(raw: &'a str, step: &Step) -> &'a str {
     }
     if matches!(raw, "cosmos_nosql" | "cosmosdb.nosql") {
         return "cosmos";
+    }
+    if matches!(raw, "solrcloud" | "apache_solr") {
+        return "solr";
     }
     if raw == "ldaps" {
         return "ldap";

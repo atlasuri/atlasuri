@@ -406,6 +406,8 @@ mod tests {
             container: None,
             region: None,
             preferred_regions: None,
+            endpoints: None,
+            collection: None,
         };
         assert!(matches!(
             store.create_connection(Some("dev"), "orders", invalid_conn),
@@ -442,6 +444,8 @@ mod tests {
             container: None,
             region: None,
             preferred_regions: None,
+            endpoints: None,
+            collection: None,
         };
         store
             .create_connection(Some("dev"), "orders", valid_conn.clone())

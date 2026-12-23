@@ -1304,6 +1304,7 @@ mod tests {
             ldap: None,
             flight: None,
             cosmos: None,
+            solr: None,
             connection: None,
             query: None,
             r#async: None,

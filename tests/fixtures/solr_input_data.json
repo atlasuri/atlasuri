@@ -1,0 +1,29 @@
+[
+  {
+    "id": "solr-001",
+    "sku": "00123",
+    "title": "Espresso Machine café-日本語",
+    "category": "kitchen",
+    "price": 249.95,
+    "stock": 14,
+    "tags": ["coffee", "espresso", "featured"]
+  },
+  {
+    "id": "solr-002",
+    "sku": "00456",
+    "title": "Ceramic Pour-Over Kettle",
+    "category": "kitchen",
+    "price": 54.5,
+    "stock": 40,
+    "tags": ["coffee", "kettle"]
+  },
+  {
+    "id": "solr-003",
+    "sku": "00789",
+    "title": "Wireless Mechanical Keyboard",
+    "category": "electronics",
+    "price": 129.0,
+    "stock": 22,
+    "tags": ["keyboard", "usb-c", "featured"]
+  }
+]

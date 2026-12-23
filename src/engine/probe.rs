@@ -119,6 +119,20 @@ fn collect(step: &Step, strategy: &str, out: &mut Vec<Target>) {
     {
         return;
     }
+    if protocol == "solr"
+        && (step
+            .endpoint
+            .as_deref()
+            .is_some_and(super::solr::is_noop_endpoint)
+            || step
+                .solr
+                .as_ref()
+                .and_then(|s| s.operation.as_deref())
+                .or(step.method.as_deref())
+                .is_some_and(|op| op.eq_ignore_ascii_case("noop")))
+    {
+        return;
+    }
     out.push(Target {
         step: step.clone(),
         protocol: protocol.into(),
@@ -180,6 +194,27 @@ fn targets(plan: &ExecutionPlan) -> Vec<Target> {
                     cosmos: Some(crate::dsl::dsl_parser::CosmosStepConfig {
                         database: ds.database.clone(),
                         container: ds.container.clone(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            });
+        }
+        if ds
+            .source
+            .as_deref()
+            .is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "solr" | "solrcloud"))
+        {
+            out.push(Target {
+                protocol: "solr".into(),
+                source: true,
+                step: Step {
+                    name: format!("data_sources.{}", ds.name),
+                    connection: ds.connection.clone(),
+                    auth_profile: ds.auth_profile.clone(),
+                    tls_profile: ds.tls_profile.clone(),
+                    solr: Some(crate::dsl::dsl_parser::SolrStepConfig {
+                        collection: ds.collection.clone(),
                         ..Default::default()
                     }),
                     ..Default::default()
@@ -253,6 +288,12 @@ fn label(step: &Step, ctx: &VuContext) -> String {
             Some("cosmos" | "cosmos_nosql" | "cosmosdb.nosql") => {
                 ctx.cosmos_defaults.as_ref()?.endpoint.as_deref()
             }
+            Some("solr" | "solrcloud" | "apache_solr") => ctx
+                .solr_defaults
+                .as_ref()?
+                .base_url
+                .as_deref()
+                .or_else(|| ctx.solr_defaults.as_ref()?.endpoint.as_deref()),
             _ => None,
         });
     if let Some(raw) = value.filter(|v| !v.contains("${") && !v.contains("{{")) {
@@ -361,6 +402,9 @@ impl Target {
                 ));
             }
             "cosmos" | "cosmosdb.nosql" => return super::cosmos_probe::check(step, ctx).await,
+            "solr" | "solrcloud" | "apache_solr" => {
+                return super::solr::probe_solr_step(step, ctx).await;
+            }
             "grpc" => grpc_check(step, ctx).await?,
             "arrow_flight" => {
                 let conn_cfg = super::arrow_flight::FlightClientConfig::open_for_step(step, ctx)
@@ -557,6 +601,7 @@ async fn run_probes(
     ctx.ldap_defaults = cfg.ldap;
     ctx.flight_defaults = cfg.arrow_flight;
     ctx.cosmos_defaults = cfg.cosmos;
+    ctx.solr_defaults = cfg.solr;
     ctx.profile_defaults = PlanProfileDefaults {
         env: cfg.env.clone(),
         connection: cfg.connection,

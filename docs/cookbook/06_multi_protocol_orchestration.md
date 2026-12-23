@@ -193,6 +193,22 @@ Demonstrates pairing a finite JSON input file (`tests/fixtures/cosmos_input_data
 
 ---
 
+## Layer 11 — Apache Solr & SolrCloud
+
+### Recipe 6.12: Apache Solr Search, Facets, and `cursorMark`
+- **Status:** `Verified`
+- **Recipe File:** [`12_solr_search_and_facets.yaml`](../../cookbook/recipes/06_multi_protocol/12_solr_search_and_facets.yaml)
+
+Demonstrates `config.solr` defaults (`endpoint: solr://noop`, `collection`, `max_bytes`), `ping`, `/select` with `q`, `fq`, `fl`, `sort`, classic faceting (`facet_fields`, `facet_mincount`), `json_facet`, and `cursorMark` deep paging.
+
+### Recipe 6.13: Apache Solr File Feed, Faker, Atomic Updates, and XML Delete
+- **Status:** `Verified`
+- **Recipe File:** [`13_solr_writes_atomic_and_feed.yaml`](../../cookbook/recipes/06_multi_protocol/13_solr_writes_atomic_and_feed.yaml)
+
+Demonstrates pairing `tests/fixtures/solr_input_data.json` with a `faker` synthetic generator under `iterations: until_eof` to index documents (`soft_commit`), apply atomic field updates (`set`, `add`, `inc`), and send raw XML `/update` deletes with explicit `commit: true`.
+
+---
+
 ## Fail-Loud Protocol Guardrails & Pitfalls
 
 Verified by `cookbook_chapter_06_protocol_guardrails` in [`tests/cookbook_test.rs`](../../tests/cookbook_test.rs):

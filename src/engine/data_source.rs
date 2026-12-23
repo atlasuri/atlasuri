@@ -185,6 +185,8 @@ pub fn effective_exhaustion_policy(
                     | "flight_sql"
                     | "cosmos"
                     | "cosmos_nosql"
+                    | "solr"
+                    | "solrcloud"
             )
         });
 
@@ -327,9 +329,24 @@ pub fn validate_data_sources(defs: &[DataSource]) -> Result<()> {
                         );
                     }
                 }
+                "solr" | "solrcloud" => {
+                    if ds
+                        .connection
+                        .as_deref()
+                        .map(str::trim)
+                        .unwrap_or("")
+                        .is_empty()
+                    {
+                        bail!(
+                            "Data source '{}' (source: {}) requires 'connection'",
+                            name,
+                            src_kind
+                        );
+                    }
+                }
                 other => {
                     bail!(
-                        "Unsupported data_source '{}' source type '{}': expected 'csv', 'json', 'database', 'postgres', 'arrow_flight', 'flight_sql', 'cosmos', or 'cosmos_nosql'",
+                        "Unsupported data_source '{}' source type '{}': expected 'csv', 'json', 'database', 'postgres', 'arrow_flight', 'flight_sql', 'cosmos', 'cosmos_nosql', 'solr', or 'solrcloud'",
                         name,
                         other
                     );
@@ -1123,6 +1140,93 @@ impl DataSourceRegistry {
                         drop(writer);
                         if rows_streamed == 0 {
                             bail!("cosmos data_source '{}' returned 0 rows", name);
+                        }
+                        let temp_arc = Arc::new(temp);
+                        let temp_path = temp_arc.path().to_path_buf();
+                        let csv_opts = CsvParseOptions::default();
+                        let sample_size = ds.sample_size;
+                        let schedule =
+                            tokio::task::spawn_blocking(move || -> Result<MappedSchedule> {
+                                let mapped = MappedDataSource::open_with_options(
+                                    &temp_path, "json", csv_opts,
+                                )?;
+                                MappedSchedule::new(
+                                    Arc::new(mapped),
+                                    sampling,
+                                    sample_size,
+                                    effective_max_uses,
+                                    source_seed,
+                                )
+                            })
+                            .await
+                            .map_err(|e| anyhow!("MappedDataSource open task panicked: {e}"))??;
+                        sources.push((
+                            name,
+                            DataSourceKind::Mapped(LocalMappedSource {
+                                schedule: Arc::new(schedule),
+                                cursor: AtomicU64::new(0),
+                                on_exhausted,
+                                _temp_file: Some(temp_arc),
+                            }),
+                        ));
+                    }
+                    "solr" | "solrcloud" => {
+                        let raw_conn = ds.connection.as_deref().unwrap_or("");
+                        let raw_query = ds.query.as_deref().unwrap_or("*:*");
+                        let conn = interpolate_data_source_config_field(
+                            &env_ctx,
+                            &name,
+                            "connection",
+                            raw_conn,
+                            strict_variables,
+                        )?;
+                        let query = interpolate_data_source_config_field(
+                            &env_ctx,
+                            &name,
+                            "query",
+                            raw_query,
+                            strict_variables,
+                        )?;
+                        let pm = pool_manager.ok_or_else(|| {
+                            anyhow!(
+                                "solr data_source '{}' requires a PoolManager to resolve connections/TLS/auth",
+                                name
+                            )
+                        })?;
+                        let temp = tempfile::NamedTempFile::new().with_context(|| {
+                            format!("Failed to create temp file for solr data_source '{}'", name)
+                        })?;
+                        let mut writer = std::io::BufWriter::with_capacity(
+                            64 * 1024,
+                            temp.as_file().try_clone()?,
+                        );
+                        let (rows_streamed, _bytes) =
+                            crate::engine::solr::stream_solr_query_to_ndjson(
+                                pm,
+                                env,
+                                &conn,
+                                ds.collection.as_deref(),
+                                &query,
+                                ds.fq.as_deref(),
+                                ds.fl.as_deref(),
+                                ds.sort.as_deref(),
+                                ds.page_size,
+                                ds.max_bytes,
+                                ds.max_rows,
+                                ds.auth_profile.as_deref(),
+                                ds.tls_profile.as_deref(),
+                                pm.solr_defaults.as_ref(),
+                                &mut writer,
+                            )
+                            .await
+                            .with_context(|| {
+                                format!("Failed to stream solr data_source '{}'", name)
+                            })?;
+                        use std::io::Write as _;
+                        writer.flush()?;
+                        drop(writer);
+                        if rows_streamed == 0 {
+                            bail!("solr data_source '{}' returned 0 rows", name);
                         }
                         let temp_arc = Arc::new(temp);
                         let temp_path = temp_arc.path().to_path_buf();

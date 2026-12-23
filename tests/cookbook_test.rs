@@ -1124,7 +1124,7 @@ fn cookbook_doc_index_consistency() {
 
     // Every recipe YAML under cookbook/recipes/06_multi_protocol must be linked in both COOKBOOK.md and ch6_md
     let ch6_recipes = collect_yaml_files(&root.join("cookbook/recipes/06_multi_protocol"));
-    assert_eq!(ch6_recipes.len(), 11, "Expected 11 Chapter 6 recipe files");
+    assert_eq!(ch6_recipes.len(), 13, "Expected 13 Chapter 6 recipe files");
 
     for recipe_path in &ch6_recipes {
         let fname = recipe_path.file_name().unwrap().to_str().unwrap();
@@ -3640,6 +3640,36 @@ async fn cookbook_chapter_06_recipes_execute_and_assert() {
         &results,
     );
     assert_eq!(results.len(), 3, "expected 3 iterations in recipe 6.11");
+
+    // 6.12 Apache Solr /select queries, facets, cursorMark, ping (noop) (#69)
+    let (state, results, _) = run_recipe_with_rewrites(
+        "cookbook/recipes/06_multi_protocol/12_solr_search_and_facets.yaml",
+        &rewrites,
+    )
+    .await;
+    assert_all_steps_succeeded(
+        "06_multi_protocol/12_solr_search_and_facets",
+        &state,
+        &results,
+    );
+    assert_eq!(results.len(), 3, "expected 3 steps in recipe 6.12");
+
+    // 6.13 Apache Solr JSON file feed + faker + atomic_update + XML delete (noop) (#69)
+    let (state, results, _) = run_recipe_with_rewrites(
+        "cookbook/recipes/06_multi_protocol/13_solr_writes_atomic_and_feed.yaml",
+        &rewrites,
+    )
+    .await;
+    assert_all_steps_succeeded(
+        "06_multi_protocol/13_solr_writes_atomic_and_feed",
+        &state,
+        &results,
+    );
+    assert_eq!(
+        results.len(),
+        9,
+        "expected 3 iterations x 3 steps in recipe 6.13"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4848,6 +4878,8 @@ async fn cookbook_chapter_10_profiles_recipes_execute_and_assert() {
         container: None,
         region: None,
         preferred_regions: None,
+        endpoints: None,
+        collection: None,
     };
 
     // Execute Recipe 10.1 (4 VUs, 1 OAuth2 token hit, path joined to base_url)
@@ -5356,6 +5388,8 @@ scenario:
                 container: None,
                 region: None,
                 preferred_regions: None,
+                endpoints: None,
+                collection: None,
             },
         )
         .unwrap();

@@ -22,6 +22,7 @@ pub mod probe;
 pub mod protocol;
 pub mod request_overrides;
 pub mod runner;
+pub mod solr;
 pub mod state;
 pub mod storage;
 pub mod validate_expr;

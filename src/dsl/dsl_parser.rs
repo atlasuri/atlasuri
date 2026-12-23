@@ -249,6 +249,10 @@ pub struct Config {
         skip_serializing_if = "Option::is_none"
     )]
     pub cosmos: Option<CosmosDefaults>,
+
+    /// Default settings applied to all `solr` / `solrcloud` steps unless overridden on the step.
+    #[serde(default, alias = "solrcloud", skip_serializing_if = "Option::is_none")]
+    pub solr: Option<SolrDefaults>,
 }
 
 /// Ramp-up strategy (§3.2).
@@ -509,6 +513,26 @@ pub struct DataSource {
     /// Optional Cosmos DB query parameters (`@name: value`) for `source: cosmos` data sources.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parameters: Option<HashMap<String, serde_yaml::Value>>,
+
+    /// Optional Apache Solr collection/core override for `source: solr` data sources.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection: Option<String>,
+
+    /// Optional Apache Solr filter queries (`fq`) for `source: solr` data sources.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fq: Option<Vec<String>>,
+
+    /// Optional Apache Solr field list (`fl`) for `source: solr` data sources.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fl: Option<Vec<String>>,
+
+    /// Optional Apache Solr sort clause for `source: solr` `cursorMark` paging (default `"id asc"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort: Option<String>,
+
+    /// Optional page size (`rows` per `cursorMark` request) for `source: solr` data sources.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_size: Option<usize>,
 }
 
 // =============================================================================
@@ -688,6 +712,10 @@ pub struct Step {
         skip_serializing_if = "Option::is_none"
     )]
     pub cosmos: Option<CosmosStepConfig>,
+
+    /// Step-level Apache Solr / SolrCloud configuration.
+    #[serde(default, alias = "solrcloud", skip_serializing_if = "Option::is_none")]
+    pub solr: Option<SolrStepConfig>,
 
     // --- Database Fields (§7.4) ---
     /// Database connection URI (§7.4).
@@ -1389,6 +1417,248 @@ pub struct InlineStepBody {
         skip_serializing_if = "Option::is_none"
     )]
     pub cosmos: Option<CosmosStepConfig>,
+    #[serde(default, alias = "solrcloud", skip_serializing_if = "Option::is_none")]
+    pub solr: Option<SolrStepConfig>,
+}
+
+/// Default settings applied to `solr` / `solrcloud` steps unless overridden on the step.
+#[derive(Debug, Deserialize, Serialize, Clone, Default)]
+pub struct SolrDefaults {
+    /// Single Solr base URL (e.g., `http://127.0.0.1:8983` or `http://127.0.0.1:8983/solr`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+
+    /// Alias for a single Solr endpoint URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+
+    /// Multi-node Solr base URLs for round-robin routing and failover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoints: Option<Vec<String>>,
+
+    /// Default Solr core or collection name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection: Option<String>,
+
+    /// Default per-request HTTP timeout (e.g., `10s`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<String>,
+
+    /// Default write commit mode: `soft` (default), `hard`, `commit_within`, or `none`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_mode: Option<String>,
+
+    /// Force hard commit (`commit=true`) on writes when `true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<bool>,
+
+    /// Force soft commit (`softCommit=true`) on writes when `true`.
+    #[serde(default, alias = "softCommit", skip_serializing_if = "Option::is_none")]
+    pub soft_commit: Option<bool>,
+
+    /// Commit window in milliseconds (`commitWithin`) on writes.
+    #[serde(
+        default,
+        alias = "commitWithin",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub commit_within_ms: Option<u64>,
+
+    /// Cooldown in milliseconds before retrying an unhealthy Solr node (default `10000`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unhealthy_cooldown_ms: Option<u64>,
+
+    /// Maximum response payload size in bytes before failing loudly (default `10 MiB`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<usize>,
+
+    /// Optional maximum document count allowed in a `/select` response.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rows: Option<usize>,
+}
+
+/// Per-step Apache Solr / SolrCloud operation configuration.
+#[derive(Debug, Deserialize, Serialize, Clone, Default)]
+pub struct SolrStepConfig {
+    /// Operation: `select` (`query`), `update` (`add`/`upsert`), `atomic_update`,
+    /// `delete` (`delete_by_id`/`delete_by_query`), `commit`, `ping`, or `noop`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
+
+    /// Target Solr core or collection override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection: Option<String>,
+
+    /// Custom Solr request handler path (default `select`, `update`, or `admin/ping`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handler: Option<String>,
+
+    // --- Read (`/select`) fields ---
+    /// Primary Solr query string (`q`, falls back to `step.query`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub q: Option<String>,
+
+    /// Filter queries (`fq`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fq: Option<Vec<String>>,
+
+    /// Returned field list (`fl`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fl: Option<Vec<String>>,
+
+    /// Sort specification (e.g., `price desc, id asc`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort: Option<String>,
+
+    /// Number of rows requested per `/select` call (`rows`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rows: Option<usize>,
+
+    /// Zero-based result offset (`start`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<usize>,
+
+    /// Cursor token for deep paging (`cursorMark`, e.g., `*`).
+    #[serde(default, alias = "cursorMark", skip_serializing_if = "Option::is_none")]
+    pub cursor_mark: Option<String>,
+
+    /// Query parser (`defType`, e.g., `edismax`).
+    #[serde(default, alias = "defType", skip_serializing_if = "Option::is_none")]
+    pub def_type: Option<String>,
+
+    /// Query fields for `dismax`/`edismax` (`qf`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qf: Option<String>,
+
+    /// Enable classic faceting (`facet=true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facet: Option<bool>,
+
+    /// Classic facet field list (`facet.field`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facet_fields: Option<Vec<String>>,
+
+    /// Classic facet query list (`facet.query`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facet_queries: Option<Vec<String>>,
+
+    /// Classic facet limit (`facet.limit`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facet_limit: Option<i64>,
+
+    /// Classic facet minimum count (`facet.mincount`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facet_mincount: Option<u64>,
+
+    /// JSON Facet API payload (`json.facet`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub json_facet: Option<serde_yaml::Value>,
+
+    /// Additional query parameters sent on the Solr HTTP request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_params: Option<HashMap<String, String>>,
+
+    // --- Write (`/update`) fields ---
+    /// Single JSON/YAML document for `update` / `add` / `upsert` (falls back to `step.body`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<serde_yaml::Value>,
+
+    /// Batch of JSON/YAML documents for `update` / `add` / `upsert`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docs: Option<Vec<serde_yaml::Value>>,
+
+    /// Raw Solr XML `/update` payload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xml: Option<String>,
+
+    /// Payload format override (`json` or `xml`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+
+    /// Document ID for `atomic_update` or `delete_by_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+
+    /// Multiple document IDs for `delete_by_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ids: Option<Vec<String>>,
+
+    /// Unique key field name for atomic updates (default `"id"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id_field: Option<String>,
+
+    /// Query expression for `delete_by_query`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_query: Option<String>,
+
+    /// Atomic field `set` modifiers (`field: value`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set: Option<HashMap<String, serde_yaml::Value>>,
+
+    /// Atomic field `add` modifiers (`field: value`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub add: Option<HashMap<String, serde_yaml::Value>>,
+
+    /// Atomic field `add-distinct` modifiers (`field: value`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub add_distinct: Option<HashMap<String, serde_yaml::Value>>,
+
+    /// Atomic field `inc` modifiers (`field: delta`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inc: Option<HashMap<String, serde_yaml::Value>>,
+
+    /// Atomic field `remove` modifiers (`field: value`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remove: Option<HashMap<String, serde_yaml::Value>>,
+
+    /// Optional Solr optimistic concurrency `_version_` value for atomic updates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<i64>,
+
+    /// Whether `/update` should overwrite existing docs with the same unique key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overwrite: Option<bool>,
+
+    /// Commit mode override: `soft`, `hard`, `commit_within`, or `none`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_mode: Option<String>,
+
+    /// Hard commit flag (`commit=true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<bool>,
+
+    /// Soft commit flag (`softCommit=true`).
+    #[serde(default, alias = "softCommit", skip_serializing_if = "Option::is_none")]
+    pub soft_commit: Option<bool>,
+
+    /// Commit window in milliseconds (`commitWithin`).
+    #[serde(
+        default,
+        alias = "commitWithin",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub commit_within_ms: Option<u64>,
+
+    /// Optional `expungeDeletes` flag for explicit `commit` operations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expunge_deletes: Option<bool>,
+
+    /// Optional `waitSearcher` flag for explicit `commit` operations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_searcher: Option<bool>,
+
+    // --- Guardrails ---
+    /// Step-level HTTP timeout override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<String>,
+
+    /// Step-level max response bytes override (default `10 MiB`, range `1024..=1 GiB`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<usize>,
+
+    /// Step-level max returned documents override (`1..=10_000_000`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rows: Option<usize>,
 }
 
 // =============================================================================

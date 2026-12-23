@@ -103,6 +103,8 @@ pub struct VuContext {
     pub flight_defaults: Option<crate::dsl::dsl_parser::FlightDefaults>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cosmos_defaults: Option<crate::dsl::dsl_parser::CosmosDefaults>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solr_defaults: Option<crate::dsl::dsl_parser::SolrDefaults>,
     #[serde(skip)]
     pub profile_defaults: crate::engine::pool::PlanProfileDefaults,
     #[serde(skip)]
@@ -354,6 +356,7 @@ impl VuContext {
             ldap_defaults: None,
             flight_defaults: None,
             cosmos_defaults: None,
+            solr_defaults: None,
             profile_defaults: crate::engine::pool::PlanProfileDefaults::default(),
             pool_manager: None,
             data_sources: None,

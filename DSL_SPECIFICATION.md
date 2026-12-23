@@ -80,6 +80,12 @@ The atlasuri Domain-Specific Language (eDSL) provides a declarative, extensible,
     - [Uniform Response Contract](#uniform-response-contract)
     - [Streaming Data Sources (`source: cosmos` / `cosmos_nosql`)](#streaming-data-sources-source-cosmos--cosmos_nosql)
     - [Auth Profiles (`azure_entra`), Pooling, `429` Throttling & Circuit Breaking](#auth-profiles-azure_entra-pooling-429-throttling--circuit-breaking)
+  - [7.10 Apache Solr (`protocol: solr` / `solrcloud` / `apache_solr`)](#710-apache-solr-protocol-solr--solrcloud--apache_solr) *(Implemented)*
+    - [Configuration (`config.solr` / alias `solrcloud`)](#configuration-configsolr--alias-solrcloud)
+    - [Step Operations (`solr:` block)](#step-operations-solr-block)
+    - [Uniform Solr Response Contract](#uniform-solr-response-contract)
+    - [Streaming Data Sources (`source: solr` / `solrcloud`)](#streaming-data-sources-source-solr--solrcloud)
+    - [Multi-Node Routing, Commit Modes & Circuit Breaking](#multi-node-routing-commit-modes--circuit-breaking)
 - [8. Validation and Assertions](#8-validation-and-assertions) *(Implemented)*
   - [8.1 Protocol-Level Validation](#81-protocol-level-validation)
   - [8.2 Business Rule Validation](#82-business-rule-validation)
@@ -226,7 +232,7 @@ For load and stress testing, the framework spawns isolated execution contexts kn
 *   `iterations` (integer `>= 1` or string `"until_eof"`): Fixed per-VU iteration count or finite-feed exhaustion bound.
     *   When set to an integer *N* (`>= 1`), each VU runs at most *N* iterations (or stops earlier if `duration` expires first or a `repeat: once` / finite `on_exhausted: stop_vu` source runs out of rows).
     *   When set to `"until_eof"`, VUs loop across iterations until every single-pass finite source reaches EOF and exhausts cleanly with `StopVu` (stopping earlier if `duration` is also set and expires first).
-    *   **Compile-Time Guardrail:** `iterations: until_eof` requires at least one finite file/DB data source (`csv`, `json`, `database`, `postgres`, `arrow_flight`, `flight_sql`, `cosmos`, or `cosmos_nosql`; not `faker` alone or empty `data_sources`), and cannot leave all finite sources forced to `repeat: forever`. Finite sources without an explicit `repeat` or `on_exhausted` automatically default to single-pass exhaustion (`StopVu`) under `iterations: until_eof`.
+    *   **Compile-Time Guardrail:** `iterations: until_eof` requires at least one finite file/DB data source (`csv`, `json`, `database`, `postgres`, `arrow_flight`, `flight_sql`, `cosmos`, `cosmos_nosql`, `solr`, or `solrcloud`; not `faker` alone or empty `data_sources`), and cannot leave all finite sources forced to `repeat: forever`. Finite sources without an explicit `repeat` or `on_exhausted` automatically default to single-pass exhaustion (`StopVu`) under `iterations: until_eof`.
 
 ```yaml
 config:
@@ -467,6 +473,7 @@ A successful probe does not guarantee access from every distributed worker.
 | PostgreSQL and database feeds | `SELECT 1` | The server returns 1 |
 | Cassandra and Cosmos DB Cassandra API | Open a session with the configured keyspace | The driver establishes the session |
 | Cosmos DB NoSQL (`cosmos` / `cosmos_nosql` / `cosmosdb.nosql`) | Account-key signed HTTPS `GET /dbs` or SDK database/container probe | HTTP 200 or container metadata read succeeds |
+| Apache Solr (`solr` / `solrcloud` / `apache_solr`) | `GET /{collection}/admin/ping?wt=json` (or `GET /admin/info/system?wt=json` when no collection is set) | HTTP 2xx across at least one healthy node |
 | Kafka and Event Hubs | Read topic metadata with automatic topic creation disabled | The topic and selected partitions exist |
 | LDAP and LDAPS | Acquire a connection with the service account | The bind succeeds |
 | Arrow Flight and FlightSQL (`arrow_flight` / `flight_sql`) | `GetSqlInfo` (fallback: `GetFlightInfo`) | The server responds with metadata |
@@ -1330,6 +1337,66 @@ Metadata keys (`operation`, `request_charge`, `activity_id`, `etag`, `session_to
 *   SDK-internal `429` retries are disabled (`max_retry_count = 0`). Without step `retry:`, a `429 TooManyRequests` fails immediately as `error_kind: "rate_limited"` (`FailureClass::System`). With step `retry:`, Atlasuri honors the server `x-ms-retry-after-ms` delay.
 *   Circuit-breaker classification treats `429`, `408`, `5xx`, and transport errors (`0`) as `system` failures; `404`, `409`, and `412` (ETag mismatch / failed filter predicate) classify as `business` failures.
 *   Custom CA / mTLS PEM files are rejected loudly on the `azure_data_cosmos` 1.1.2 SDK data plane (use system trust roots or `allow_emulator_tls` for local loopback emulators). The `cosmosdb.nosql` signed HTTPS `GET /dbs` probe continues to support custom CA certificates.
+
+### 7.10 Apache Solr (`protocol: solr` / `solrcloud` / `apache_solr`)
+
+Atlasuri includes a pure-Rust Apache Solr / SolrCloud connector built over `PoolManager`'s shared `reqwest::Client` pool. It supports single-node and multi-node HTTP routing with cooldown-aware failover (SolrCloud routes internally via ZooKeeper), Basic/Bearer/OAuth2 auth with single-retry `401` refresh, TLS/mTLS, `/select` queries with facets and `cursorMark`, `/update` JSON/XML writes, atomic field updates, delete by ID/query, configurable commit modes, bounded response streaming, `noop` mode, live `--probe`, and streaming `source: solr` data sources.
+
+#### Configuration (`config.solr` / alias `solrcloud`)
+
+*   `base_url` / `endpoint`: Single Solr base URL (auto-appends `/solr` when no path is given; accepts `solr://noop` for local offline mode).
+*   `endpoints`: Ordered list of multi-node Solr base URLs for round-robin routing and failover.
+*   `collection`: Default Solr core or collection name.
+*   `timeout`: Default per-request HTTP timeout (for example, `"10s"`).
+*   `commit_mode`: Default write commit policy: `soft` (`softCommit=true`, default), `hard` (`commit=true`), `commit_within` (`commitWithin=1000`), or `none` (rely on `solrconfig.xml` autoCommit).
+*   `commit` / `soft_commit` (`softCommit`) / `commit_within_ms` (`commitWithin`): Explicit flags that override `commit_mode`.
+*   `unhealthy_cooldown_ms`: Cooldown in milliseconds before retrying an unhealthy node (default `10000`).
+*   `max_bytes`: Maximum response body size before failing loudly (default `10485760` / `10 MiB`, range `1024..=1 GiB`).
+*   `max_rows`: Optional maximum document count allowed from `/select` (range `1..=10000000`).
+
+#### Step Operations (`solr:` block)
+
+*   `select` (`query`, `search`, default): Issues `GET /{collection}/select?wt=json` supporting `q`, `fq`, `fl`, `sort`, `rows`, `start`, `cursor_mark` (`cursorMark`), `def_type` (`defType`), `qf`, classic facets (`facet`, `facet_fields`, `facet_queries`, `facet_limit`, `facet_mincount`), `json_facet`, and `extra_params`.
+*   `update` (`add`, `upsert`, `index`): Issues `POST /{collection}/update?wt=json` with JSON `doc` / `docs` (or `body`), or raw XML via `xml` (or `format: xml` with string `body`).
+*   `atomic_update` (`atomic`, `patch`): Builds Solr atomic update JSON documents for `id` (customizable `id_field`, default `"id"`) supporting `set`, `add`, `add_distinct` (`add-distinct`), `inc`, `remove`, and optional `version` (`_version_`).
+*   `delete` (`delete_by_id`, `delete_by_query`): Deletes one document (`id`), multiple documents (`ids`), or matching documents (`delete_query`).
+*   `commit`: Issues an explicit hard commit (`{"commit": {...}}`) supporting `expunge_deletes` and `wait_searcher`.
+*   `ping` (`health`): Issues `GET /{collection}/admin/ping?wt=json` (or `GET /admin/info/system?wt=json` when no collection is configured).
+*   `noop`: Local zero-network mode returning HTTP `200` with `{ "status": 0, "num_found": 0, "row_count": 0, "rows": [], "noop": true }`.
+
+#### Uniform Solr Response Contract
+
+Reads and writes emit the uniform Atlasuri row contract:
+
+```json
+{
+  "status": 0,
+  "qtime_ms": 3,
+  "num_found": 42,
+  "start": 0,
+  "row_count": 10,
+  "rows": [ { "id": "solr-001", "sku": "00123" } ],
+  "next_cursor_mark": "AoIIP4AAAB...",
+  "facet_fields": { "category": { "kitchen": 2, "electronics": 1 } },
+  "facet_counts": { ... },
+  "facets": { "count": 3, "avg_price": 144.48 },
+  "collection": "products",
+  "endpoint": "http://127.0.0.1:8983/solr"
+}
+```
+
+Writes omit `num_found` and include `rows_affected` (when known) and `commit_mode` (`"soft"`, `"hard"`, `"commit_within:<ms>ms"`, or `"none"`).
+
+#### Streaming Data Sources (`source: solr` / `solrcloud`)
+
+`data_sources` accepts `source: solr` (alias `solrcloud`) with `connection`, optional `collection`, `query` (default `"*:*"`), `fq`, `fl`, `sort` (default `"id asc"` for `cursorMark`), `page_size` (default `500`), `auth_profile`, `tls_profile`, `max_rows`, and `max_bytes`. Atlasuri pages through Solr using `cursorMark` and streams each document as NDJSON into a temporary file wrapped in `MappedDataSource` (supporting `iterations: until_eof`).
+
+#### Multi-Node Routing, Commit Modes & Circuit Breaking
+
+*   `ConnectionProfile` supports `protocol: solr` (aliases `solrcloud`, `apache_solr`) with `base_url`, `endpoint`, or multi-node `endpoints`, optional default `collection`, `headers`, `timeout`, `pool`, `auth_profile`, and `tls_profile`. Embedded URL passwords are masked and redacted automatically.
+*   `PoolManager` shares a lock-free `SolrNodeRing` per endpoint list. Reads fail over to the next healthy node on any transport error or HTTP `5xx`; writes fail over only on connect refusal (`is_connect()`) or HTTP `503`. Unhealthy nodes enter a cooldown (`10s` default); if every node is in cooldown, all nodes are attempted in round-robin order so recovery is never blocked.
+*   Circuit-breaker classification treats HTTP `5xx` and transport errors (`0`) as `system` failures and `4xx` query/schema errors as `business` failures (identically for reads and writes).
+*   `atlasuri validate --probe` checks `GET /{collection}/admin/ping?wt=json` (or `GET /admin/info/system?wt=json` without a collection) and skips `noop` steps.
 
 ## 8. Validation and Assertions
 

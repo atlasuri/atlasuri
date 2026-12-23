@@ -132,6 +132,8 @@ pub struct ExecutionConfig {
     pub arrow_flight: Option<crate::dsl::dsl_parser::FlightDefaults>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cosmos: Option<crate::dsl::dsl_parser::CosmosDefaults>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solr: Option<crate::dsl::dsl_parser::SolrDefaults>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

@@ -1,0 +1,62 @@
+test: cookbook.solr.search_and_facets
+description: |
+  Demonstrates Apache Solr / SolrCloud /select queries with filter queries, field lists,
+  sorting, cursorMark deep paging, classic faceting, JSON Facet API, and ping health check
+  in local noop mode (replace endpoint with a named solr connection profile for live runs).
+
+config:
+  virtual_users: 1
+  iterations: 1
+  mock_strategy: disabled
+  solr:
+    endpoint: solr://noop
+    collection: products
+    max_bytes: 10485760
+
+scenario:
+  - name: ping_collection
+    protocol: solr
+    solr:
+      operation: ping
+    validate:
+      - response.status == 200
+
+  - name: search_with_filters_and_facets
+    protocol: solr
+    solr:
+      operation: select
+      q: "coffee"
+      fq:
+        - "category:kitchen"
+        - "stock:[1 TO *]"
+      fl:
+        - "id"
+        - "sku"
+        - "title"
+        - "price"
+      sort: "price desc, id asc"
+      rows: 20
+      facet: true
+      facet_fields:
+        - "category"
+        - "tags"
+      facet_mincount: 1
+      json_facet:
+        avg_price: "avg(price)"
+    extract:
+      num_found: response.body.num_found
+      row_count: response.body.row_count
+    validate:
+      - response.status == 200
+      - response.body.row_count == 0
+
+  - name: deep_page_cursor_mark
+    protocol: solr
+    solr:
+      operation: select
+      q: "*:*"
+      sort: "id asc"
+      rows: 10
+      cursor_mark: "*"
+    validate:
+      - response.status == 200

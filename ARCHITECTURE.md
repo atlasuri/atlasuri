@@ -16,7 +16,7 @@
 | **Run Manager & VuWorker** | <img src="./atlasuri-asset-library/assets/icons/adaptive/run-manager.svg" width="20" height="20" alt="Run Manager" /> | Dispatches Tokio virtual user pools and evaluates business rules |
 | **Unified SQL Storage (`SQLite` / `PostgreSQL`)** | <img src="./atlasuri-asset-library/assets/icons/adaptive/sled-storage.svg" width="20" height="20" alt="SQL Storage" /> | Persists plans, YAML, cluster leases/shards, `data_sources` + `data_feed_leases`, summaries, and bounded step telemetry |
 | **Memory-Mapped Feed Store (`FeedStore` / `MappedDataSource`)** | <img src="./atlasuri-asset-library/assets/icons/adaptive/execution-compiler.svg" width="20" height="20" alt="Feed Store" /> | Content-addressed (`<sha256>.data`) local/RWX/S3/Azure Blob storage, zero-copy `mmap` byte-span indexing, and gRPC `StreamDataSource` + `LeaseDataBatch` |
-| **Protocol Executors** | <img src="./atlasuri-asset-library/assets/icons/adaptive/protocol-http.svg" width="20" height="20" alt="Protocol Executors" /> | Executes HTTP/HTTPS, gRPC, Arrow Flight / FlightSQL, Azure Cosmos DB NoSQL, LDAP, PostgreSQL, Cassandra, Kafka, and Rhai |
+| **Protocol Executors** | <img src="./atlasuri-asset-library/assets/icons/adaptive/protocol-http.svg" width="20" height="20" alt="Protocol Executors" /> | Executes HTTP/HTTPS, gRPC, Arrow Flight / FlightSQL, Azure Cosmos DB NoSQL, Apache Solr / SolrCloud, LDAP, PostgreSQL, Cassandra, Kafka, and Rhai |
 | **Admin UI, API & MCP** | <img src="./atlasuri-asset-library/assets/icons/adaptive/admin-api.svg" width="20" height="20" alt="Admin API" /> | Serves air-gapped `shadcn/ui` dashboard + Cluster view, Run Replay APIs, gRPC Cluster Service, and MCP SSE/stdio |
 
 ---

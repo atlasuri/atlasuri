@@ -144,6 +144,8 @@ fn test_secret_string_enforce_secret_and_redacting_debug_impls() {
         container: None,
         region: None,
         preferred_regions: None,
+        endpoints: None,
+        collection: None,
     };
     let conn_dbg = format!("{conn:?}");
     assert!(

@@ -558,9 +558,15 @@ pub fn interpolate_connection_profile(
     interpolate_opt_string(&mut out.keyspace, vars, strict)?;
     interpolate_opt_string(&mut out.container, vars, strict)?;
     interpolate_opt_string(&mut out.region, vars, strict)?;
+    interpolate_opt_string(&mut out.collection, vars, strict)?;
     if let Some(regions) = &mut out.preferred_regions {
         for region in regions.iter_mut() {
             *region = vars.interpolate_str(region, strict)?;
+        }
+    }
+    if let Some(endpoints) = &mut out.endpoints {
+        for ep in endpoints.iter_mut() {
+            *ep = vars.interpolate_str(ep, strict)?;
         }
     }
 
