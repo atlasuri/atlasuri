@@ -167,6 +167,32 @@ Chains every live network backend in one scenario:
 
 ---
 
+## Layer 9 — OLAP Arrow Flight & FlightSQL
+
+### Recipe 6.9: Arrow Flight / FlightSQL `sql_info` and `noop` Validation
+- **Status:** `Verified`
+- **Recipe File:** [`09_arrow_flight_olap.yaml`](../../cookbook/recipes/06_multi_protocol/09_arrow_flight_olap.yaml)
+
+Demonstrates `config.arrow_flight` defaults (`endpoint: flight://noop`, `max_bytes: 10485760`) with both `protocol: arrow_flight` (`operation: sql_info`) and the `protocol: flight_sql` alias (`operation: noop`). For live FlightSQL servers (such as DuckDB/GizmoSQL), point `endpoint` or `connection` at the gRPC endpoint and use `operation: query`, `update`, `ingest`, `do_get`, or `do_put`.
+
+---
+
+## Layer 10 — Azure Cosmos DB NoSQL
+
+### Recipe 6.10: Cosmos DB NoSQL CRUD, Patch, Query, and Transactional Batch
+- **Status:** `Verified`
+- **Recipe File:** [`10_cosmos_nosql_crud_and_query.yaml`](../../cookbook/recipes/06_multi_protocol/10_cosmos_nosql_crud_and_query.yaml)
+
+Demonstrates `config.cosmos` defaults (`endpoint: cosmos://noop`, `database`, `container`, `max_bytes`) and `create_item`, `read_item`, `patch_item` (`patch_strategy: auto`), parameterized `query_items`, `transactional_batch`, and `delete_item`.
+
+### Recipe 6.11: Cosmos DB NoSQL File Feed and Faker Synthetic Writes
+- **Status:** `Verified`
+- **Recipe File:** [`11_cosmos_nosql_file_feed_and_faker.yaml`](../../cookbook/recipes/06_multi_protocol/11_cosmos_nosql_file_feed_and_faker.yaml)
+
+Demonstrates pairing a finite JSON input file (`tests/fixtures/cosmos_input_data.json`) with a `faker` synthetic generator under `iterations: until_eof` to insert typed documents into Cosmos DB NoSQL.
+
+---
+
 ## Fail-Loud Protocol Guardrails & Pitfalls
 
 Verified by `cookbook_chapter_06_protocol_guardrails` in [`tests/cookbook_test.rs`](../../tests/cookbook_test.rs):

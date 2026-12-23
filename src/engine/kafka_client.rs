@@ -61,6 +61,7 @@ impl Identity {
         })
     }
     // librdkafka calls this on a native producer thread or a blocking consumer worker.
+    #[hotpath::measure]
     fn refresh(&self) -> Result<OAuthToken> {
         let runtime = self
             .runtime
@@ -141,6 +142,7 @@ impl KafkaClient {
             p.purge(PurgeConfig::default().queue().inflight());
         }
     }
+    #[hotpath::measure]
     pub async fn produce(&self, topic: &str, body: &str) -> ConnectorResult<()> {
         if self.producer.get().is_none() {
             let producer = self

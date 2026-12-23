@@ -3,12 +3,14 @@ import * as React from 'react';
 import {
   fetchAllRuns,
   fetchConcurrencySettings,
+  fetchFlightLimits,
   fetchMetricsHistory,
   fetchStorageSettings,
   fetchSystemStatus,
 } from '@/api/client';
 import type {
   ConcurrencySettings,
+  FlightLimitsSettings,
   RunDetail,
   StoragePoolSettings,
   SystemMetricSnapshot,
@@ -82,6 +84,8 @@ export function App() {
     React.useState<ConcurrencySettings | null>(null);
   const [storageSettings, setStorageSettings] =
     React.useState<StoragePoolSettings | null>(null);
+  const [flightLimits, setFlightLimits] =
+    React.useState<FlightLimitsSettings | null>(null);
   const [metricsHistory, setMetricsHistory] = React.useState<
     SystemMetricSnapshot[]
   >([]);
@@ -152,6 +156,17 @@ export function App() {
     }
   }, []);
 
+  const loadFlightLimits = React.useCallback(async (signal?: AbortSignal) => {
+    try {
+      const next = await fetchFlightLimits(signal);
+      if (!signal?.aborted) {
+        setFlightLimits(next);
+      }
+    } catch {
+      // Preserve last loaded Arrow Flight limits on transient failure
+    }
+  }, []);
+
   const loadMetrics = React.useCallback(async (signal?: AbortSignal) => {
     try {
       const next = await fetchMetricsHistory(signal);
@@ -190,10 +205,11 @@ export function App() {
     void loadStatus(controller.signal);
     void loadConcurrencySettings(controller.signal);
     void loadStorageSettings(controller.signal);
+    void loadFlightLimits(controller.signal);
     void loadMetrics(controller.signal);
     void loadRuns(controller.signal);
     return () => controller.abort();
-  }, [loadStatus, loadConcurrencySettings, loadStorageSettings, loadMetrics, loadRuns]);
+  }, [loadStatus, loadConcurrencySettings, loadStorageSettings, loadFlightLimits, loadMetrics, loadRuns]);
 
   // Periodic polling matching backend intervals (3s status, 10s metrics)
   React.useEffect(() => {
@@ -288,6 +304,8 @@ export function App() {
           onConcurrencySettingsUpdated={setConcurrencySettings}
           storageSettings={storageSettings}
           onStorageSettingsUpdated={setStorageSettings}
+          flightLimits={flightLimits}
+          onFlightLimitsUpdated={setFlightLimits}
           onInspectRun={handleInspectRunFromDashboard}
           onViewAllRuns={() => handleSelectTab('runs')}
           onOpenCluster={() => handleSelectTab('cluster')}

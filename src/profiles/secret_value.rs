@@ -20,6 +20,10 @@ pub const SENSITIVE_KEY_FRAGMENTS: &[&str] = &[
     "api_key",
     "api-key",
     "apikey",
+    "account_key",
+    "account-key",
+    "accountkey",
+    "sharedaccesskey",
     "cookie",
     "private_key",
     "private-key",
@@ -164,7 +168,7 @@ static BEARER_BASIC_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static FORM_KV_SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)(^|[&;\s,])([a-z0-9_.\-]*(?:password|passwd|pwd|secret|token|api[_-]?key|private[_-]?key|client[_-]?key|credential|jwt)[a-z0-9_.\-]*)=([^&\s;"'<>]+)"#,
+        r#"(?i)(^|[&;\s,])([a-z0-9_.\-]*(?:password|passwd|pwd|secret|token|api[_-]?key|account[_-]?key|sharedaccesskey|private[_-]?key|client[_-]?key|credential|jwt)[a-z0-9_.\-]*)=([^&\s;"'<>]+)"#,
     )
     .expect("valid form/kv secret regex")
 });

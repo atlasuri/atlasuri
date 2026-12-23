@@ -463,7 +463,8 @@ export type AuthProfileType =
   | 'api_key'
   | 'credentials'
   | 'oauth2_client_credentials'
-  | 'token_endpoint';
+  | 'token_endpoint'
+  | 'azure_entra';
 
 export interface AuthProfileView {
   name: string;
@@ -495,6 +496,11 @@ export interface AuthProfileView {
   expires_in_json_path?: string | null;
   default_ttl_secs?: number | null;
   token_prefix?: string | null;
+  credential?: string;
+  tenant_id?: string | null;
+  certificate_path?: string | null;
+  certificate_password?: string | null;
+  token_file_path?: string | null;
 }
 
 export interface TlsProfileView {
@@ -522,7 +528,9 @@ export type ConnectionProtocol =
   | 'ldap'
   | 'kafka'
   | 'eventhub'
-  | 'cassandra';
+  | 'cassandra'
+  | 'arrow_flight'
+  | 'cosmos';
 
 export interface PoolConfig {
   max_connections?: number | null;
@@ -568,6 +576,9 @@ export interface ConnectionProfileView {
   topic?: string | null;
   nodes?: string[] | null;
   keyspace?: string | null;
+  container?: string | null;
+  region?: string | null;
+  preferred_regions?: string[] | null;
 }
 
 export type TestCaseStatus = 'draft' | 'active' | 'archived';
@@ -854,6 +865,23 @@ export interface StoragePoolSettings {
 
 export interface UpdateStoragePoolSettingsRequest {
   db_max_connections: number;
+}
+
+export interface FlightLimitsSettings {
+  max_bytes: number;
+  max_rows?: number | null;
+  default_max_bytes: number;
+  min_max_bytes: number;
+  max_bytes_cap: number;
+  max_rows_cap: number;
+  source: string;
+  updated_at?: string | null;
+}
+
+export interface UpdateFlightLimitsRequest {
+  max_bytes?: number;
+  max_rows?: number;
+  clear_max_rows?: boolean;
 }
 
 export type ComparisonKind = 'run' | 'test_case' | 'suite';

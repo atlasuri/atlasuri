@@ -531,6 +531,7 @@ impl PrometheusMetrics {
 
     /// Renders all metrics in Prometheus text exposition format (`0.0.4`).
     #[must_use]
+    #[hotpath::measure]
     pub fn render(&self, limiter: &RunLimiter) -> String {
         let mut out = String::with_capacity(2048);
 
@@ -1102,6 +1103,7 @@ pub fn escape_label_value(raw: &str) -> String {
 }
 
 /// Actix-web middleware recording normalized HTTP route counts into [`PrometheusMetrics`].
+#[hotpath::measure]
 pub async fn http_metrics_middleware(
     req: ServiceRequest,
     next: Next<impl MessageBody + 'static>,

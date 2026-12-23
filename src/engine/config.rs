@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 pub const DEFAULT_MAX_CONCURRENT_RUNS: usize = 10;
@@ -9,6 +10,70 @@ pub const MAX_ACTIVE_VUS_CAP: u32 = 100_000;
 pub const DEFAULT_DB_MAX_CONNECTIONS: u32 = 20;
 pub const DEFAULT_SQLITE_MAX_CONNECTIONS: u32 = 8;
 pub const MAX_DB_MAX_CONNECTIONS_CAP: u32 = 1_000;
+
+/// Default per-step Arrow Flight / FlightSQL read byte cap (`10 MiB`).
+pub const DEFAULT_FLIGHT_MAX_BYTES: u64 = 10 * 1024 * 1024;
+/// Minimum configurable per-step Arrow Flight read byte cap (`1 KiB`).
+pub const MIN_FLIGHT_MAX_BYTES: u64 = 1024;
+/// Maximum configurable per-step Arrow Flight read byte cap (`1 GiB`).
+pub const MAX_FLIGHT_MAX_BYTES_CAP: u64 = 1024 * 1024 * 1024;
+/// Maximum configurable per-step Arrow Flight read row cap (`10_000_000`).
+pub const MAX_FLIGHT_MAX_ROWS_CAP: usize = 10_000_000;
+
+/// Runtime Arrow Flight step read limits mirrored into lock-free process atomics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlightLimits {
+    pub max_bytes: u64,
+    pub max_rows: Option<usize>,
+}
+
+impl Default for FlightLimits {
+    fn default() -> Self {
+        Self {
+            max_bytes: DEFAULT_FLIGHT_MAX_BYTES,
+            max_rows: None,
+        }
+    }
+}
+
+static RUNTIME_FLIGHT_MAX_BYTES: AtomicU64 = AtomicU64::new(DEFAULT_FLIGHT_MAX_BYTES);
+static RUNTIME_FLIGHT_MAX_ROWS: AtomicUsize = AtomicUsize::new(0);
+
+/// Validates Arrow Flight step read limits.
+pub fn validate_flight_limits(max_bytes: u64, max_rows: Option<usize>) -> Result<(), String> {
+    if !(MIN_FLIGHT_MAX_BYTES..=MAX_FLIGHT_MAX_BYTES_CAP).contains(&max_bytes) {
+        return Err(format!(
+            "invalid flight max_bytes {max_bytes}: expected integer between {MIN_FLIGHT_MAX_BYTES} and {MAX_FLIGHT_MAX_BYTES_CAP}"
+        ));
+    }
+    if let Some(rows) = max_rows
+        && (rows == 0 || rows > MAX_FLIGHT_MAX_ROWS_CAP)
+    {
+        return Err(format!(
+            "invalid flight max_rows {rows}: expected integer between 1 and {MAX_FLIGHT_MAX_ROWS_CAP}"
+        ));
+    }
+    Ok(())
+}
+
+/// Returns the active process-wide Arrow Flight step read limits.
+#[must_use]
+pub fn current_flight_limits() -> FlightLimits {
+    let max_bytes = RUNTIME_FLIGHT_MAX_BYTES.load(Ordering::Acquire);
+    let raw_rows = RUNTIME_FLIGHT_MAX_ROWS.load(Ordering::Acquire);
+    FlightLimits {
+        max_bytes,
+        max_rows: (raw_rows > 0).then_some(raw_rows),
+    }
+}
+
+/// Updates the active process-wide Arrow Flight step read limits.
+pub fn set_current_flight_limits(max_bytes: u64, max_rows: Option<usize>) -> Result<(), String> {
+    validate_flight_limits(max_bytes, max_rows)?;
+    RUNTIME_FLIGHT_MAX_BYTES.store(max_bytes, Ordering::Release);
+    RUNTIME_FLIGHT_MAX_ROWS.store(max_rows.unwrap_or(0), Ordering::Release);
+    Ok(())
+}
 
 fn default_db_max_connections() -> u32 {
     DEFAULT_DB_MAX_CONNECTIONS

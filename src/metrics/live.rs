@@ -184,11 +184,23 @@ struct RollingSample {
 }
 
 /// Process-local registry of active `RunManager` runs and SSE broadcast channels.
-#[derive(Default)]
 pub struct LiveRunRegistry {
-    active_runs: RwLock<HashMap<String, Arc<ActiveLiveRun>>>,
-    channels: Mutex<HashMap<String, broadcast::Sender<RunSummary>>>,
-    rolling_history: Mutex<HashMap<String, VecDeque<RollingSample>>>,
+    active_runs: hotpath::wrap::std::sync::RwLock<HashMap<String, Arc<ActiveLiveRun>>>,
+    channels: hotpath::wrap::std::sync::Mutex<HashMap<String, broadcast::Sender<RunSummary>>>,
+    rolling_history: hotpath::wrap::std::sync::Mutex<HashMap<String, VecDeque<RollingSample>>>,
+}
+
+impl Default for LiveRunRegistry {
+    fn default() -> Self {
+        Self {
+            active_runs: hotpath::rw_lock!(RwLock::new(HashMap::new()), label = "live_active_runs"),
+            channels: hotpath::mutex!(Mutex::new(HashMap::new()), label = "live_sse_channels"),
+            rolling_history: hotpath::mutex!(
+                Mutex::new(HashMap::new()),
+                label = "live_rolling_history"
+            ),
+        }
+    }
 }
 
 impl LiveRunRegistry {
@@ -566,6 +578,7 @@ pub fn compute_run_progress(
 }
 
 /// Builds a live [`RunSummary`] from persisted SQL state (`metric_buckets`, `run_shards`, `run_artifacts`, `data_feed_leases`).
+#[hotpath::measure]
 pub async fn build_live_summary_from_store(
     store: &SqlStore,
     run_id: &str,
@@ -845,6 +858,7 @@ pub async fn build_live_summary_from_store(
 
 /// Refreshes live telemetry gauges (`PrometheusMetrics`) and optionally persists/broadcasts snapshots
 /// for all currently active runs. Any persistence or computation error is logged and isolated.
+#[hotpath::measure]
 pub async fn refresh_active_runs_live_telemetry(
     store: &SqlStore,
     live_registry: &LiveRunRegistry,

@@ -90,6 +90,7 @@ impl TestPlan {
         Self::from_yaml_str(&content)
     }
 
+    #[hotpath::measure]
     pub fn from_yaml_str(yaml: &str) -> Result<Self> {
         let raw =
             parse_merged_yaml_value(yaml).with_context(|| "Failed to parse YAML test plan")?;
@@ -104,6 +105,7 @@ impl TestPlan {
     }
 
     /// Parses a YAML test plan after performing type-preserving AST global variable parameterization.
+    #[hotpath::measure]
     pub fn from_yaml_str_with_globals(
         yaml: &str,
         vars: &ResolvedVariables,
@@ -235,6 +237,18 @@ pub struct Config {
     /// Default settings applied to all `ldap`/`ldaps` steps unless overridden on the step (§3.7).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ldap: Option<LdapDefaults>,
+
+    /// Default settings applied to all `arrow_flight` / `flight_sql` steps unless overridden on the step.
+    #[serde(default, alias = "flight_sql", skip_serializing_if = "Option::is_none")]
+    pub arrow_flight: Option<FlightDefaults>,
+
+    /// Default settings applied to all `cosmos` / `cosmos_nosql` steps unless overridden on the step.
+    #[serde(
+        default,
+        alias = "cosmos_nosql",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cosmos: Option<CosmosDefaults>,
 }
 
 /// Ramp-up strategy (§3.2).
@@ -463,6 +477,38 @@ pub struct DataSource {
     /// For faker generator: field definitions (§4.3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fields: Option<HashMap<String, String>>,
+
+    /// Optional maximum row cap when loading streaming feeds such as `arrow_flight`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rows: Option<usize>,
+
+    /// Optional maximum byte cap when loading streaming feeds such as `arrow_flight`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
+
+    /// Optional named auth profile override for remote `data_sources` (e.g., `arrow_flight`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_profile: Option<String>,
+
+    /// Optional named TLS profile override for remote `data_sources` (e.g., `arrow_flight`, `cosmos`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_profile: Option<String>,
+
+    /// Optional Cosmos DB database name override for `source: cosmos` data sources.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<String>,
+
+    /// Optional Cosmos DB container name override for `source: cosmos` data sources.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
+
+    /// Optional Cosmos DB partition key filter for `source: cosmos` data sources.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partition_key: Option<serde_yaml::Value>,
+
+    /// Optional Cosmos DB query parameters (`@name: value`) for `source: cosmos` data sources.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parameters: Option<HashMap<String, serde_yaml::Value>>,
 }
 
 // =============================================================================
@@ -630,6 +676,18 @@ pub struct Step {
     /// Step-level LDAP operation configuration (`search`, `authenticate`, `bind`, `ping`, `noop`) (§7.7).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ldap: Option<LdapStepConfig>,
+
+    /// Step-level Apache Arrow Flight / FlightSQL configuration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flight: Option<FlightStepConfig>,
+
+    /// Step-level Azure Cosmos DB NoSQL configuration.
+    #[serde(
+        default,
+        alias = "cosmos_nosql",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cosmos: Option<CosmosStepConfig>,
 
     // --- Database Fields (§7.4) ---
     /// Database connection URI (§7.4).
@@ -984,6 +1042,260 @@ pub struct LdapStepConfig {
     pub starttls: Option<bool>,
 }
 
+/// Default settings applied to `arrow_flight` / `flight_sql` steps unless overridden on the step.
+#[derive(Debug, Deserialize, Serialize, Clone, Default, PartialEq, Eq)]
+pub struct FlightDefaults {
+    /// Target Arrow Flight / FlightSQL gRPC endpoint (e.g., `http://127.0.0.1:31337`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+
+    /// Default gRPC metadata headers attached to Flight requests (sensitive values redacted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<HashMap<String, String>>,
+
+    /// Inline TLS / mTLS certificate configuration for Arrow Flight gRPC channels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls: Option<GrpcTlsConfig>,
+
+    /// Default maximum rows materialized per step read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rows: Option<usize>,
+
+    /// Default maximum bytes materialized per step read (overrides runtime default `10 MiB`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
+
+    /// Default `RecordBatch` row chunk size for `ingest` and `do_put` writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_size: Option<usize>,
+}
+
+/// Default settings applied to `cosmos` / `cosmos_nosql` steps unless overridden on the step.
+#[derive(Debug, Deserialize, Serialize, Clone, Default, PartialEq, Eq)]
+pub struct CosmosDefaults {
+    /// Target Cosmos DB NoSQL HTTPS account endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+
+    /// Cosmos DB account connection string (`AccountEndpoint=...;AccountKey=...`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_string: Option<String>,
+
+    /// Default database ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<String>,
+
+    /// Default container ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
+
+    /// Preferred Azure region for proximity routing (e.g., `"Central US"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+
+    /// Ordered preferred Azure regions for routing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_regions: Option<Vec<String>>,
+
+    /// Default maximum rows materialized per query step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rows: Option<usize>,
+
+    /// Default maximum bytes materialized per query step (default `10 MiB`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
+
+    /// Whether write operations request the document body in response (default `true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_response_on_write: Option<bool>,
+
+    /// Allow self-signed TLS certificates on known local emulator loopback endpoints only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_emulator_tls: Option<bool>,
+}
+
+/// Patch operation entry for Cosmos DB `patch_item`.
+#[derive(Debug, Deserialize, Serialize, Clone, Default)]
+pub struct CosmosPatchOp {
+    /// Patch op: `add`, `set`, `replace`, `remove`, `increment`, or `move`.
+    pub op: String,
+
+    /// JSON Pointer target path (e.g., `"/status"`).
+    pub path: String,
+
+    /// Operand value for `add`, `set`, `replace`, or `increment`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<serde_yaml::Value>,
+
+    /// Source path for `move`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+}
+
+/// Sub-operation entry for Cosmos DB `transactional_batch`.
+#[derive(Debug, Deserialize, Serialize, Clone, Default)]
+pub struct CosmosBatchOp {
+    /// Sub-op: `create`, `upsert`, `replace`, `read`, or `delete`.
+    pub op: String,
+
+    /// Item ID (required for `replace`, `read`, `delete`; optional for `create`/`upsert`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+
+    /// Document body for `create`, `upsert`, or `replace`.
+    #[serde(default, alias = "document", skip_serializing_if = "Option::is_none")]
+    pub item: Option<serde_yaml::Value>,
+
+    /// Optimistic concurrency ETag precondition (`If-Match`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_match: Option<String>,
+
+    /// Conditional read ETag precondition (`If-None-Match`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_none_match: Option<String>,
+}
+
+/// Per-step Azure Cosmos DB NoSQL operation configuration.
+#[derive(Debug, Deserialize, Serialize, Clone, Default)]
+pub struct CosmosStepConfig {
+    /// Operation: `read_item`, `query_items` (`query`), `create_item`, `upsert_item`, `replace_item`,
+    /// `patch_item`, `delete_item`, `transactional_batch` (`batch`), or `noop`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
+
+    /// Database ID override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<String>,
+
+    /// Container ID override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
+
+    /// Document ID for point operations (`read_item`, `replace_item`, `patch_item`, `delete_item`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+
+    /// Partition key value (scalar or YAML sequence for hierarchical partition keys).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partition_key: Option<serde_yaml::Value>,
+
+    /// Document JSON/YAML object for write operations (alias `document`; falls back to `step.body`).
+    #[serde(default, alias = "document", skip_serializing_if = "Option::is_none")]
+    pub item: Option<serde_yaml::Value>,
+
+    /// Parameterized Cosmos SQL query (falls back to `step.query`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+
+    /// Bound query parameters (`@param: value`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parameters: Option<HashMap<String, serde_yaml::Value>>,
+
+    /// Force cross-partition query even if `partition_key` is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cross_partition: Option<bool>,
+
+    /// Server page size hint (`x-ms-max-item-count`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_item_count: Option<u32>,
+
+    /// Continuation token from a prior query page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuation_token: Option<String>,
+
+    /// Maximum rows materialized by `query_items`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rows: Option<usize>,
+
+    /// Maximum bytes materialized by `query_items` (default `10 MiB`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
+
+    /// Optimistic concurrency ETag precondition (`If-Match`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_match: Option<String>,
+
+    /// Conditional read ETag precondition (`If-None-Match`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_none_match: Option<String>,
+
+    /// Session token for session consistency.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_token: Option<String>,
+
+    /// Whether writes return the resulting document body (default `true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_response_on_write: Option<bool>,
+
+    /// Partial update instructions for `patch_item`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch_operations: Option<Vec<CosmosPatchOp>>,
+
+    /// Conditional SQL filter predicate for server-side `patch_item`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter_predicate: Option<String>,
+
+    /// Patch execution strategy: `auto`, `server_side`, or `client_side`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch_strategy: Option<String>,
+
+    /// Atomic single-partition sub-operations for `transactional_batch`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_operations: Option<Vec<CosmosBatchOp>>,
+
+    /// Allow self-signed TLS certificates on known local emulator loopback endpoints only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_emulator_tls: Option<bool>,
+}
+
+/// Per-step Apache Arrow Flight / FlightSQL operation configuration.
+#[derive(Debug, Deserialize, Serialize, Clone, Default, PartialEq, Eq)]
+pub struct FlightStepConfig {
+    /// Operation: `query` (default with `query`), `update`, `ingest`, `do_get`, `do_put`, `sql_info`, or `noop`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
+
+    /// Target table name for FlightSQL `ingest` (`CommandStatementIngest`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<String>,
+
+    /// Optional catalog name for FlightSQL `ingest`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog: Option<String>,
+
+    /// Optional schema name for FlightSQL `ingest`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
+
+    /// Table creation mode for `ingest`: `create`, `append`, `replace`, or `create_append`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+
+    /// Descriptor path segments for raw Flight `do_get` / `do_put`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<Vec<String>>,
+
+    /// Explicit opaque Flight ticket (base64 or UTF-8 string) for raw `do_get`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<String>,
+
+    /// Optional `data_sources` name providing rows for batch `ingest` or `do_put`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+
+    /// Maximum rows materialized for this read step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rows: Option<usize>,
+
+    /// Maximum bytes materialized for this read step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
+
+    /// `RecordBatch` row chunk size for `ingest` / `do_put` writes (default `1024`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_size: Option<usize>,
+}
+
 /// Represents expected HTTP status code(s) on a step (single code or list of codes).
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
 #[serde(untagged)]
@@ -1069,6 +1381,14 @@ pub struct InlineStepBody {
     pub tls: Option<GrpcTlsConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ldap: Option<LdapStepConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flight: Option<FlightStepConfig>,
+    #[serde(
+        default,
+        alias = "cosmos_nosql",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cosmos: Option<CosmosStepConfig>,
 }
 
 // =============================================================================
@@ -1366,6 +1686,7 @@ pub struct ModuleDefinition {
 }
 
 impl ModuleDefinition {
+    #[hotpath::measure]
     pub fn from_yaml_str(yaml: &str) -> Result<Self> {
         let raw = parse_merged_yaml_value(yaml).with_context(|| "Failed to parse module YAML")?;
         let unknown = find_unknown_module_keys_in_value(&raw);

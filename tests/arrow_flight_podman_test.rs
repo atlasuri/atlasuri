@@ -17,10 +17,9 @@ use sysinfo::{Pid, ProcessRefreshKind, System};
 #[tokio::test]
 #[ignore = "requires live DuckDB GizmoSQL container on 127.0.0.1:31337"]
 async fn live_podman_duckdb_flight_sql_crud_types_and_load_source() {
-    let endpoint = std::env::var("FLIGHT_ENDPOINT")
-        .unwrap_or_else(|_| "http://127.0.0.1:31337".to_string());
-    let username =
-        std::env::var("FLIGHT_USERNAME").unwrap_or_else(|_| "atlasuri".to_string());
+    let endpoint =
+        std::env::var("FLIGHT_ENDPOINT").unwrap_or_else(|_| "http://127.0.0.1:31337".to_string());
+    let username = std::env::var("FLIGHT_USERNAME").unwrap_or_else(|_| "atlasuri".to_string());
     let password =
         std::env::var("FLIGHT_PASSWORD").unwrap_or_else(|_| "atlasuri_secret".to_string());
 
@@ -61,7 +60,15 @@ scenario:
     protocol: arrow_flight
     query: SELECT 1 AS ok
 "#;
-    let probe = validate_plan(probe_yaml, Some("default"), &registry, None, true, Some("10s")).await;
+    let probe = validate_plan(
+        probe_yaml,
+        Some("default"),
+        &registry,
+        None,
+        true,
+        Some("10s"),
+    )
+    .await;
     assert_eq!(probe["valid"], json!(true), "probe failed: {probe}");
 
     // 2. DDL + INSERT + rich DuckDB types SELECT

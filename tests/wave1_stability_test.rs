@@ -150,6 +150,8 @@ fn make_http_step(name: &str, endpoint: &str, isolated_client: Option<bool>) -> 
         descriptor_set: None,
         tls: None,
         ldap: None,
+        flight: None,
+        cosmos: None,
         connection: None,
         query: None,
         r#async: None,

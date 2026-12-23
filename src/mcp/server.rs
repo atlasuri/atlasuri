@@ -93,6 +93,16 @@ fn tool_update_concurrency_limits(
 ) -> Pin<Box<dyn Future<Output = CallToolResponse> + Send>> {
     dispatch_tool("update_concurrency_limits", req)
 }
+fn tool_get_flight_limits(
+    req: CallToolRequest,
+) -> Pin<Box<dyn Future<Output = CallToolResponse> + Send>> {
+    dispatch_tool("get_flight_limits", req)
+}
+fn tool_update_flight_limits(
+    req: CallToolRequest,
+) -> Pin<Box<dyn Future<Output = CallToolResponse> + Send>> {
+    dispatch_tool("update_flight_limits", req)
+}
 fn tool_compare_results(
     req: CallToolRequest,
 ) -> Pin<Box<dyn Future<Output = CallToolResponse> + Send>> {
@@ -284,6 +294,14 @@ impl McpBackend {
                 Err(e) => json!({ "error": e.to_string() }).to_string(),
             },
             "update_concurrency_limits" => match self.update_concurrency_limits(args).await {
+                Ok(val) => val.to_string(),
+                Err(e) => json!({ "error": e.to_string() }).to_string(),
+            },
+            "get_flight_limits" => match self.get_flight_limits().await {
+                Ok(val) => val.to_string(),
+                Err(e) => json!({ "error": e.to_string() }).to_string(),
+            },
+            "update_flight_limits" => match self.update_flight_limits(args).await {
                 Ok(val) => val.to_string(),
                 Err(e) => json!({ "error": e.to_string() }).to_string(),
             },
@@ -1096,6 +1114,125 @@ impl McpBackend {
                     let status = resp.status();
                     let body = resp.text().await.unwrap_or_default();
                     anyhow::bail!("Failed to update concurrency limits ({status}): {body}");
+                }
+                Ok(resp.json().await?)
+            }
+        }
+    }
+
+    async fn get_flight_limits(&self) -> Result<Value> {
+        match self {
+            McpBackend::Embedded { store, .. } => {
+                let persisted = store.get_flight_limits_async().await?;
+                if let Some(ref p) = persisted {
+                    let _ =
+                        crate::engine::config::set_current_flight_limits(p.max_bytes, p.max_rows);
+                }
+                let active = crate::engine::config::current_flight_limits();
+                Ok(json!({
+                    "max_bytes": active.max_bytes,
+                    "max_rows": active.max_rows,
+                    "default_max_bytes": crate::engine::config::DEFAULT_FLIGHT_MAX_BYTES,
+                    "min_max_bytes": crate::engine::config::MIN_FLIGHT_MAX_BYTES,
+                    "max_bytes_cap": crate::engine::config::MAX_FLIGHT_MAX_BYTES_CAP,
+                    "max_rows_cap": crate::engine::config::MAX_FLIGHT_MAX_ROWS_CAP,
+                    "source": if persisted.is_some() { "persisted" } else { "default" },
+                    "updated_at": persisted.map(|p| p.updated_at),
+                }))
+            }
+            McpBackend::Remote { server_url, client } => {
+                let base = server_url.trim_end_matches('/');
+                let resp = client
+                    .get(format!("{base}/api/v1/admin/settings/flight"))
+                    .send()
+                    .await?;
+                if !resp.status().is_success() {
+                    let status = resp.status();
+                    let body = resp.text().await.unwrap_or_default();
+                    anyhow::bail!("Failed to get Arrow Flight limits ({status}): {body}");
+                }
+                Ok(resp.json().await?)
+            }
+        }
+    }
+
+    async fn update_flight_limits(&self, args: &HashMap<String, Value>) -> Result<Value> {
+        let max_bytes = match args.get("max_bytes") {
+            Some(v) => {
+                let raw = v
+                    .as_u64()
+                    .ok_or_else(|| anyhow::anyhow!("'max_bytes' must be a positive integer"))?;
+                Some(raw)
+            }
+            None => None,
+        };
+        let clear_max_rows = args
+            .get("clear_max_rows")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let max_rows = match args.get("max_rows") {
+            Some(Value::Null) => None,
+            Some(v) => {
+                let raw = v
+                    .as_u64()
+                    .ok_or_else(|| anyhow::anyhow!("'max_rows' must be a positive integer"))?;
+                Some(usize::try_from(raw).map_err(|_| anyhow::anyhow!("'max_rows' overflow"))?)
+            }
+            None => None,
+        };
+        if max_bytes.is_none() && max_rows.is_none() && !clear_max_rows {
+            anyhow::bail!("Provide at least one of 'max_bytes', 'max_rows', or 'clear_max_rows'");
+        }
+        match self {
+            McpBackend::Embedded { store, .. } => {
+                let current = crate::engine::config::current_flight_limits();
+                let next_bytes = max_bytes.unwrap_or(current.max_bytes);
+                let next_rows = if clear_max_rows {
+                    None
+                } else if max_rows.is_some() {
+                    max_rows
+                } else {
+                    current.max_rows
+                };
+                crate::engine::config::validate_flight_limits(next_bytes, next_rows)
+                    .map_err(|e| anyhow::anyhow!(e))?;
+                let saved = store
+                    .set_flight_limits_async(next_bytes, next_rows, chrono::Utc::now())
+                    .await?;
+                crate::engine::config::set_current_flight_limits(saved.max_bytes, saved.max_rows)
+                    .map_err(|e| anyhow::anyhow!(e))?;
+                Ok(json!({
+                    "max_bytes": saved.max_bytes,
+                    "max_rows": saved.max_rows,
+                    "default_max_bytes": crate::engine::config::DEFAULT_FLIGHT_MAX_BYTES,
+                    "min_max_bytes": crate::engine::config::MIN_FLIGHT_MAX_BYTES,
+                    "max_bytes_cap": crate::engine::config::MAX_FLIGHT_MAX_BYTES_CAP,
+                    "max_rows_cap": crate::engine::config::MAX_FLIGHT_MAX_ROWS_CAP,
+                    "source": "persisted",
+                    "updated_at": saved.updated_at,
+                }))
+            }
+            McpBackend::Remote { server_url, client } => {
+                let base = server_url.trim_end_matches('/');
+                let mut payload = serde_json::Map::new();
+                if let Some(b) = max_bytes {
+                    payload.insert("max_bytes".to_string(), json!(b));
+                }
+                if let Some(r) = max_rows {
+                    payload.insert("max_rows".to_string(), json!(r));
+                }
+                if clear_max_rows {
+                    payload.insert("clear_max_rows".to_string(), json!(true));
+                }
+                let resp = client
+                    .put(format!("{base}/api/v1/admin/settings/flight"))
+                    .json(&Value::Object(payload))
+                    .send()
+                    .await?;
+                if !resp.status().is_success() {
+                    let status = resp.status();
+                    let body = resp.text().await.unwrap_or_default();
+                    anyhow::bail!("Failed to update Arrow Flight limits ({status}): {body}");
                 }
                 Ok(resp.json().await?)
             }
@@ -2446,6 +2583,45 @@ impl McpServer {
             annotations: None,
         };
 
+        let get_flight_limits_tool = Tool {
+            name: "get_flight_limits".to_string(),
+            description: Some(
+                "Read active runtime Arrow Flight / FlightSQL step read limits (max_bytes and optional max_rows)."
+                    .to_string(),
+            ),
+            input_schema: json!({
+                "type": "object",
+                "properties": {}
+            }),
+            annotations: None,
+        };
+
+        let update_flight_limits_tool = Tool {
+            name: "update_flight_limits".to_string(),
+            description: Some(
+                "Update runtime Arrow Flight / FlightSQL step read limits (max_bytes and/or max_rows) without restarting the server."
+                    .to_string(),
+            ),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "max_bytes": {
+                        "type": "integer",
+                        "description": "Maximum bytes materialized per Arrow Flight step read (1024..=1073741824; default 10485760 = 10 MiB)."
+                    },
+                    "max_rows": {
+                        "type": "integer",
+                        "description": "Optional maximum rows materialized per Arrow Flight step read (1..=10000000)."
+                    },
+                    "clear_max_rows": {
+                        "type": "boolean",
+                        "description": "When true, clears any configured row cap so only max_bytes applies."
+                    }
+                }
+            }),
+            annotations: None,
+        };
+
         let compare_results_tool = Tool {
             name: "compare_results".to_string(),
             description: Some(
@@ -2505,6 +2681,8 @@ impl McpServer {
             update_concurrency_limits_tool,
             tool_update_concurrency_limits,
         )
+        .register_tool(get_flight_limits_tool, tool_get_flight_limits)
+        .register_tool(update_flight_limits_tool, tool_update_flight_limits)
         .register_tool(compare_results_tool, tool_compare_results);
         for (tool, handler) in profile_and_variable_tool_registrations() {
             builder = builder.register_tool(tool, handler);

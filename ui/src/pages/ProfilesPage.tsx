@@ -139,6 +139,9 @@ export function ProfilesPage() {
   const [connTopic, setConnTopic] = React.useState('');
   const [connNodes, setConnNodes] = React.useState('');
   const [connKeyspace, setConnKeyspace] = React.useState('');
+  const [connContainer, setConnContainer] = React.useState('');
+  const [connRegion, setConnRegion] = React.useState('');
+  const [connConnectionString, setConnConnectionString] = React.useState('');
   const [connProto, setConnProto] = React.useState('');
   const [connAuthProfile, setConnAuthProfile] = React.useState('__none__');
   const [connTlsProfile, setConnTlsProfile] = React.useState('__none__');
@@ -173,6 +176,10 @@ export function ProfilesPage() {
   const [authTokenJsonPath, setAuthTokenJsonPath] = React.useState('token');
   const [authExpiresJsonPath, setAuthExpiresJsonPath] = React.useState('');
   const [authBodyJson, setAuthBodyJson] = React.useState('');
+  const [authEntraCredential, setAuthEntraCredential] = React.useState('azure_cli');
+  const [authTenantId, setAuthTenantId] = React.useState('');
+  const [authCertPath, setAuthCertPath] = React.useState('');
+  const [authTokenFilePath, setAuthTokenFilePath] = React.useState('');
 
   // TLS modal state
   const [tlsDialogOpen, setTlsDialogOpen] = React.useState(false);
@@ -319,6 +326,9 @@ export function ProfilesPage() {
     setConnTopic('');
     setConnNodes('');
     setConnKeyspace('');
+    setConnContainer('');
+    setConnRegion('');
+    setConnConnectionString('');
     setConnProto('');
     setConnAuthProfile('__none__');
     setConnTlsProfile('__none__');
@@ -350,6 +360,9 @@ export function ProfilesPage() {
     setConnTopic(item.topic ?? '');
     setConnNodes((item.nodes ?? []).join(', '));
     setConnKeyspace(item.keyspace ?? '');
+    setConnContainer(item.container ?? '');
+    setConnRegion(item.region ?? '');
+    setConnConnectionString('');
     setConnProto(
       Array.isArray(item.proto) ? item.proto.join(', ') : (item.proto ?? ''),
     );
@@ -389,7 +402,7 @@ export function ProfilesPage() {
       if (connMaxConns.trim()) pool.max_connections = Number(connMaxConns.trim());
       if (connAcquireTimeout.trim()) pool.acquire_timeout = connAcquireTimeout.trim();
       if (connProtocol === 'http') pool.cookie_mode = connCookieMode;
-      if (connProtocol === 'grpc' && connChannels.trim()) {
+      if ((connProtocol === 'grpc' || connProtocol === 'arrow_flight') && connChannels.trim()) {
         pool.channels = Number(connChannels.trim());
       }
       if (Object.keys(pool).length > 0) {
@@ -403,9 +416,9 @@ export function ProfilesPage() {
         if (connHeadersJson.trim()) {
           payload.headers = JSON.parse(connHeadersJson) as Record<string, string>;
         }
-      } else if (connProtocol === 'grpc') {
+      } else if (connProtocol === 'grpc' || connProtocol === 'arrow_flight') {
         payload.endpoint = connEndpoint.trim();
-        if (connProto.trim()) {
+        if (connProtocol === 'grpc' && connProto.trim()) {
           const list = connProto
             .split(',')
             .map((s) => s.trim())
@@ -437,6 +450,16 @@ export function ProfilesPage() {
           .map((s) => s.trim())
           .filter(Boolean);
         if (connKeyspace.trim()) payload.keyspace = connKeyspace.trim();
+      } else if (connProtocol === 'cosmos') {
+        if (connEndpoint.trim()) payload.endpoint = connEndpoint.trim();
+        if (connConnectionString.trim()) {
+          payload.connection_string = connConnectionString.trim();
+        } else if (editingConn?.has_secret && editingConn.protocol === 'cosmos' && editingConn.connection_string) {
+          payload.connection_string = REDACTED;
+        }
+        if (connDatabase.trim()) payload.database = connDatabase.trim();
+        if (connContainer.trim()) payload.container = connContainer.trim();
+        if (connRegion.trim()) payload.region = connRegion.trim();
       }
 
       if (editingConn) {
@@ -475,6 +498,10 @@ export function ProfilesPage() {
     setAuthTokenJsonPath('token');
     setAuthExpiresJsonPath('');
     setAuthBodyJson('{"username":"demo","password":"secret"}');
+    setAuthEntraCredential('azure_cli');
+    setAuthTenantId('');
+    setAuthCertPath('');
+    setAuthTokenFilePath('');
     setFormError(null);
     setAuthDialogOpen(true);
   };
@@ -500,6 +527,10 @@ export function ProfilesPage() {
     setAuthTokenJsonPath(item.token_json_path ?? 'token');
     setAuthExpiresJsonPath(item.expires_in_json_path ?? '');
     setAuthBodyJson(item.body ? JSON.stringify(item.body, null, 2) : '');
+    setAuthEntraCredential(item.credential ?? 'azure_cli');
+    setAuthTenantId(item.tenant_id ?? '');
+    setAuthCertPath(item.certificate_path ?? '');
+    setAuthTokenFilePath(item.token_file_path ?? '');
     setFormError(null);
     setAuthDialogOpen(true);
   };
@@ -537,6 +568,16 @@ export function ProfilesPage() {
         payload.auth_method = authMethod;
         payload.retry_on_401 = authRetry401;
         if (authTlsProfile !== '__none__') payload.tls_profile = authTlsProfile;
+      } else if (authType === 'azure_entra') {
+        payload.credential = authEntraCredential;
+        if (authTenantId.trim()) payload.tenant_id = authTenantId.trim();
+        if (authClientId.trim()) payload.client_id = authClientId.trim();
+        if (authEntraCredential === 'client_secret') {
+          payload.client_secret = secretVal(authClientSecret);
+        }
+        if (authCertPath.trim()) payload.certificate_path = authCertPath.trim();
+        if (authTokenFilePath.trim()) payload.token_file_path = authTokenFilePath.trim();
+        if (authScope.trim()) payload.scope = authScope.trim();
       } else if (authType === 'token_endpoint') {
         payload.token_url = authTokenUrl.trim();
         payload.method = 'POST';
@@ -549,6 +590,16 @@ export function ProfilesPage() {
         }
         payload.retry_on_401 = authRetry401;
         if (authTlsProfile !== '__none__') payload.tls_profile = authTlsProfile;
+      } else if (authType === 'azure_entra') {
+        payload.credential = authEntraCredential;
+        if (authTenantId.trim()) payload.tenant_id = authTenantId.trim();
+        if (authClientId.trim()) payload.client_id = authClientId.trim();
+        if (authEntraCredential === 'client_secret') {
+          payload.client_secret = secretVal(authClientSecret);
+        }
+        if (authCertPath.trim()) payload.certificate_path = authCertPath.trim();
+        if (authTokenFilePath.trim()) payload.token_file_path = authTokenFilePath.trim();
+        if (authScope.trim()) payload.scope = authScope.trim();
       }
 
       if (editingAuth) {
@@ -1358,6 +1409,8 @@ export function ProfilesPage() {
                     <SelectItem value="kafka">kafka</SelectItem>
                     <SelectItem value="eventhub">eventhub</SelectItem>
                     <SelectItem value="cassandra">cassandra</SelectItem>
+                    <SelectItem value="arrow_flight">arrow_flight</SelectItem>
+                    <SelectItem value="cosmos">cosmos</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -1387,7 +1440,7 @@ export function ProfilesPage() {
               </div>
             )}
 
-            {(connProtocol === 'grpc' || connProtocol === 'ldap') && (
+            {(connProtocol === 'grpc' || connProtocol === 'arrow_flight' || connProtocol === 'ldap') && (
               <div className="space-y-2">
                 <div className="space-y-1">
                   <label className="text-xs font-medium">Endpoint</label>
@@ -1395,7 +1448,11 @@ export function ProfilesPage() {
                     value={connEndpoint}
                     onChange={(e) => setConnEndpoint(e.target.value)}
                     placeholder={
-                      connProtocol === 'grpc' ? 'https://127.0.0.1:9001' : 'ldap://127.0.0.1:10389'
+                      connProtocol === 'grpc'
+                        ? 'https://127.0.0.1:9001'
+                        : connProtocol === 'arrow_flight'
+                          ? 'http://127.0.0.1:31337'
+                          : 'ldap://127.0.0.1:10389'
                     }
                     required
                   />
@@ -1424,6 +1481,49 @@ export function ProfilesPage() {
                     />
                   </div>
                 )}
+              </div>
+            )}
+
+            {connProtocol === 'cosmos' && (
+              <div className="space-y-2">
+                <div className="space-y-1">
+                  <label className="text-xs font-medium">Endpoint</label>
+                  <Input
+                    value={connEndpoint}
+                    onChange={(e) => setConnEndpoint(e.target.value)}
+                    placeholder="https://<account>.documents.azure.com:443/"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-medium">Connection String (optional)</label>
+                  <Input
+                    type="password"
+                    value={connConnectionString}
+                    onChange={(e) => setConnConnectionString(e.target.value)}
+                    placeholder={
+                      editingConn?.connection_string
+                        ? 'Leave blank to keep existing connection string'
+                        : 'env://ATLASURI_COSMOS_CONN_STRING'
+                    }
+                  />
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <Input
+                    placeholder="Database"
+                    value={connDatabase}
+                    onChange={(e) => setConnDatabase(e.target.value)}
+                  />
+                  <Input
+                    placeholder="Container"
+                    value={connContainer}
+                    onChange={(e) => setConnContainer(e.target.value)}
+                  />
+                  <Input
+                    placeholder="Region (Central US)"
+                    value={connRegion}
+                    onChange={(e) => setConnRegion(e.target.value)}
+                  />
+                </div>
               </div>
             )}
 
@@ -1569,11 +1669,11 @@ export function ProfilesPage() {
               </div>
             )}
 
-            {connProtocol === 'grpc' && (
+            {(connProtocol === 'grpc' || connProtocol === 'arrow_flight') && (
               <Input
                 type="number"
                 min={1}
-                placeholder="gRPC channels (1)"
+                placeholder={connProtocol === 'arrow_flight' ? 'Flight gRPC channels (1)' : 'gRPC channels (1)'}
                 value={connChannels}
                 onChange={(e) => setConnChannels(e.target.value)}
               />
@@ -1635,6 +1735,7 @@ export function ProfilesPage() {
                     oauth2_client_credentials
                   </SelectItem>
                   <SelectItem value="token_endpoint">token_endpoint</SelectItem>
+                  <SelectItem value="azure_entra">azure_entra</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -1775,6 +1876,65 @@ export function ProfilesPage() {
                   placeholder='{"username":"svc","password":"env://SVC_PASS"}'
                   value={authBodyJson}
                   onChange={(e) => setAuthBodyJson(e.target.value)}
+                />
+              </div>
+            )}
+
+            {authType === 'azure_entra' && (
+              <div className="space-y-2">
+                <Select value={authEntraCredential} onValueChange={setAuthEntraCredential}>
+                  <SelectTrigger>
+                    <SelectValue placeholder="Credential type" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="azure_cli">azure_cli</SelectItem>
+                    <SelectItem value="developer_tools">developer_tools</SelectItem>
+                    <SelectItem value="managed_identity">managed_identity</SelectItem>
+                    <SelectItem value="workload_identity">workload_identity</SelectItem>
+                    <SelectItem value="client_secret">client_secret</SelectItem>
+                    <SelectItem value="client_certificate">client_certificate</SelectItem>
+                  </SelectContent>
+                </Select>
+                <div className="grid grid-cols-2 gap-2">
+                  <Input
+                    placeholder="Tenant ID (optional)"
+                    value={authTenantId}
+                    onChange={(e) => setAuthTenantId(e.target.value)}
+                  />
+                  <Input
+                    placeholder="Client ID (optional)"
+                    value={authClientId}
+                    onChange={(e) => setAuthClientId(e.target.value)}
+                  />
+                </div>
+                {authEntraCredential === 'client_secret' && (
+                  <Input
+                    type="password"
+                    placeholder={
+                      editingAuth ? 'Leave blank to keep existing client secret' : 'env://AZURE_CLIENT_SECRET'
+                    }
+                    value={authClientSecret}
+                    onChange={(e) => setAuthClientSecret(e.target.value)}
+                  />
+                )}
+                {authEntraCredential === 'client_certificate' && (
+                  <Input
+                    placeholder="Certificate path (.pem/.pfx)"
+                    value={authCertPath}
+                    onChange={(e) => setAuthCertPath(e.target.value)}
+                  />
+                )}
+                {authEntraCredential === 'workload_identity' && (
+                  <Input
+                    placeholder="Federated token file path"
+                    value={authTokenFilePath}
+                    onChange={(e) => setAuthTokenFilePath(e.target.value)}
+                  />
+                )}
+                <Input
+                  placeholder="Scope (default: https://cosmos.azure.com/.default)"
+                  value={authScope}
+                  onChange={(e) => setAuthScope(e.target.value)}
                 />
               </div>
             )}

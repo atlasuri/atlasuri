@@ -1,0 +1,50 @@
+[
+  {
+    "id": "00123",
+    "pk": "fixture-batch",
+    "name": "Leading Zero Record",
+    "label": "café-日本語",
+    "count": 42,
+    "price": 19.95,
+    "active": true,
+    "note": "",
+    "tags": ["alpha", "beta", "special?&#%/"],
+    "nested": {
+      "tier": "gold",
+      "retries": 0,
+      "region": "Central US"
+    }
+  },
+  {
+    "id": "item-unicode-2",
+    "pk": "fixture-batch",
+    "name": "Quote \"Escaped\" & Symbols",
+    "label": "naïve résumé — 東京",
+    "count": 0,
+    "price": 0.5,
+    "active": false,
+    "note": "line1 line2",
+    "tags": ["unicode", "edge-case"],
+    "nested": {
+      "tier": "silver",
+      "retries": 3,
+      "region": "East US"
+    }
+  },
+  {
+    "id": "00007",
+    "pk": "fixture-batch",
+    "name": "Seven Zero Padded",
+    "label": "ASCII-clean",
+    "count": 1000,
+    "price": 1234.56,
+    "active": true,
+    "note": "boundary check",
+    "tags": [],
+    "nested": {
+      "tier": "platinum",
+      "retries": 1,
+      "region": "West US 2"
+    }
+  }
+]

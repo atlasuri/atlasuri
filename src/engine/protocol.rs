@@ -29,7 +29,11 @@ impl ProtocolResponse {
     pub(crate) fn is_success(&self, protocol: &str) -> bool {
         self.meta.get("failure").is_none()
             && match protocol {
-                "grpc" | "ldap" => self.status_code == 0,
+                "grpc" | "ldap" | "arrow_flight" | "flight_sql" => self.status_code == 0,
+                "cosmos" | "cosmos_nosql" | "cosmosdb.nosql" => {
+                    (200..300).contains(&self.status_code)
+                        || (self.status_code == 304 && self.meta.get("not_modified").is_some())
+                }
                 _ => (200..300).contains(&self.status_code),
             }
     }
@@ -46,6 +50,7 @@ impl ProtocolResponse {
 
     /// Extracts a lossless typed JSON value from the response.
     #[must_use]
+    #[hotpath::measure]
     pub fn extract_value(&self, path: &str) -> Option<serde_json::Value> {
         if path == "response.status" || path == "response.status_code" {
             return Some(serde_json::Value::Number(self.status_code.into()));
@@ -155,6 +160,7 @@ pub trait ProtocolExecutor {
 
 /// Interpolates an HTTP `endpoint` and appends sorted, URL-encoded query `params`.
 #[must_use]
+#[hotpath::measure]
 pub fn build_url_with_params(
     endpoint: &str,
     params: Option<&HashMap<String, String>>,
@@ -230,6 +236,7 @@ fn append_query_param(raw_url: &str, key: &str, val: &str) -> String {
     format!("{raw_url}{sep}{key}={val}")
 }
 
+#[hotpath::measure]
 fn build_http_request(
     client: &reqwest::Client,
     method: Method,
@@ -1295,6 +1302,8 @@ mod tests {
             descriptor_set: None,
             tls: None,
             ldap: None,
+            flight: None,
+            cosmos: None,
             connection: None,
             query: None,
             r#async: None,

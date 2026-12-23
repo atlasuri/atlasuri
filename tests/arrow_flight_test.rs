@@ -25,8 +25,8 @@ use arrow_flight::encode::FlightDataEncoderBuilder;
 use arrow_flight::flight_service_server::FlightService;
 use arrow_flight::sql::server::{FlightSqlService, PeekableFlightDataStream};
 use arrow_flight::sql::{
-    Any, CommandGetSqlInfo, CommandStatementIngest, CommandStatementQuery,
-    CommandStatementUpdate, ProstMessageExt, SqlInfo, TicketStatementQuery,
+    Any, CommandGetSqlInfo, CommandStatementIngest, CommandStatementQuery, CommandStatementUpdate,
+    ProstMessageExt, SqlInfo, TicketStatementQuery,
 };
 use arrow_flight::{
     FlightData, FlightDescriptor, FlightEndpoint, FlightInfo, HandshakeRequest, HandshakeResponse,
@@ -35,7 +35,9 @@ use arrow_flight::{
 use arrow_schema::{DataType, Field, Fields, Schema, TimeUnit};
 use atlasuri::dsl::dsl_parser::TestPlan;
 use atlasuri::engine::compiler::Compiler;
-use atlasuri::engine::config::{DEFAULT_FLIGHT_MAX_BYTES, StorageConfig, set_current_flight_limits};
+use atlasuri::engine::config::{
+    DEFAULT_FLIGHT_MAX_BYTES, StorageConfig, set_current_flight_limits,
+};
 use atlasuri::engine::data_source::DataSourceRegistry;
 use atlasuri::engine::manager::RunManager;
 use atlasuri::engine::pool::{PoolManager, PoolScope};
@@ -103,11 +105,17 @@ impl TestFlightState {
 
 fn build_lossless_batch() -> RecordBatch {
     let i64_arr: ArrayRef = Arc::new(arrow_array::Int64Array::from(vec![Some(i64::MAX), None]));
-    let u64_arr: ArrayRef = Arc::new(arrow_array::UInt64Array::from(vec![Some(u64::MAX), Some(0)]));
+    let u64_arr: ArrayRef = Arc::new(arrow_array::UInt64Array::from(vec![
+        Some(u64::MAX),
+        Some(0),
+    ]));
     let dec128_arr: ArrayRef = Arc::new(
-        arrow_array::Decimal128Array::from(vec![Some(1234567890123456789012345i128), Some(-42i128)])
-            .with_precision_and_scale(38, 4)
-            .unwrap(),
+        arrow_array::Decimal128Array::from(vec![
+            Some(1234567890123456789012345i128),
+            Some(-42i128),
+        ])
+        .with_precision_and_scale(38, 4)
+        .unwrap(),
     );
     let dec256_arr: ArrayRef = Arc::new(
         arrow_array::Decimal256Array::from(vec![
@@ -123,8 +131,10 @@ fn build_lossless_batch() -> RecordBatch {
         .unwrap(),
     );
     let date32_arr: ArrayRef = Arc::new(arrow_array::Date32Array::from(vec![Some(20089), None])); // 2025-01-01
-    let date64_arr: ArrayRef =
-        Arc::new(arrow_array::Date64Array::from(vec![Some(1_735_689_600_000), None]));
+    let date64_arr: ArrayRef = Arc::new(arrow_array::Date64Array::from(vec![
+        Some(1_735_689_600_000),
+        None,
+    ]));
     let time64_arr: ArrayRef = Arc::new(arrow_array::Time64NanosecondArray::from(vec![
         Some(3_723_004_005_006i64), // 01:02:03.004005006
         None,
@@ -313,14 +323,11 @@ impl FlightSqlService for TestFlightState {
             protocol_version: 0,
             payload: token.clone().into_bytes().into(),
         };
-        let mut response = Response::new(
-            Box::pin(stream::once(async move { Ok(resp) }))
-                as Pin<Box<dyn Stream<Item = Result<HandshakeResponse, Status>> + Send>>,
-        );
-        response.metadata_mut().insert(
-            "authorization",
-            format!("Bearer {token}").parse().unwrap(),
-        );
+        let mut response = Response::new(Box::pin(stream::once(async move { Ok(resp) }))
+            as Pin<Box<dyn Stream<Item = Result<HandshakeResponse, Status>> + Send>>);
+        response
+            .metadata_mut()
+            .insert("authorization", format!("Bearer {token}").parse().unwrap());
         Ok(response)
     }
 
@@ -425,12 +432,10 @@ impl FlightSqlService for TestFlightState {
         request: Request<FlightDescriptor>,
     ) -> Result<Response<FlightInfo>, Status> {
         self.check_auth(&request)?;
-        let t = CommandGetSqlInfo { info: vec![] }
-            .as_any()
-            .encode_to_vec();
-        Ok(Response::new(
-            FlightInfo::new().with_endpoint(FlightEndpoint::new().with_ticket(Ticket::new(t))),
-        ))
+        let t = CommandGetSqlInfo { info: vec![] }.as_any().encode_to_vec();
+        Ok(Response::new(FlightInfo::new().with_endpoint(
+            FlightEndpoint::new().with_ticket(Ticket::new(t)),
+        )))
     }
 
     async fn do_get_sql_info(
@@ -448,8 +453,9 @@ impl FlightSqlService for TestFlightState {
             schema,
             vec![
                 Arc::new(arrow_array::UInt32Array::from(vec![0u32])) as ArrayRef,
-                Arc::new(arrow_array::StringArray::from(vec!["AtlasuriTestFlightSQL"]))
-                    as ArrayRef,
+                Arc::new(arrow_array::StringArray::from(vec![
+                    "AtlasuriTestFlightSQL",
+                ])) as ArrayRef,
             ],
         )
         .unwrap();
@@ -537,7 +543,10 @@ fn build_profile_registry(
 {tls_ref}"#
     );
     let overlay = FileProfileLoader::from_yaml_str(&yaml).unwrap();
-    (Arc::new(ProfileRegistry::new(None, Some(Arc::new(overlay)))), dir)
+    (
+        Arc::new(ProfileRegistry::new(None, Some(Arc::new(overlay)))),
+        dir,
+    )
 }
 
 static FLIGHT_LIMITS_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -714,7 +723,15 @@ scenario:
     protocol: arrow_flight
     query: SELECT 1
 "#;
-    let probe_out = validate_plan(probe_yaml, Some("default"), &registry, None, true, Some("5s")).await;
+    let probe_out = validate_plan(
+        probe_yaml,
+        Some("default"),
+        &registry,
+        None,
+        true,
+        Some("5s"),
+    )
+    .await;
     assert_eq!(probe_out["valid"], json!(true), "{probe_out}");
 
     // max_rows cap fails loudly
@@ -773,7 +790,11 @@ scenario:
         .into_iter()
         .map(|s| serde_json::from_str(&s).unwrap())
         .collect();
-    assert_eq!(biz_results.len(), 6, "business errors must not trip breaker");
+    assert_eq!(
+        biz_results.len(),
+        6,
+        "business errors must not trip breaker"
+    );
     assert!(
         biz_results
             .iter()
@@ -1036,28 +1057,22 @@ async fn arrow_flight_rest_and_mcp_limits() {
         limiter,
         prometheus: Some(prometheus),
     };
-    let mcp_get: serde_json::Value = serde_json::from_str(
-        &mcp.handle_tool("get_flight_limits", &HashMap::new()).await,
-    )
-    .unwrap();
+    let mcp_get: serde_json::Value =
+        serde_json::from_str(&mcp.handle_tool("get_flight_limits", &HashMap::new()).await).unwrap();
     assert_eq!(mcp_get["max_bytes"], 2048);
     assert_eq!(mcp_get["max_rows"], 25);
 
     let mut bad_args = HashMap::new();
     bad_args.insert("max_bytes".to_string(), json!(100));
-    let mcp_bad: serde_json::Value = serde_json::from_str(
-        &mcp.handle_tool("update_flight_limits", &bad_args).await,
-    )
-    .unwrap();
+    let mcp_bad: serde_json::Value =
+        serde_json::from_str(&mcp.handle_tool("update_flight_limits", &bad_args).await).unwrap();
     assert!(mcp_bad["error"].is_string(), "expected error: {mcp_bad}");
 
     let mut clear_args = HashMap::new();
     clear_args.insert("max_bytes".to_string(), json!(DEFAULT_FLIGHT_MAX_BYTES));
     clear_args.insert("clear_max_rows".to_string(), json!(true));
-    let mcp_ok: serde_json::Value = serde_json::from_str(
-        &mcp.handle_tool("update_flight_limits", &clear_args).await,
-    )
-    .unwrap();
+    let mcp_ok: serde_json::Value =
+        serde_json::from_str(&mcp.handle_tool("update_flight_limits", &clear_args).await).unwrap();
     assert_eq!(mcp_ok["max_bytes"], DEFAULT_FLIGHT_MAX_BYTES);
     assert!(mcp_ok["max_rows"].is_null());
 

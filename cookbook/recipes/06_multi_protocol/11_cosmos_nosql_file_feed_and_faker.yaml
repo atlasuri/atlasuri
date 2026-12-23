@@ -1,0 +1,47 @@
+test: cookbook.cosmos.file_feed_and_faker
+description: |
+  Demonstrates combining a JSON file data source and faker synthetic generator
+  to insert documents into Azure Cosmos DB NoSQL and verify responses.
+  Uses noop mode for offline CI validation; replace endpoint with a named cosmos profile for live runs.
+
+config:
+  virtual_users: 1
+  iterations: until_eof
+  trace_mode: full
+  mock_strategy: disabled
+  cosmos:
+    endpoint: cosmos://noop
+    database: appdb
+    container: items
+
+data_sources:
+  - name: seed_rows
+    source: json
+    path: tests/fixtures/cosmos_input_data.json
+    sampling: sequential
+  - name: fake_audit
+    generator: faker
+    fields:
+      auditId: "${$faker.uuid()}"
+      actor: "${$faker.email()}"
+      actorName: "${$faker.name()}"
+      createdAt: "${$faker.iso8601()}"
+      score: "${$random.int(10, 100)}"
+
+scenario:
+  - name: insert_seed_record
+    protocol: cosmos
+    cosmos:
+      operation: upsert_item
+      partition_key: "${$seed_rows.pk}"
+      item:
+        id: "${$seed_rows.id}"
+        pk: "${$seed_rows.pk}"
+        name: "${$seed_rows.name}"
+        label: "${$seed_rows.label}"
+        auditId: "${$fake_audit.auditId}"
+        actor: "${$fake_audit.actor}"
+        createdAt: "${$fake_audit.createdAt}"
+    validate:
+      - response.status == 200
+      - response.body.row_count == 0

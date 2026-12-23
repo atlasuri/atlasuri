@@ -50,8 +50,8 @@ pub fn classify_failure(
             Some(code) if code >= 500 || code == 0 => FailureClass::System,
             _ => FailureClass::Business,
         },
-        // gRPC status codes: UNKNOWN(2), DEADLINE_EXCEEDED(4), RESOURCE_EXHAUSTED(8), INTERNAL(13), UNAVAILABLE(14)
-        "grpc" => match status_code {
+        // gRPC / Arrow Flight status codes: UNKNOWN(2), DEADLINE_EXCEEDED(4), RESOURCE_EXHAUSTED(8), INTERNAL(13), UNAVAILABLE(14)
+        "grpc" | "arrow_flight" | "flight_sql" => match status_code {
             Some(2 | 4 | 8 | 13 | 14) => FailureClass::System,
             _ => FailureClass::Business,
         },
@@ -63,6 +63,13 @@ pub fn classify_failure(
         // Kafka / EventHub broker outages and timeouts reported via synthetic 5xx status codes
         "kafka" | "eventhub" => match status_code {
             Some(code) if code >= 500 || code == 0 => FailureClass::System,
+            _ => FailureClass::Business,
+        },
+        // Cosmos DB NoSQL: 429 (throttled), 408 (timeout), 5xx, or 0 (transport) are system; 404/409/412 are business
+        "cosmos" | "cosmos_nosql" | "cosmosdb.nosql" => match status_code {
+            Some(code) if code >= 500 || code == 429 || code == 408 || code == 0 => {
+                FailureClass::System
+            }
             _ => FailureClass::Business,
         },
         _ => FailureClass::Business,
@@ -91,7 +98,7 @@ pub struct SystemFailureCircuitBreaker {
     consecutive_failures: Option<usize>,
     tripped: AtomicBool,
     trip_token: CancellationToken,
-    inner: Mutex<BreakerInner>,
+    inner: hotpath::wrap::std::sync::Mutex<BreakerInner>,
 }
 
 impl SystemFailureCircuitBreaker {
@@ -127,7 +134,10 @@ impl SystemFailureCircuitBreaker {
             consecutive_failures,
             tripped: AtomicBool::new(false),
             trip_token: CancellationToken::new(),
-            inner: Mutex::new(BreakerInner::default()),
+            inner: hotpath::mutex!(
+                Mutex::new(BreakerInner::default()),
+                label = "circuit_breaker_inner"
+            ),
         }
     }
 
@@ -161,6 +171,7 @@ impl SystemFailureCircuitBreaker {
 
     /// Records a terminal post-retry step outcome at the current instant (`None` = healthy).
     /// Returns `true` if this outcome tripped the breaker.
+    #[hotpath::measure]
     pub fn record_outcome(
         &self,
         class: Option<FailureClass>,

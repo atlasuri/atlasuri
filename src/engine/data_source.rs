@@ -174,7 +174,19 @@ pub fn effective_exhaustion_policy(
         .source
         .as_deref()
         .map(|s| s.trim().to_ascii_lowercase())
-        .is_some_and(|k| matches!(k.as_str(), "csv" | "json" | "database" | "postgres"));
+        .is_some_and(|k| {
+            matches!(
+                k.as_str(),
+                "csv"
+                    | "json"
+                    | "database"
+                    | "postgres"
+                    | "arrow_flight"
+                    | "flight_sql"
+                    | "cosmos"
+                    | "cosmos_nosql"
+            )
+        });
 
     let repeat_once = match ds
         .repeat
@@ -292,7 +304,8 @@ pub fn validate_data_sources(defs: &[DataSource]) -> Result<()> {
                         })?;
                     }
                 }
-                "database" | "postgres" => {
+                "database" | "postgres" | "arrow_flight" | "flight_sql" | "cosmos"
+                | "cosmos_nosql" => {
                     if ds
                         .connection
                         .as_deref()
@@ -316,7 +329,7 @@ pub fn validate_data_sources(defs: &[DataSource]) -> Result<()> {
                 }
                 other => {
                     bail!(
-                        "Unsupported data_source '{}' source type '{}': expected 'csv', 'json', 'database', or 'postgres'",
+                        "Unsupported data_source '{}' source type '{}': expected 'csv', 'json', 'database', 'postgres', 'arrow_flight', 'flight_sql', 'cosmos', or 'cosmos_nosql'",
                         name,
                         other
                     );
@@ -387,6 +400,8 @@ struct LocalMappedSource {
     schedule: Arc<MappedSchedule>,
     cursor: AtomicU64,
     on_exhausted: OnExhausted,
+    /// Keeps temporary backing files (e.g., streamed Arrow Flight NDJSON) alive for the mmap lifetime.
+    _temp_file: Option<Arc<tempfile::NamedTempFile>>,
 }
 
 impl LocalMappedSource {
@@ -909,6 +924,7 @@ impl DataSourceRegistry {
                                 schedule: Arc::new(schedule),
                                 cursor: AtomicU64::new(0),
                                 on_exhausted,
+                                _temp_file: None,
                             }),
                         ));
                     }
@@ -944,6 +960,197 @@ impl DataSourceRegistry {
                                 on_exhausted,
                                 source_seed,
                             )?),
+                        ));
+                    }
+                    "arrow_flight" | "flight_sql" => {
+                        let raw_conn = ds.connection.as_deref().unwrap_or("");
+                        let raw_query = ds.query.as_deref().unwrap_or("");
+                        let conn = interpolate_data_source_config_field(
+                            &env_ctx,
+                            &name,
+                            "connection",
+                            raw_conn,
+                            strict_variables,
+                        )?;
+                        let query = interpolate_data_source_config_field(
+                            &env_ctx,
+                            &name,
+                            "query",
+                            raw_query,
+                            strict_variables,
+                        )?;
+                        let pm = pool_manager.ok_or_else(|| {
+                            anyhow!(
+                                "arrow_flight data_source '{}' requires a PoolManager to resolve connections/TLS/auth",
+                                name
+                            )
+                        })?;
+                        let cfg =
+                            crate::engine::arrow_flight::FlightClientConfig::open_for_data_source(
+                                pm,
+                                env,
+                                &conn,
+                                ds.auth_profile.as_deref(),
+                                ds.tls_profile.as_deref(),
+                                None,
+                            )
+                            .await
+                            .with_context(|| {
+                                format!("Failed to connect arrow_flight data_source '{}'", name)
+                            })?;
+                        let temp = tempfile::NamedTempFile::new().with_context(|| {
+                            format!(
+                                "Failed to create temp file for arrow_flight data_source '{}'",
+                                name
+                            )
+                        })?;
+                        let mut writer = std::io::BufWriter::with_capacity(
+                            64 * 1024,
+                            temp.as_file().try_clone()?,
+                        );
+                        let (rows_streamed, _bytes) =
+                            crate::engine::arrow_flight::stream_flight_query_to_ndjson(
+                                &cfg,
+                                pm,
+                                &query,
+                                ds.max_bytes,
+                                ds.max_rows,
+                                &mut writer,
+                            )
+                            .await
+                            .with_context(|| {
+                                format!("Failed to stream arrow_flight data_source '{}'", name)
+                            })?;
+                        use std::io::Write as _;
+                        writer.flush()?;
+                        drop(writer);
+                        if rows_streamed == 0 {
+                            bail!("arrow_flight data_source '{}' returned 0 rows", name);
+                        }
+                        let temp_arc = Arc::new(temp);
+                        let temp_path = temp_arc.path().to_path_buf();
+                        let csv_opts = CsvParseOptions::default();
+                        let sample_size = ds.sample_size;
+                        let schedule =
+                            tokio::task::spawn_blocking(move || -> Result<MappedSchedule> {
+                                let mapped = MappedDataSource::open_with_options(
+                                    &temp_path, "json", csv_opts,
+                                )?;
+                                MappedSchedule::new(
+                                    Arc::new(mapped),
+                                    sampling,
+                                    sample_size,
+                                    effective_max_uses,
+                                    source_seed,
+                                )
+                            })
+                            .await
+                            .map_err(|e| anyhow!("MappedDataSource open task panicked: {e}"))??;
+                        sources.push((
+                            name,
+                            DataSourceKind::Mapped(LocalMappedSource {
+                                schedule: Arc::new(schedule),
+                                cursor: AtomicU64::new(0),
+                                on_exhausted,
+                                _temp_file: Some(temp_arc),
+                            }),
+                        ));
+                    }
+                    "cosmos" | "cosmos_nosql" => {
+                        let raw_conn = ds.connection.as_deref().unwrap_or("");
+                        let raw_query = ds.query.as_deref().unwrap_or("");
+                        let conn = interpolate_data_source_config_field(
+                            &env_ctx,
+                            &name,
+                            "connection",
+                            raw_conn,
+                            strict_variables,
+                        )?;
+                        let query = interpolate_data_source_config_field(
+                            &env_ctx,
+                            &name,
+                            "query",
+                            raw_query,
+                            strict_variables,
+                        )?;
+                        let pm = pool_manager.ok_or_else(|| {
+                            anyhow!(
+                                "cosmos data_source '{}' requires a PoolManager to resolve connections/TLS/auth",
+                                name
+                            )
+                        })?;
+                        let cfg = crate::engine::cosmos::CosmosClientConfig::open_for_data_source(
+                            pm,
+                            env,
+                            &conn,
+                            ds.database.as_deref(),
+                            ds.container.as_deref(),
+                            ds.auth_profile.as_deref(),
+                            ds.tls_profile.as_deref(),
+                            pm.cosmos_defaults.as_ref(),
+                        )
+                        .await
+                        .with_context(|| {
+                            format!("Failed to connect cosmos data_source '{}'", name)
+                        })?;
+                        let temp = tempfile::NamedTempFile::new().with_context(|| {
+                            format!(
+                                "Failed to create temp file for cosmos data_source '{}'",
+                                name
+                            )
+                        })?;
+                        let mut writer = std::io::BufWriter::with_capacity(
+                            64 * 1024,
+                            temp.as_file().try_clone()?,
+                        );
+                        let (rows_streamed, _bytes) =
+                            crate::engine::cosmos::stream_cosmos_query_to_ndjson(
+                                &cfg,
+                                pm,
+                                &query,
+                                ds.parameters.as_ref(),
+                                ds.partition_key.as_ref(),
+                                ds.max_bytes,
+                                ds.max_rows,
+                                &mut writer,
+                            )
+                            .await
+                            .with_context(|| {
+                                format!("Failed to stream cosmos data_source '{}'", name)
+                            })?;
+                        use std::io::Write as _;
+                        writer.flush()?;
+                        drop(writer);
+                        if rows_streamed == 0 {
+                            bail!("cosmos data_source '{}' returned 0 rows", name);
+                        }
+                        let temp_arc = Arc::new(temp);
+                        let temp_path = temp_arc.path().to_path_buf();
+                        let csv_opts = CsvParseOptions::default();
+                        let sample_size = ds.sample_size;
+                        let schedule =
+                            tokio::task::spawn_blocking(move || -> Result<MappedSchedule> {
+                                let mapped = MappedDataSource::open_with_options(
+                                    &temp_path, "json", csv_opts,
+                                )?;
+                                MappedSchedule::new(
+                                    Arc::new(mapped),
+                                    sampling,
+                                    sample_size,
+                                    effective_max_uses,
+                                    source_seed,
+                                )
+                            })
+                            .await
+                            .map_err(|e| anyhow!("MappedDataSource open task panicked: {e}"))??;
+                        sources.push((
+                            name,
+                            DataSourceKind::Mapped(LocalMappedSource {
+                                schedule: Arc::new(schedule),
+                                cursor: AtomicU64::new(0),
+                                on_exhausted,
+                                _temp_file: Some(temp_arc),
+                            }),
                         ));
                     }
                     other => bail!("Unsupported source '{}' on data_source '{}'", other, name),
@@ -1112,6 +1319,7 @@ impl DataSourceRegistry {
     }
 
     /// Draws one row from each source in order (supporting async gRPC `LeaseDataBatch`) and seeds `ctx`.
+    #[hotpath::measure]
     pub async fn seed_context_async(&self, ctx: &mut VuContext) -> Result<SeedOutcome> {
         let mut sampled: HashMap<String, DataRow> = HashMap::with_capacity(self.sources.len());
 
@@ -1294,6 +1502,7 @@ pub fn parse_csv_rows(content: &str) -> Result<Vec<DataRow>> {
 }
 
 /// Parses RFC-4180 CSV content using explicit header/column mapping options.
+#[hotpath::measure]
 pub fn parse_csv_rows_with_options(
     content: &str,
     csv_options: &CsvParseOptions,
@@ -1485,6 +1694,7 @@ fn parse_csv_records(input: &str) -> Result<Vec<Vec<String>>> {
 }
 
 /// Parses JSON (array of objects, single object, or NDJSON) into data rows.
+#[hotpath::measure]
 pub fn parse_json_rows(content: &str) -> Result<Vec<DataRow>> {
     let trimmed = content.trim();
     if trimmed.is_empty() {
@@ -1542,6 +1752,7 @@ pub fn parse_json_rows(content: &str) -> Result<Vec<DataRow>> {
     }
 }
 
+#[hotpath::measure]
 async fn load_postgres_rows(
     connection: &str,
     query: &str,

@@ -304,6 +304,7 @@ fn is_unauthenticated(err: &anyhow::Error) -> bool {
         .is_some_and(|s| s.code() == tonic::Code::Unauthenticated)
 }
 
+#[hotpath::measure]
 async fn invoke(
     connection: &GrpcConnection,
     msg: &DynamicMessage,
@@ -536,6 +537,7 @@ fn extract_metadata_headers(meta: &tonic::metadata::MetadataMap) -> HashMap<Stri
     map
 }
 
+#[hotpath::measure]
 async fn resolve_descriptor_pool(
     step: &Step,
     ctx: &VuContext,
@@ -663,6 +665,7 @@ pub(crate) async fn resolve_pool_via_reflection(
     Ok(DescriptorPool::from_file_descriptor_set(files)?)
 }
 
+#[hotpath::measure]
 async fn fetch_descriptors(
     connection: &GrpcConnection,
     symbol: &str,

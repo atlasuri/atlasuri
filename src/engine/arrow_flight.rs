@@ -93,15 +93,35 @@ pub fn classify_arrow_error(err: ArrowError) -> ConnectorError {
         || lower.contains("status: aborted")
         || lower.contains("status: unknown")
     {
-        ConnectorError::transport(PROTOCOL_NAME, format!("Arrow Flight RPC failed: {msg}"), Some(anyhow!(err)))
+        ConnectorError::transport(
+            PROTOCOL_NAME,
+            format!("Arrow Flight RPC failed: {msg}"),
+            Some(anyhow!(err)),
+        )
     } else if lower.contains("deadline exceeded") || lower.contains("timed out") {
-        ConnectorError::timeout(PROTOCOL_NAME, None, format!("Arrow Flight RPC timed out: {msg}"))
+        ConnectorError::timeout(
+            PROTOCOL_NAME,
+            None,
+            format!("Arrow Flight RPC timed out: {msg}"),
+        )
     } else if lower.contains("resource exhausted") {
-        ConnectorError::rate_limited(PROTOCOL_NAME, None, format!("Arrow Flight rate limited: {msg}"))
+        ConnectorError::rate_limited(
+            PROTOCOL_NAME,
+            None,
+            format!("Arrow Flight rate limited: {msg}"),
+        )
     } else if lower.contains("unauthenticated") {
-        ConnectorError::auth(PROTOCOL_NAME, true, format!("Arrow Flight unauthenticated: {msg}"))
+        ConnectorError::auth(
+            PROTOCOL_NAME,
+            true,
+            format!("Arrow Flight unauthenticated: {msg}"),
+        )
     } else if lower.contains("permission denied") {
-        ConnectorError::auth(PROTOCOL_NAME, false, format!("Arrow Flight permission denied: {msg}"))
+        ConnectorError::auth(
+            PROTOCOL_NAME,
+            false,
+            format!("Arrow Flight permission denied: {msg}"),
+        )
     } else if lower.contains("cancelled") || lower.contains("canceled") {
         ConnectorError::cancelled(msg)
     } else {
@@ -255,7 +275,9 @@ pub fn arrow_cell_to_json(array: &dyn Array, row: usize) -> Result<Value> {
         DataType::Int32 => Value::Number(Number::from(i64::from(
             array.as_primitive::<Int32Type>().value(row),
         ))),
-        DataType::Int64 => Value::Number(Number::from(array.as_primitive::<Int64Type>().value(row))),
+        DataType::Int64 => {
+            Value::Number(Number::from(array.as_primitive::<Int64Type>().value(row)))
+        }
         DataType::UInt8 => Value::Number(Number::from(u64::from(
             array.as_primitive::<UInt8Type>().value(row),
         ))),
@@ -271,7 +293,9 @@ pub fn arrow_cell_to_json(array: &dyn Array, row: usize) -> Result<Value> {
         DataType::Float16 => float_to_json(f64::from(
             array.as_primitive::<Float16Type>().value(row).to_f32(),
         )),
-        DataType::Float32 => float_to_json(f64::from(array.as_primitive::<Float32Type>().value(row))),
+        DataType::Float32 => {
+            float_to_json(f64::from(array.as_primitive::<Float32Type>().value(row)))
+        }
         DataType::Float64 => float_to_json(array.as_primitive::<Float64Type>().value(row)),
         DataType::Decimal128(_, scale) => {
             let v = array.as_primitive::<Decimal128Type>().value(row);
@@ -283,8 +307,8 @@ pub fn arrow_cell_to_json(array: &dyn Array, row: usize) -> Result<Value> {
         }
         DataType::Date32 => {
             let days = array.as_primitive::<Date32Type>().value(row);
-            let epoch = NaiveDate::from_ymd_opt(1970, 1, 1)
-                .ok_or_else(|| anyhow!("epoch date invalid"))?;
+            let epoch =
+                NaiveDate::from_ymd_opt(1970, 1, 1).ok_or_else(|| anyhow!("epoch date invalid"))?;
             let d = epoch
                 .checked_add_signed(chrono::Duration::days(i64::from(days)))
                 .ok_or_else(|| anyhow!("Date32 value {days} out of range"))?;
@@ -362,9 +386,7 @@ pub fn arrow_cell_to_json(array: &dyn Array, row: usize) -> Result<Value> {
         }
         DataType::Interval(unit) => match unit {
             arrow_schema::IntervalUnit::YearMonth => {
-                let v = array
-                    .as_primitive::<IntervalYearMonthType>()
-                    .value(row);
+                let v = array.as_primitive::<IntervalYearMonthType>().value(row);
                 Value::String(format!("{v}mo"))
             }
             arrow_schema::IntervalUnit::DayTime => {
@@ -372,16 +394,16 @@ pub fn arrow_cell_to_json(array: &dyn Array, row: usize) -> Result<Value> {
                 Value::String(format!("{}d{}ms", v.days, v.milliseconds))
             }
             arrow_schema::IntervalUnit::MonthDayNano => {
-                let v = array
-                    .as_primitive::<IntervalMonthDayNanoType>()
-                    .value(row);
+                let v = array.as_primitive::<IntervalMonthDayNanoType>().value(row);
                 Value::String(format!("{}mo{}d{}ns", v.months, v.days, v.nanoseconds))
             }
         },
         DataType::Utf8 => Value::String(array.as_string::<i32>().value(row).to_owned()),
         DataType::LargeUtf8 => Value::String(array.as_string::<i64>().value(row).to_owned()),
         DataType::Utf8View => Value::String(array.as_string_view().value(row).to_owned()),
-        DataType::Binary => Value::String(BASE64_STANDARD.encode(array.as_binary::<i32>().value(row))),
+        DataType::Binary => {
+            Value::String(BASE64_STANDARD.encode(array.as_binary::<i32>().value(row)))
+        }
         DataType::LargeBinary => {
             Value::String(BASE64_STANDARD.encode(array.as_binary::<i64>().value(row)))
         }
@@ -607,7 +629,11 @@ pub fn infer_schema_from_json_rows(rows: &[Value]) -> Result<Arc<Schema>> {
     let fields: Vec<Field> = order
         .into_iter()
         .map(|name| {
-            let dt = kinds.get(&name).copied().unwrap_or(InferredKind::Utf8).to_data_type();
+            let dt = kinds
+                .get(&name)
+                .copied()
+                .unwrap_or(InferredKind::Utf8)
+                .to_data_type();
             Field::new(name, dt, true)
         })
         .collect();
@@ -639,9 +665,9 @@ pub fn json_rows_to_record_batch(schema: &Arc<Schema>, rows: &[Value]) -> Result
                 for row in rows {
                     match row.get(name) {
                         Some(Value::Number(n)) => {
-                            let i = n.as_i64().ok_or_else(|| {
-                                anyhow!("column '{name}' expects i64, got {n}")
-                            })?;
+                            let i = n
+                                .as_i64()
+                                .ok_or_else(|| anyhow!("column '{name}' expects i64, got {n}"))?;
                             b.append_value(i);
                         }
                         None | Some(Value::Null) => b.append_null(),
@@ -657,9 +683,9 @@ pub fn json_rows_to_record_batch(schema: &Arc<Schema>, rows: &[Value]) -> Result
                 for row in rows {
                     match row.get(name) {
                         Some(Value::Number(n)) => {
-                            let f = n.as_f64().ok_or_else(|| {
-                                anyhow!("column '{name}' expects f64, got {n}")
-                            })?;
+                            let f = n
+                                .as_f64()
+                                .ok_or_else(|| anyhow!("column '{name}' expects f64, got {n}"))?;
                             b.append_value(f);
                         }
                         None | Some(Value::Null) => b.append_null(),
@@ -687,7 +713,10 @@ pub fn json_rows_to_record_batch(schema: &Arc<Schema>, rows: &[Value]) -> Result
     Ok(RecordBatch::try_new(Arc::clone(schema), columns)?)
 }
 
-fn build_record_batches(rows: &[Value], batch_size: usize) -> Result<(Arc<Schema>, Vec<RecordBatch>)> {
+fn build_record_batches(
+    rows: &[Value],
+    batch_size: usize,
+) -> Result<(Arc<Schema>, Vec<RecordBatch>)> {
     if rows.is_empty() {
         bail!("Arrow Flight write operation requires at least one row");
     }
@@ -769,7 +798,11 @@ impl FlightClientConfig {
         }
 
         let pool_cfg = conn_prof.and_then(|c| c.spec.pool.clone());
-        let tls_clone = profiles.tls.as_ref().filter(|_| step.tls.is_none()).cloned();
+        let tls_clone = profiles
+            .tls
+            .as_ref()
+            .filter(|_| step.tls.is_none())
+            .cloned();
         let profiles_clone = profiles;
         Self::build(
             pm,
@@ -797,7 +830,8 @@ impl FlightClientConfig {
             env: env.to_owned(),
             ..Default::default()
         };
-        let profiles = pm.resolve_profiles(Some(connection), auth_profile, tls_profile, &defaults)?;
+        let profiles =
+            pm.resolve_profiles(Some(connection), auth_profile, tls_profile, &defaults)?;
         let endpoint = profiles
             .connection
             .as_ref()
@@ -956,11 +990,7 @@ impl FlightClientConfig {
     }
 
     /// Executes a FlightSQL operation with single-retry token invalidation on `UNAUTHENTICATED`.
-    async fn run_with_auth_retry<T, F, Fut>(
-        &self,
-        pm: &PoolManager,
-        op: F,
-    ) -> ConnectorResult<T>
+    async fn run_with_auth_retry<T, F, Fut>(&self, pm: &PoolManager, op: F) -> ConnectorResult<T>
     where
         F: Fn(FlightSqlServiceClient<Channel>, Option<String>) -> Fut,
         Fut: std::future::Future<Output = ConnectorResult<T>>,
@@ -1010,8 +1040,15 @@ impl FlightClientConfig {
     }
 }
 
-fn parse_table_mode(raw: Option<&str>) -> ConnectorResult<(TableExistsOption, TableNotExistOption)> {
-    match raw.unwrap_or("create_append").trim().to_ascii_lowercase().as_str() {
+fn parse_table_mode(
+    raw: Option<&str>,
+) -> ConnectorResult<(TableExistsOption, TableNotExistOption)> {
+    match raw
+        .unwrap_or("create_append")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "create" => Ok((TableExistsOption::Fail, TableNotExistOption::Create)),
         "append" => Ok((TableExistsOption::Append, TableNotExistOption::Fail)),
         "replace" => Ok((TableExistsOption::Replace, TableNotExistOption::Create)),
@@ -1150,7 +1187,11 @@ pub(crate) async fn stream_flight_query_to_ndjson<W: std::io::Write>(
     Ok((total_rows, total_bytes))
 }
 
-fn load_write_rows(step: &Step, flight: Option<&FlightStepConfig>, ctx: &VuContext) -> ConnectorResult<Vec<Value>> {
+fn load_write_rows(
+    step: &Step,
+    flight: Option<&FlightStepConfig>,
+    ctx: &VuContext,
+) -> ConnectorResult<Vec<Value>> {
     if let Some(source_name) = flight.and_then(|f| f.source.as_deref()) {
         let ds = ctx.data_sources.as_ref().ok_or_else(|| {
             ConnectorError::config(format!(
@@ -1236,7 +1277,11 @@ impl ProtocolExecutor for ArrowFlightExecutor {
             .endpoint
             .as_deref()
             .or(step.connection.as_deref())
-            .or_else(|| ctx.flight_defaults.as_ref().and_then(|d| d.endpoint.as_deref()));
+            .or_else(|| {
+                ctx.flight_defaults
+                    .as_ref()
+                    .and_then(|d| d.endpoint.as_deref())
+            });
         if operation == "noop" || raw_ep.is_some_and(is_noop_endpoint) {
             return Ok(execute_noop(step, &operation));
         }
@@ -1436,9 +1481,11 @@ impl ProtocolExecutor for ArrowFlightExecutor {
                 let explicit_ticket = flight_cfg
                     .and_then(|f| f.ticket.as_deref())
                     .map(|t| decode_ticket(&ctx.interpolate(t)));
-                let path_segments = flight_cfg
-                    .and_then(|f| f.path.clone())
-                    .map(|segs| segs.into_iter().map(|s| ctx.interpolate(&s)).collect::<Vec<_>>());
+                let path_segments = flight_cfg.and_then(|f| f.path.clone()).map(|segs| {
+                    segs.into_iter()
+                        .map(|s| ctx.interpolate(&s))
+                        .collect::<Vec<_>>()
+                });
                 let channel_for_info = conn_cfg.channel.clone();
                 let headers_for_info = conn_cfg.headers.clone();
                 let (rows, bytes_transferred) = conn_cfg
@@ -1499,7 +1546,11 @@ impl ProtocolExecutor for ArrowFlightExecutor {
             "do_put" => {
                 let path_segments = flight_cfg
                     .and_then(|f| f.path.clone())
-                    .map(|segs| segs.into_iter().map(|s| ctx.interpolate(&s)).collect::<Vec<_>>())
+                    .map(|segs| {
+                        segs.into_iter()
+                            .map(|s| ctx.interpolate(&s))
+                            .collect::<Vec<_>>()
+                    })
                     .ok_or_else(|| {
                         ConnectorError::config(format!(
                             "Arrow Flight 'do_put' step '{}' requires 'flight.path'",

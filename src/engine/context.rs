@@ -99,6 +99,10 @@ pub struct VuContext {
     pub grpc_defaults: Option<crate::dsl::dsl_parser::GrpcDefaults>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ldap_defaults: Option<crate::dsl::dsl_parser::LdapDefaults>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flight_defaults: Option<crate::dsl::dsl_parser::FlightDefaults>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cosmos_defaults: Option<crate::dsl::dsl_parser::CosmosDefaults>,
     #[serde(skip)]
     pub profile_defaults: crate::engine::pool::PlanProfileDefaults,
     #[serde(skip)]
@@ -171,6 +175,7 @@ pub(crate) fn is_sensitive_key(key: &str) -> bool {
 }
 
 /// Recursively masks sensitive JSON object fields and scrubs secret patterns inside string leaves.
+#[hotpath::measure]
 pub fn redact_json_value_and_text(val: &mut serde_json::Value, secret_values: &[String]) {
     match val {
         serde_json::Value::Object(map) => {
@@ -224,6 +229,7 @@ pub fn redact_map(map: &HashMap<String, String>) -> HashMap<String, String> {
 
 /// Computes only added, modified, and removed context keys between `before` and `after`.
 #[must_use]
+#[hotpath::measure]
 pub fn compute_context_diff(
     before: &HashMap<String, String>,
     after: &HashMap<String, String>,
@@ -346,6 +352,8 @@ impl VuContext {
             typed_values: HashMap::new(),
             grpc_defaults: None,
             ldap_defaults: None,
+            flight_defaults: None,
+            cosmos_defaults: None,
             profile_defaults: crate::engine::pool::PlanProfileDefaults::default(),
             pool_manager: None,
             data_sources: None,
@@ -357,6 +365,7 @@ impl VuContext {
     }
 
     /// Clears per-iteration variables and HTTP cookies while keeping protocol connection pools warm.
+    #[hotpath::measure]
     pub fn reset_for_next_iteration(&mut self) {
         self.observe_anchors.clear();
         self.variables.clear();
@@ -468,6 +477,7 @@ impl VuContext {
             .map(|outcome| outcome.passed)
     }
 
+    #[hotpath::measure]
     pub fn try_evaluate_boolean_rule_with_detail(
         &self,
         rule: &str,
@@ -605,6 +615,7 @@ impl VuContext {
     /// Interpolates `${...}` placeholders inside a JSON tree, preserving native JSON types
     /// when a string value is a single standalone `${...}` placeholder.
     #[must_use]
+    #[hotpath::measure]
     pub fn interpolate_json_value(
         &self,
         val: &serde_json::Value,
@@ -696,6 +707,7 @@ impl VuContext {
 
     /// Resolves a `${...}` expression into its lossless typed JSON value when available.
     #[must_use]
+    #[hotpath::measure]
     pub fn resolve_typed_expression(
         &self,
         expr: &str,
@@ -785,6 +797,7 @@ impl VuContext {
 
     /// Replaces `${...}` and `{{...}}` expressions (supporting `$${...}` escape -> `${...}`) and returns `(rendered, unresolved_tokens)`.
     #[must_use]
+    #[hotpath::measure]
     pub fn interpolate_checked(
         &self,
         input: &str,

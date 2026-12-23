@@ -442,6 +442,23 @@ pub enum AuthProfile {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         token_prefix: Option<String>,
     },
+    AzureEntra {
+        credential: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tenant_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_secret: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        certificate_path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        certificate_password: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token_file_path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
+    },
 }
 
 impl fmt::Debug for AuthProfile {
@@ -519,6 +536,25 @@ impl fmt::Debug for AuthProfile {
                 .field("tls_profile", tls_profile)
                 .field("retry_on_401", retry_on_401)
                 .field("token_prefix", token_prefix)
+                .finish(),
+            Self::AzureEntra {
+                credential,
+                tenant_id,
+                client_id,
+                certificate_path,
+                token_file_path,
+                scope,
+                ..
+            } => f
+                .debug_struct("AzureEntra")
+                .field("credential", credential)
+                .field("tenant_id", tenant_id)
+                .field("client_id", client_id)
+                .field("client_secret", &REDACTED_SENTINEL)
+                .field("certificate_path", certificate_path)
+                .field("certificate_password", &REDACTED_SENTINEL)
+                .field("token_file_path", token_file_path)
+                .field("scope", scope)
                 .finish(),
         }
     }
@@ -606,8 +642,14 @@ fn restore_json_secrets(incoming: &mut serde_json::Value, existing: &serde_json:
 }
 
 impl crate::profiles::secret_value::EnforceSecret for AuthProfile {
-    const SECRET_FIELDS: &'static [&'static str] =
-        &["token", "password", "client_secret", "key", "value"];
+    const SECRET_FIELDS: &'static [&'static str] = &[
+        "token",
+        "password",
+        "client_secret",
+        "certificate_password",
+        "key",
+        "value",
+    ];
 }
 
 impl AuthProfile {
@@ -630,6 +672,20 @@ impl AuthProfile {
                     .filter(|(k, _)| is_sensitive_header_name(k))
                     .map(|(_, v)| ("value", v.as_str()))
                     .collect();
+                Self::enforce_secret_refs(refs)
+            }
+            Self::AzureEntra {
+                client_secret,
+                certificate_password,
+                ..
+            } => {
+                let mut refs = Vec::new();
+                if let Some(s) = client_secret.as_deref() {
+                    refs.push(("client_secret", s));
+                }
+                if let Some(p) = certificate_password.as_deref() {
+                    refs.push(("certificate_password", p));
+                }
                 Self::enforce_secret_refs(refs)
             }
         };
@@ -738,6 +794,47 @@ impl AuthProfile {
                     validate_profile_identifier("tls_profile", tls)?;
                 }
             }
+            Self::AzureEntra {
+                credential,
+                tenant_id,
+                client_id,
+                client_secret,
+                certificate_path,
+                ..
+            } => match credential.trim().to_ascii_lowercase().as_str() {
+                "managed_identity" | "azure_cli" | "developer_tools" | "workload_identity" => {}
+                "client_secret" => {
+                    if tenant_id.as_deref().is_none_or(|s| s.trim().is_empty())
+                        || client_id.as_deref().is_none_or(|s| s.trim().is_empty())
+                        || client_secret
+                            .as_deref()
+                            .is_none_or(|s| s.trim().is_empty() || s.trim() == REDACTED_SENTINEL)
+                    {
+                        return Err(ProfileError::Validation(
+                            "azure_entra client_secret requires 'tenant_id', 'client_id', and 'client_secret'"
+                                .to_string(),
+                        ));
+                    }
+                }
+                "client_certificate" => {
+                    if tenant_id.as_deref().is_none_or(|s| s.trim().is_empty())
+                        || client_id.as_deref().is_none_or(|s| s.trim().is_empty())
+                        || certificate_path
+                            .as_deref()
+                            .is_none_or(|s| s.trim().is_empty())
+                    {
+                        return Err(ProfileError::Validation(
+                            "azure_entra client_certificate requires 'tenant_id', 'client_id', and 'certificate_path'"
+                                .to_string(),
+                        ));
+                    }
+                }
+                other => {
+                    return Err(ProfileError::Validation(format!(
+                        "unsupported azure_entra credential '{other}': expected managed_identity, workload_identity, client_secret, client_certificate, azure_cli, or developer_tools"
+                    )));
+                }
+            },
         }
         Ok(())
     }
@@ -798,6 +895,26 @@ impl AuthProfile {
                 if let Some(body_val) = body
                     && mask_json_secrets(body_val)
                 {
+                    present = true;
+                }
+                present
+            }
+            Self::AzureEntra {
+                client_secret,
+                certificate_password,
+                ..
+            } => {
+                let mut present = false;
+                if let Some(s) = client_secret.as_mut()
+                    && !s.is_empty()
+                {
+                    *s = REDACTED_SENTINEL.to_string();
+                    present = true;
+                }
+                if let Some(p) = certificate_password.as_mut()
+                    && !p.is_empty()
+                {
+                    *p = REDACTED_SENTINEL.to_string();
                     present = true;
                 }
                 present
@@ -866,6 +983,33 @@ impl AuthProfile {
                 }
                 if let (Some(in_body), Some(ex_body)) = (body.as_mut(), old_body.as_ref()) {
                     restore_json_secrets(in_body, ex_body);
+                }
+            }
+            (
+                Self::AzureEntra {
+                    client_secret,
+                    certificate_password,
+                    ..
+                },
+                Self::AzureEntra {
+                    client_secret: old_secret,
+                    certificate_password: old_pw,
+                    ..
+                },
+            ) => {
+                if let (Some(s), Some(old_s)) = (client_secret.as_mut(), old_secret.as_ref())
+                    && is_preserve_sentinel(s)
+                {
+                    *s = old_s.clone();
+                } else if client_secret.is_none() {
+                    *client_secret = old_secret.clone();
+                }
+                if let (Some(p), Some(old_p)) = (certificate_password.as_mut(), old_pw.as_ref())
+                    && is_preserve_sentinel(p)
+                {
+                    *p = old_p.clone();
+                } else if certificate_password.is_none() {
+                    *certificate_password = old_pw.clone();
                 }
             }
             _ => {}
@@ -1042,6 +1186,10 @@ pub enum ConnectionProtocol {
     #[serde(rename = "eventhub")]
     EventHub,
     Cassandra,
+    #[serde(alias = "flight_sql")]
+    ArrowFlight,
+    #[serde(alias = "cosmos_nosql", alias = "cosmosdb.nosql")]
+    Cosmos,
 }
 
 impl ConnectionProtocol {
@@ -1056,6 +1204,8 @@ impl ConnectionProtocol {
             Self::Kafka => "kafka",
             Self::EventHub => "eventhub",
             Self::Cassandra => "cassandra",
+            Self::ArrowFlight => "arrow_flight",
+            Self::Cosmos => "cosmos",
         }
     }
 }
@@ -1123,6 +1273,14 @@ pub struct ConnectionProfile {
     pub nodes: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keyspace: Option<String>,
+
+    // Cosmos DB NoSQL fields
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_regions: Option<Vec<String>>,
 }
 
 impl fmt::Debug for ConnectionProfile {
@@ -1183,6 +1341,9 @@ impl fmt::Debug for ConnectionProfile {
             .field("topic", &self.topic)
             .field("nodes", &self.nodes)
             .field("keyspace", &self.keyspace)
+            .field("container", &self.container)
+            .field("region", &self.region)
+            .field("preferred_regions", &self.preferred_regions)
             .finish_non_exhaustive()
     }
 }
@@ -1293,6 +1454,47 @@ impl ConnectionProfile {
                     return Err(ProfileError::Validation(
                         "cassandra connection requires non-empty 'nodes'".to_string(),
                     ));
+                }
+            }
+            ConnectionProtocol::ArrowFlight => {
+                if self
+                    .endpoint
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .is_empty()
+                {
+                    return Err(ProfileError::Validation(
+                        "arrow_flight connection requires 'endpoint'".to_string(),
+                    ));
+                }
+            }
+            ConnectionProtocol::Cosmos => {
+                let endpoint = self.endpoint.as_deref().map(str::trim).unwrap_or("");
+                let conn_str = self
+                    .kafka
+                    .connection_string
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or("");
+                if endpoint.is_empty() && conn_str.is_empty() {
+                    return Err(ProfileError::Validation(
+                        "cosmos connection requires 'endpoint' or 'connection_string'".to_string(),
+                    ));
+                }
+                if !endpoint.is_empty() {
+                    validate_http_url("endpoint", endpoint)?;
+                }
+                if !conn_str.is_empty()
+                    && !crate::profiles::secret_value::is_secret_reference(conn_str)
+                {
+                    let lower = conn_str.to_ascii_lowercase();
+                    if !lower.contains("accountendpoint=") || !lower.contains("accountkey=") {
+                        return Err(ProfileError::Validation(
+                            "cosmos connection_string must include AccountEndpoint= and AccountKey="
+                                .to_string(),
+                        ));
+                    }
                 }
             }
         }

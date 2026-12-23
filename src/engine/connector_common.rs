@@ -88,6 +88,13 @@ pub enum PoolKey {
         auth: Fingerprint,
         tls: Option<TlsFingerprint>,
     },
+    Cosmos {
+        endpoint: Fingerprint,
+        database: Fingerprint,
+        auth: Fingerprint,
+        tls: Option<TlsFingerprint>,
+        routing: Fingerprint,
+    },
     Kafka(Fingerprint),
 }
 

@@ -63,6 +63,7 @@ fn inspect_yaml_header_value(raw: &Value) -> Result<YamlMetaHeader> {
 ///
 /// Never performs raw text replacement; leaves `scenario`, `functions`, `validation`, `outputs`,
 /// and `metadata` intact so runtime expressions remain deferred to `VuContext`.
+#[hotpath::measure]
 pub fn resolve_yaml_globals(
     yaml: &str,
     vars: &ResolvedVariables,

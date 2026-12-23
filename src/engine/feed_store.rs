@@ -633,6 +633,7 @@ impl FeedStore {
     }
 
     /// Atomically promotes a staged temp file to `<feeds_dir>/<sha256>.data`, indexes it, and replicates to remote store.
+    #[hotpath::measure]
     pub async fn finalize_temp_upload(
         &self,
         tmp_path: &Path,
@@ -887,6 +888,7 @@ impl FeedStore {
     }
 
     /// Ensures `<feeds_dir>/<sha256>.data` is present locally, hydrating from remote store on miss.
+    #[hotpath::measure]
     pub async fn ensure_local(&self, sha256: &str) -> Result<PathBuf, FeedStoreError> {
         let local_path = self.blob_path(sha256)?;
         if let Ok(meta) = tokio::fs::metadata(&local_path).await
@@ -937,6 +939,7 @@ impl FeedStore {
     }
 
     /// Best-effort hydrates `<feeds_dir>/<sha256>.ef.v1` from remote store without ever failing a run.
+    #[hotpath::measure]
     pub async fn ensure_local_sidecar(
         &self,
         sha256: &str,
@@ -997,6 +1000,7 @@ impl FeedStore {
     }
 
     /// Opens a registered `sha256` dataset via sidecar when valid, self-healing locally & remotely if corrupt/missing.
+    #[hotpath::measure]
     pub async fn open_mapped_with_self_heal(
         &self,
         sha256: &str,

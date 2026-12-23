@@ -522,6 +522,20 @@ pub fn interpolate_auth_profile(
             }
             interpolate_opt_string(token_prefix, vars, strict)?;
         }
+        AuthProfile::AzureEntra {
+            tenant_id,
+            client_id,
+            certificate_path,
+            token_file_path,
+            scope,
+            ..
+        } => {
+            interpolate_opt_string(tenant_id, vars, strict)?;
+            interpolate_opt_string(client_id, vars, strict)?;
+            interpolate_opt_string(certificate_path, vars, strict)?;
+            interpolate_opt_string(token_file_path, vars, strict)?;
+            interpolate_opt_string(scope, vars, strict)?;
+        }
     }
     Ok(out)
 }
@@ -542,6 +556,13 @@ pub fn interpolate_connection_profile(
     interpolate_opt_string(&mut out.base_dn, vars, strict)?;
     interpolate_opt_string(&mut out.topic, vars, strict)?;
     interpolate_opt_string(&mut out.keyspace, vars, strict)?;
+    interpolate_opt_string(&mut out.container, vars, strict)?;
+    interpolate_opt_string(&mut out.region, vars, strict)?;
+    if let Some(regions) = &mut out.preferred_regions {
+        for region in regions.iter_mut() {
+            *region = vars.interpolate_str(region, strict)?;
+        }
+    }
 
     out.kafka.transform(|v| vars.interpolate_str(v, strict))?;
     if let Some(brokers) = &mut out.brokers {

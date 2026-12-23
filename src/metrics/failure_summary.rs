@@ -370,6 +370,7 @@ fn parse_other_errors_distinct_count(sig: &str) -> Option<usize> {
 /// Normalizes an error string by stripping volatile per-VU, iteration, task, UUID,
 /// port, and long hex request tokens while keeping status codes and step/rule names.
 #[must_use]
+#[hotpath::measure]
 pub fn normalize_failure_message(raw: &str) -> String {
     static MULTI_ITER_RE: OnceLock<Regex> = OnceLock::new();
     static MULTI_ITER_EMPTY_RE: OnceLock<Regex> = OnceLock::new();
@@ -497,6 +498,7 @@ pub fn format_with_commas(n: usize) -> String {
 /// Formats a concise, single-line `RunState::Failed` headline containing pass/fail counts
 /// and the top unique failure groups without overflowing the UI header.
 #[must_use]
+#[hotpath::measure]
 pub fn format_run_failed_headline(
     vu_stats: &[VuStats],
     passed_steps: usize,

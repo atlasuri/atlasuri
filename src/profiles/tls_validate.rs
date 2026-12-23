@@ -180,6 +180,7 @@ fn inspect_x509_der(label: &str, der: &[u8]) -> Result<ParsedX509Info, ProfileEr
 
 impl TlsProfile {
     /// Validates slots, PEM parsing, cryptographic key-to-cert match, and extracts X.509 metadata.
+    #[hotpath::measure]
     pub fn validate(&self) -> Result<TlsCertMetadata, ProfileError> {
         crate::telemetry::ensure_rustls_crypto_provider();
 
@@ -369,6 +370,7 @@ pub fn build_reqwest_client_with_tls(
 
 /// Builds a `reqwest::Client` with an arbitrary `CookieStore` provider, optional TLS material,
 /// pool settings, and env proxies while disabling OS auto-proxy lookup.
+#[hotpath::measure]
 pub fn build_reqwest_client_with_cookie_store<C>(
     cookie_store: Option<std::sync::Arc<C>>,
     tls: Option<&ResolvedTlsMaterial>,

@@ -63,6 +63,7 @@ actix-multipart = "0.7"
 rdkafka = { version = "0.40", features = ["cmake-build", "ssl", "zstd"] }
 azure_identity = { version = "1.0", features = ["client_certificate"] }
 azure_core = "1.0"
+azure_data_cosmos = { version = "1.1.2", features = ["key_auth", "unstable_patch", "control_plane"] }
 aws-msk-iam-sasl-signer = "1"
 aws-types = "1"
 sha2 = "0.10"
@@ -71,6 +72,11 @@ openssl = "0.10"
 rhai = "1.25.1"
 tonic = { version = "0.12", features = ["tls-roots"] }
 tonic-reflection = "0.12"
+arrow-flight = { version = "55.2", features = ["flight-sql"] }
+arrow-array = "55.2"
+arrow-schema = "55.2"
+arrow-ipc = "55.2"
+tempfile = "3.8"
 tokio-rustls = "0.26"
 hyper-util = { version = "0.1", features = ["tokio"] }
 tower = { version = "0.5", features = ["util"] }
@@ -96,6 +102,7 @@ hdrhistogram = "7.5"
 tokio-util = { version = "0.7", features = ["rt"] }
 flate2 = "1.1"
 console-subscriber = { version = "0.4", optional = true }
+hotpath = { version = "0.34.0", features = ["tokio", "sqlx"] }
 
 [target.'cfg(unix)'.dependencies]
 pprof = { version = "0.14", features = ["protobuf-codec", "flamegraph"] }
@@ -108,6 +115,9 @@ jemalloc_pprof = { version = "0.6", optional = true }
 kafka-gssapi = ["rdkafka/gssapi"]
 tokio-console = ["dep:console-subscriber"]
 profiling-heap = ["dep:tikv-jemallocator", "dep:jemalloc_pprof"]
+hotpath = ["hotpath/hotpath"]
+hotpath-alloc = ["hotpath", "hotpath/hotpath-alloc"]
+hotpath-prometheus = ["hotpath", "hotpath/hotpath-prometheus"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(tokio_unstable)'] }
@@ -122,6 +132,7 @@ rand_core = { version = "0.6", features = ["getrandom"] }
 rand_chacha = "0.10"
 proptest = "1.6"
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+hotpath = { version = "0.34.0", features = ["criterion-0-5"] }
 
 [[bench]]
 name = "feistel_schedule_bench"
@@ -133,3 +144,8 @@ harness = false
 
 [patch.crates-io]
 scylla = { path = "vendor/scylla" }
+
+[profile.hotpath]
+inherits = "release"
+lto = false
+strip = "none"

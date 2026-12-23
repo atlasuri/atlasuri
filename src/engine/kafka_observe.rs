@@ -327,6 +327,7 @@ pub(crate) fn topic_partitions(
 }
 
 #[tracing::instrument(skip_all, name = "atlasuri.kafka.arm")]
+#[hotpath::measure]
 pub async fn arm(ctx: &VuContext, action: &ArmAction) -> Result<ObserveAnchor> {
     let (client, _) = super::kafka_client::resolve(
         ctx,
@@ -647,6 +648,7 @@ impl Scan {
     }
 }
 
+#[hotpath::measure]
 async fn scan(
     window: &mut Window,
     anchor: &ObserveAnchor,
@@ -698,6 +700,7 @@ async fn scan(
 }
 
 #[tracing::instrument(name="atlasuri.kafka.observe",skip_all,fields(step=%step.name))]
+#[hotpath::measure]
 pub async fn execute(
     step: &Step,
     ctx: &VuContext,

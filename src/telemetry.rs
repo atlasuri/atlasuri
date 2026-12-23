@@ -21,6 +21,7 @@ pub fn ensure_rustls_crypto_provider() {
 }
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::Layer as _;
 use tracing_subscriber::fmt;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -168,8 +169,10 @@ pub fn init_telemetry(config: TelemetryConfig) -> Result<TelemetryGuard> {
     let (provider, init_warning) =
         build_tracer_provider(&config.service_name, config.otlp_endpoint.as_deref());
     let tracer = provider.tracer("atlasuri");
-    let otel_layer = tracing_opentelemetry::layer().with_tracer(tracer);
-    let filter = default_env_filter();
+    let otel_layer = tracing_opentelemetry::layer()
+        .with_tracer(tracer)
+        .with_filter(default_env_filter());
+    let sqlx_layer = hotpath::sqlx_tracing_layer();
 
     #[cfg(all(feature = "tokio-console", tokio_unstable))]
     let console_layer = config.tokio_console.then(|| {
@@ -186,37 +189,44 @@ pub fn init_telemetry(config: TelemetryConfig) -> Result<TelemetryGuard> {
             let fmt_layer = fmt::layer()
                 .json()
                 .with_ansi(false)
-                .with_writer(std::io::stderr);
+                .with_writer(std::io::stderr)
+                .with_filter(default_env_filter());
             let _ = tracing_subscriber::registry()
                 .with(console_layer)
-                .with(filter)
+                .with(sqlx_layer)
                 .with(otel_layer)
                 .with(fmt_layer)
                 .try_init();
         }
         (LogFormat::Json, LogWriter::Stdout) => {
-            let fmt_layer = fmt::layer().json().with_ansi(false);
+            let fmt_layer = fmt::layer()
+                .json()
+                .with_ansi(false)
+                .with_filter(default_env_filter());
             let _ = tracing_subscriber::registry()
                 .with(console_layer)
-                .with(filter)
+                .with(sqlx_layer)
                 .with(otel_layer)
                 .with(fmt_layer)
                 .try_init();
         }
         (LogFormat::Text, LogWriter::Stderr) => {
-            let fmt_layer = fmt::layer().with_ansi(false).with_writer(std::io::stderr);
+            let fmt_layer = fmt::layer()
+                .with_ansi(false)
+                .with_writer(std::io::stderr)
+                .with_filter(default_env_filter());
             let _ = tracing_subscriber::registry()
                 .with(console_layer)
-                .with(filter)
+                .with(sqlx_layer)
                 .with(otel_layer)
                 .with(fmt_layer)
                 .try_init();
         }
         (LogFormat::Text, LogWriter::Stdout) => {
-            let fmt_layer = fmt::layer();
+            let fmt_layer = fmt::layer().with_filter(default_env_filter());
             let _ = tracing_subscriber::registry()
                 .with(console_layer)
-                .with(filter)
+                .with(sqlx_layer)
                 .with(otel_layer)
                 .with(fmt_layer)
                 .try_init();

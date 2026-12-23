@@ -155,6 +155,7 @@ pub struct PoolManager {
     pub registry: Arc<ProfileRegistry>,
     pub resolved_variables: Arc<ResolvedVariables>,
     pub strict_variables: bool,
+    pub cosmos_defaults: Option<crate::dsl::dsl_parser::CosmosDefaults>,
     pub resolver: Arc<CompositeSecretResolver>,
     pub oauth_cache: Arc<OAuthTokenCache>,
     closed: AtomicBool,
@@ -165,6 +166,13 @@ pub struct PoolManager {
     ldap_pools: SlotMap<LdapPool>,
     kafka_clients: SlotMap<Arc<super::kafka_client::KafkaClient>>,
     cassandra_sessions: SlotMap<Arc<scylla::Session>>,
+    cosmos_clients: SlotMap<Arc<azure_data_cosmos::CosmosClient>>,
+    flight_tokens: RwLock<
+        HashMap<
+            super::connector_common::Fingerprint,
+            Arc<Mutex<Option<crate::profiles::SecretString>>>,
+        >,
+    >,
 }
 
 impl std::fmt::Debug for PoolManager {
@@ -223,6 +231,7 @@ impl PoolManager {
             registry,
             resolved_variables: Arc::new(ResolvedVariables::default()),
             strict_variables: false,
+            cosmos_defaults: None,
             resolver: Arc::new(CompositeSecretResolver::with_defaults()),
             oauth_cache: Arc::new(OAuthTokenCache::new()),
             closed: AtomicBool::new(false),
@@ -233,6 +242,8 @@ impl PoolManager {
             ldap_pools: RwLock::new(HashMap::new()),
             kafka_clients: RwLock::new(HashMap::new()),
             cassandra_sessions: RwLock::new(HashMap::new()),
+            cosmos_clients: RwLock::new(HashMap::new()),
+            flight_tokens: RwLock::new(HashMap::new()),
         }
     }
 
@@ -245,6 +256,16 @@ impl PoolManager {
     ) -> Self {
         self.resolved_variables = resolved_variables;
         self.strict_variables = strict_variables;
+        self
+    }
+
+    /// Attaches plan-level Cosmos DB defaults (`config.cosmos`) for `source: cosmos` data sources.
+    #[must_use]
+    pub fn with_cosmos_defaults(
+        mut self,
+        defaults: Option<crate::dsl::dsl_parser::CosmosDefaults>,
+    ) -> Self {
+        self.cosmos_defaults = defaults;
         self
     }
 
@@ -479,6 +500,7 @@ impl PoolManager {
     ///
     /// When `cookie_mode == HttpCookieMode::PerVu`, the shared client delegates cookies to
     /// [`TaskLocalCookieStore`] so connection pools are shared across VUs while cookies remain isolated.
+    #[hotpath::measure]
     pub async fn get_shared_http_client(
         &self,
         tls: Option<&StoredProfile<TlsProfile>>,
@@ -623,6 +645,33 @@ impl PoolManager {
                     retry_on_401: retry_on_401.unwrap_or(true),
                 })
             }
+            AuthProfile::AzureEntra { scope, .. } => {
+                let resolved_auth = self.resolver.resolve_auth(auth.spec()).await?;
+                let credential =
+                    crate::profiles::oauth::build_azure_entra_credential(&resolved_auth).await?;
+                let default_scope = "https://cosmos.azure.com/.default";
+                let target_scope = scope
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(default_scope);
+                let token = credential
+                    .get_token(&[target_scope], None)
+                    .await
+                    .map_err(|_| {
+                        anyhow!(
+                            "Azure Entra token request failed; check credential configuration and role assignments"
+                        )
+                    })?;
+                let raw = token.token.secret().to_string();
+                Ok(ResolvedHttpAuth::Header {
+                    name: "Authorization".to_string(),
+                    value: format!("Bearer {raw}"),
+                    raw_token: Some(raw),
+                    is_dynamic: true,
+                    retry_on_401: true,
+                })
+            }
         }
     }
 
@@ -667,6 +716,7 @@ impl PoolManager {
     }
 
     /// Acquires a worker-shared multiplexed HTTP/2 gRPC channel (round-robin over `pool.channels`).
+    #[hotpath::measure]
     pub async fn get_grpc_channel(
         &self,
         endpoint: &str,
@@ -764,6 +814,7 @@ impl PoolManager {
     }
 
     /// Acquires a worker-shared `sqlx::PgPool` capped at `pool.max_connections` with optional credentials & TLS.
+    #[hotpath::measure]
     pub async fn get_postgres_pool(
         &self,
         conn_profile: Option<&StoredProfile<ConnectionProfile>>,
@@ -918,6 +969,7 @@ impl PoolManager {
     }
 
     /// Acquires a worker-shared `scylla::Session` for Cassandra nodes/keyspace/credentials.
+    #[hotpath::measure]
     pub async fn get_cassandra_session(
         &self,
         nodes: &[String],
@@ -1026,10 +1078,115 @@ impl PoolManager {
         Ok(arc)
     }
 
+    /// Returns the number of pooled gRPC / Arrow Flight channel slots currently held.
+    #[must_use]
+    pub fn grpc_channel_slot_count(&self) -> usize {
+        self.grpc_channels
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
+    }
+
+    /// Returns the number of cached Arrow Flight handshake token slots currently held.
+    #[must_use]
+    pub fn flight_token_cache_len(&self) -> usize {
+        self.flight_tokens
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
+    }
+
+    /// Returns the number of cached Cosmos DB clients currently held.
+    #[must_use]
+    pub fn cosmos_pool_len(&self) -> usize {
+        self.cosmos_clients
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
+    }
+
+    /// Returns a pooled Cosmos DB `CosmosClient`, initializing once per key under single-flight locking.
+    pub async fn get_or_init_cosmos_client<F, Fut>(
+        &self,
+        key: PoolKey,
+        init: F,
+    ) -> Result<Arc<azure_data_cosmos::CosmosClient>>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<azure_data_cosmos::CosmosClient>>,
+    {
+        let slot = self.slot_for(&self.cosmos_clients, key)?;
+        let mut guard = slot.lock().await;
+        if let Some(client) = guard.as_ref() {
+            return Ok(Arc::clone(client));
+        }
+        let client = Arc::new(init().await?);
+        *guard = Some(Arc::clone(&client));
+        Ok(client)
+    }
+
+    /// Returns the single-flight lock slot for an Arrow Flight handshake Bearer token.
+    pub(crate) fn flight_token_slot(
+        &self,
+        key: super::connector_common::Fingerprint,
+    ) -> Result<Arc<Mutex<Option<crate::profiles::SecretString>>>> {
+        if let Some(slot) = self
+            .flight_tokens
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+        {
+            anyhow::ensure!(
+                !self.closed.load(Ordering::Acquire),
+                "pool manager is shut down"
+            );
+            return Ok(slot.clone());
+        }
+        let mut slots = self
+            .flight_tokens
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        anyhow::ensure!(
+            !self.closed.load(Ordering::Acquire),
+            "pool manager is shut down"
+        );
+        if slots.len() >= 1024 && !slots.contains_key(&key) {
+            slots.clear();
+        }
+        Ok(slots.entry(key).or_default().clone())
+    }
+
+    /// Invalidates a cached Arrow Flight handshake token when the server returns `UNAUTHENTICATED`.
+    pub(crate) async fn invalidate_flight_token(
+        &self,
+        key: super::connector_common::Fingerprint,
+        rejected: &str,
+    ) {
+        let slot = self
+            .flight_tokens
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .cloned();
+        if let Some(slot) = slot {
+            let mut guard = slot.lock().await;
+            if guard
+                .as_ref()
+                .is_some_and(|tok| tok.expose_secret() == rejected)
+            {
+                *guard = None;
+            }
+        }
+    }
+
     /// Closes pooled connections and clears caches on run teardown.
     pub async fn shutdown(&self) {
         self.closed.store(true, Ordering::Release);
         self.oauth_cache.clear();
+        self.flight_tokens
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         for (_, sem) in self
             .http_semaphores
             .write()
@@ -1042,6 +1199,7 @@ impl PoolManager {
         drop(drain(&self.http_clients));
         drop(drain(&self.grpc_channels));
         drop(drain(&self.cassandra_sessions));
+        drop(drain(&self.cosmos_clients));
         let ldap = drain(&self.ldap_pools);
         let pg = drain(&self.postgres_pools);
         let kafka = drain(&self.kafka_clients);
@@ -1077,6 +1235,7 @@ static DEFAULT_SHARED_HTTP_CLIENTS: std::sync::OnceLock<RwLock<HashMap<PoolKey, 
 
 /// Returns a process-shared default `reqwest::Client` keyed by `(cookie_mode, proxy_env)`
 /// for HTTP steps executed without a [`PoolManager`].
+#[hotpath::measure]
 pub fn default_shared_http_client(cookie_mode: HttpCookieMode) -> Result<reqwest::Client> {
     let key = http_client_cache_key(None, None, None, cookie_mode);
     let map = DEFAULT_SHARED_HTTP_CLIENTS.get_or_init(|| RwLock::new(HashMap::new()));

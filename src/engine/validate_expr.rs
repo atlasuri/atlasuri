@@ -108,6 +108,7 @@ pub fn validate_rule_syntax(rule: &str) -> Result<(), String> {
 ///
 /// # Errors
 /// Returns an error if the expression is empty, malformed, or contains an invalid static regex.
+#[hotpath::measure]
 pub fn parse_validate_rule(input: &str, compile_static_regex: bool) -> Result<RuleExpr, String> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
@@ -132,6 +133,7 @@ where
 ///
 /// # Errors
 /// Returns an error if a dynamically interpolated regex fails to compile.
+#[hotpath::measure]
 pub fn evaluate_expr_with_detail<F>(expr: &RuleExpr, resolve: &F) -> Result<RuleEvalOutcome, String>
 where
     F: Fn(&str) -> ResolvedLhs,

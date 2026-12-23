@@ -257,6 +257,18 @@ pub fn encrypt_auth_profile(
                 transform_json_secrets(body_val, &|s| cipher.encrypt(s))?;
             }
         }
+        AuthProfile::AzureEntra {
+            client_secret,
+            certificate_password,
+            ..
+        } => {
+            if let Some(s) = client_secret {
+                *s = cipher.encrypt(s)?;
+            }
+            if let Some(p) = certificate_password {
+                *p = cipher.encrypt(p)?;
+            }
+        }
     }
     Ok(out)
 }
@@ -286,6 +298,18 @@ pub fn decrypt_auth_profile(
             }
             if let Some(body_val) = body {
                 transform_json_secrets(body_val, &|s| cipher.decrypt(s))?;
+            }
+        }
+        AuthProfile::AzureEntra {
+            client_secret,
+            certificate_password,
+            ..
+        } => {
+            if let Some(s) = client_secret {
+                *s = cipher.decrypt(s)?;
+            }
+            if let Some(p) = certificate_password {
+                *p = cipher.decrypt(p)?;
             }
         }
     }
@@ -599,6 +623,7 @@ impl CompositeSecretResolver {
     }
 
     /// Resolves a secret string (`env://VAR`, `${VAR}`, embedded `${VAR}`, registered `<scheme>://...`, or literal).
+    #[hotpath::measure]
     pub async fn resolve_str(&self, raw: &str) -> Result<String, ProfileError> {
         let trimmed = raw.trim();
         if let Some(inner) = trimmed.strip_prefix("${").and_then(|s| s.strip_suffix('}'))
@@ -663,6 +688,7 @@ impl CompositeSecretResolver {
     }
 
     /// Resolves all secrets inside an [`AuthProfile`] for runtime request execution.
+    #[hotpath::measure]
     pub async fn resolve_auth(&self, auth: &AuthProfile) -> Result<AuthProfile, ProfileError> {
         let mut out = auth.clone();
         match &mut out {
@@ -708,6 +734,38 @@ impl CompositeSecretResolver {
                 }
                 if let Some(b) = body {
                     resolve_json_strings(self, b).await?;
+                }
+            }
+            AuthProfile::AzureEntra {
+                tenant_id,
+                client_id,
+                client_secret,
+                certificate_path,
+                certificate_password,
+                token_file_path,
+                scope,
+                ..
+            } => {
+                if let Some(v) = tenant_id {
+                    *v = self.resolve_str(v).await?;
+                }
+                if let Some(v) = client_id {
+                    *v = self.resolve_str(v).await?;
+                }
+                if let Some(v) = client_secret {
+                    *v = self.resolve_str(v).await?;
+                }
+                if let Some(v) = certificate_path {
+                    *v = self.resolve_str(v).await?;
+                }
+                if let Some(v) = certificate_password {
+                    *v = self.resolve_str(v).await?;
+                }
+                if let Some(v) = token_file_path {
+                    *v = self.resolve_str(v).await?;
+                }
+                if let Some(v) = scope {
+                    *v = self.resolve_str(v).await?;
                 }
             }
         }

@@ -2,12 +2,14 @@ use super::kafka_observe;
 use crate::dsl::dsl_parser::{
     DelayConfig, DoBlock, MockLatency, MockResponse, PollConfig, Step, TrackMetric,
 };
+use crate::engine::arrow_flight::ArrowFlightExecutor;
 use crate::engine::circuit_breaker::{FailureClass, SystemFailureCircuitBreaker, classify_failure};
 use crate::engine::config::parse_duration;
 use crate::engine::context::{
     VuContext, compute_context_diff, is_sensitive_key, redact_json_value,
     redact_json_value_and_text, redact_map, scrub_secret_substrings, traverse_json_path,
 };
+use crate::engine::cosmos::CosmosExecutor;
 use crate::engine::data_source::{DataSourceRegistry, SeedOutcome};
 use crate::engine::error::{ConnectorError, ConnectorResult, classify_anyhow_error};
 use crate::engine::ldap::LdapExecutor;
@@ -524,11 +526,14 @@ impl VuWorker {
         skip(self),
         fields(run_id = %self.plan.run_id, vu_id = self.vu_id)
     )]
+    #[hotpath::measure(future = true)]
     pub async fn run(&mut self) -> Result<Option<String>> {
         let mut context = VuContext::new(self.plan.run_id.clone(), self.vu_id);
         context.env = self.plan.config.env.clone();
         context.grpc_defaults = self.plan.config.grpc.clone();
         context.ldap_defaults = self.plan.config.ldap.clone();
+        context.flight_defaults = self.plan.config.arrow_flight.clone();
+        context.cosmos_defaults = self.plan.config.cosmos.clone();
         context.profile_defaults = PlanProfileDefaults {
             env: self.plan.config.env.clone(),
             connection: self.plan.config.connection.clone(),
@@ -888,6 +893,7 @@ impl VuWorker {
         Box::pin(self.execute_task(task, ctx))
     }
 
+    #[hotpath::measure]
     async fn execute_task(
         &mut self,
         task: &ExecutionTask,
@@ -970,6 +976,7 @@ impl VuWorker {
         configured.and_then(parse_duration)
     }
 
+    #[hotpath::measure]
     async fn execute_armed(
         &mut self,
         task: &ExecutionTask,
@@ -1275,8 +1282,17 @@ impl VuWorker {
             if !retry_allowed {
                 break;
             }
+            if within_duration.is_none() && attempt >= max_attempts {
+                break;
+            }
 
-            let delay = if let Some(retry) = &step_def.retry
+            let delay = if let Some(ra) = outcome.retry_after {
+                if let Some(limit) = within_duration {
+                    ra.min(limit.saturating_sub(loop_start_time.elapsed()))
+                } else {
+                    ra
+                }
+            } else if let Some(retry) = &step_def.retry
                 && (within_duration.is_none() || retry.delay.is_some() || retry.backoff.is_some())
             {
                 compute_retry_delay(retry, attempt)
@@ -1293,9 +1309,6 @@ impl VuWorker {
                 break;
             }
 
-            if within_duration.is_none() && attempt >= max_attempts {
-                break;
-            }
             attempt += 1;
         }
 
@@ -1361,6 +1374,7 @@ impl VuWorker {
                         non_retryable: true,
                         error_kind: Some("config"),
                         failure_class_override: Some(FailureClass::Business),
+                        retry_after: None,
                     }));
                 }
                 true
@@ -1387,6 +1401,7 @@ impl VuWorker {
                 non_retryable: true,
                 error_kind: Some("config"),
                 failure_class_override: Some(FailureClass::Business),
+                retry_after: None,
             }));
         }
 
@@ -1411,6 +1426,7 @@ impl VuWorker {
                 non_retryable: true,
                 error_kind: Some("config"),
                 failure_class_override: Some(FailureClass::Business),
+                retry_after: None,
             }));
         }
 
@@ -1456,6 +1472,8 @@ impl VuWorker {
                 match resolved_protocol {
                     "http" | "https" => HttpExecutor.execute(step_def, ctx).await,
                     "grpc" => GrpcExecutor.execute(step_def, ctx).await,
+                    "arrow_flight" => ArrowFlightExecutor.execute(step_def, ctx).await,
+                    "cosmos" => CosmosExecutor.execute(step_def, ctx).await,
                     "ldap" => LdapExecutor.execute(step_def, ctx).await,
                     "postgres" => PostgresExecutor.execute(step_def, ctx).await,
                     "cassandra" => CassandraExecutor.execute(step_def, ctx).await,
@@ -1527,6 +1545,7 @@ impl VuWorker {
         Ok(status)
     }
 
+    #[hotpath::measure]
     async fn execute_poll_step(
         &mut self,
         task: &ExecutionTask,
@@ -1961,6 +1980,7 @@ impl VuWorker {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[hotpath::measure]
     fn persist_step_result(
         &self,
         ctx: &VuContext,
@@ -2047,6 +2067,7 @@ impl VuWorker {
             protocol = tracing::field::Empty
         )
     )]
+    #[hotpath::measure]
     async fn execute_single_attempt(
         &mut self,
         step_def: &Step,
@@ -2206,6 +2227,7 @@ impl VuWorker {
                     non_retryable,
                     error_kind,
                     failure_class_override,
+                    retry_after: None,
                 }
             }
             Err(err) => {
@@ -2215,6 +2237,7 @@ impl VuWorker {
                 let class = err.failure_class();
                 let kind = err.kind_label();
                 let retryable = err.is_retryable();
+                let retry_after = err.retry_after();
                 let err_msg = redact_text_secrets(&err.to_string(), &ctx.secret_values);
                 let scrubbed_chain = redact_text_secrets(&format!("{err:#}"), &ctx.secret_values);
                 tracing::warn!(
@@ -2237,11 +2260,13 @@ impl VuWorker {
                     non_retryable: !retryable,
                     error_kind: Some(kind),
                     failure_class_override: Some(class),
+                    retry_after,
                 }
             }
         }
     }
 
+    #[hotpath::measure]
     async fn execute_mock(&mut self, step_def: &Step, ctx: &VuContext) -> Result<ProtocolResponse> {
         let mock = step_def
             .mock
@@ -2381,6 +2406,7 @@ impl VuWorker {
         build_mock_protocol_response(resp_def, ctx, &extras, start.elapsed().as_millis() as u64)
     }
 
+    #[hotpath::measure]
     async fn execute_parallel(
         &mut self,
         task: &ExecutionTask,
@@ -2532,6 +2558,7 @@ impl VuWorker {
         Ok(overall_status)
     }
 
+    #[hotpath::measure]
     async fn execute_do_block(
         &mut self,
         do_block: &DoBlock,
@@ -2650,6 +2677,7 @@ struct AttemptOutcome {
     non_retryable: bool,
     error_kind: Option<&'static str>,
     failure_class_override: Option<FailureClass>,
+    retry_after: Option<Duration>,
 }
 
 fn static_protocol_label(protocol: &str) -> &'static str {
@@ -2657,6 +2685,8 @@ fn static_protocol_label(protocol: &str) -> &'static str {
         "http" => "http",
         "https" => "https",
         "grpc" => "grpc",
+        "arrow_flight" | "flight_sql" => "arrow_flight",
+        "cosmos" | "cosmos_nosql" | "cosmosdb.nosql" => "cosmos",
         "ldap" => "ldap",
         "postgres" => "postgres",
         "cassandra" => "cassandra",
@@ -2802,6 +2832,53 @@ fn validate_step_strict_variables(
         && let Ok(msg_json) = serde_json::to_value(msg_yaml)
     {
         findings.extend(ctx.find_unresolved_in_json(&msg_json, "message", &empty_extras));
+    }
+    if let Some(cosmos) = &step_def.cosmos {
+        for (field, opt) in [
+            ("cosmos.operation", cosmos.operation.as_deref()),
+            ("cosmos.database", cosmos.database.as_deref()),
+            ("cosmos.container", cosmos.container.as_deref()),
+            ("cosmos.id", cosmos.id.as_deref()),
+            ("cosmos.query", cosmos.query.as_deref()),
+            ("cosmos.if_match", cosmos.if_match.as_deref()),
+            ("cosmos.if_none_match", cosmos.if_none_match.as_deref()),
+            ("cosmos.session_token", cosmos.session_token.as_deref()),
+            (
+                "cosmos.continuation_token",
+                cosmos.continuation_token.as_deref(),
+            ),
+            (
+                "cosmos.filter_predicate",
+                cosmos.filter_predicate.as_deref(),
+            ),
+        ] {
+            if let Some(val) = opt {
+                push_str_findings(ctx, field, val, &empty_extras, &mut findings);
+            }
+        }
+        if let Some(pk) = &cosmos.partition_key
+            && let Ok(pk_json) = serde_json::to_value(pk)
+        {
+            findings.extend(ctx.find_unresolved_in_json(
+                &pk_json,
+                "cosmos.partition_key",
+                &empty_extras,
+            ));
+        }
+        if let Some(item) = &cosmos.item
+            && let Ok(item_json) = serde_json::to_value(item)
+        {
+            findings.extend(ctx.find_unresolved_in_json(&item_json, "cosmos.item", &empty_extras));
+        }
+        if let Some(params) = &cosmos.parameters
+            && let Ok(params_json) = serde_json::to_value(params)
+        {
+            findings.extend(ctx.find_unresolved_in_json(
+                &params_json,
+                "cosmos.parameters",
+                &empty_extras,
+            ));
+        }
     }
 
     if let Some(proto_files) = &step_def.proto {
@@ -3352,6 +3429,28 @@ fn build_request_trace(
             Some(e) => Some(format!("{} ({})", e, op)),
             None => Some(op),
         }
+    } else if protocol == "cosmos" {
+        let ep = step_def
+            .connection
+            .as_deref()
+            .or(step_def.endpoint.as_deref())
+            .or_else(|| {
+                ctx.cosmos_defaults
+                    .as_ref()
+                    .and_then(|c| c.endpoint.as_deref())
+            })
+            .map(|s| crate::profiles::redact_text_secrets(&ctx.interpolate(s), &ctx.secret_values));
+        let op = step_def
+            .cosmos
+            .as_ref()
+            .and_then(|c| c.operation.as_deref())
+            .or(step_def.method.as_deref())
+            .map(|s| ctx.interpolate(s))
+            .unwrap_or_else(|| "query_items".to_string());
+        match ep {
+            Some(e) => Some(format!("{} ({})", e, op)),
+            None => Some(op),
+        }
     } else {
         step_def
             .endpoint
@@ -3503,6 +3602,8 @@ pub(crate) fn inline_step(inline: &crate::dsl::dsl_parser::InlineStepBody, name:
         descriptor_set: inline.descriptor_set.clone(),
         tls: inline.tls.clone(),
         ldap: inline.ldap.clone(),
+        flight: inline.flight.clone(),
+        cosmos: inline.cosmos.clone(),
         connection: inline.connection.clone(),
         think_time: inline.think_time.clone(),
         ..Default::default()
@@ -3512,6 +3613,12 @@ pub(crate) fn inline_step(inline: &crate::dsl::dsl_parser::InlineStepBody, name:
 pub(crate) fn resolve_protocol_name<'a>(raw: &'a str, step: &Step) -> &'a str {
     if raw == "grpc.server_streaming" {
         return "grpc";
+    }
+    if raw == "flight_sql" {
+        return "arrow_flight";
+    }
+    if matches!(raw, "cosmos_nosql" | "cosmosdb.nosql") {
+        return "cosmos";
     }
     if raw == "ldaps" {
         return "ldap";

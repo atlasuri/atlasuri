@@ -124,6 +124,7 @@ pub fn summarize_results(results: &[StepResult]) -> RunSummary {
 
 /// Computes step latency, error, throughput, resource, and per-VU summary metrics.
 #[must_use]
+#[hotpath::measure]
 pub fn summarize_results_with_meta(
     results: &[StepResult],
     meta: Option<&RunOperationalStats>,
@@ -460,6 +461,7 @@ impl MetricAcc {
 
 /// Evaluates all `validation.business_rules` against run telemetry and custom metrics.
 #[must_use]
+#[hotpath::measure]
 pub fn evaluate_business_rules(
     rules: &[BusinessRule],
     summary: &RunSummary,

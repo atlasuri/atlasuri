@@ -37,7 +37,9 @@ import type {
   TlsValidationResult,
   UpdateAiProviderSettingsRequest,
   UpdateConcurrencySettingsRequest,
+  UpdateFlightLimitsRequest,
   UpdateStoragePoolSettingsRequest,
+  FlightLimitsSettings,
 } from './types';
 
 export class ApiError extends Error {
@@ -734,6 +736,28 @@ export async function updateStorageSettings(
     return parseErrorAndThrow(response, 'Failed to update storage pool settings');
   }
   return (await response.json()) as StoragePoolSettings;
+}
+
+export function fetchFlightLimits(
+  signal?: AbortSignal,
+): Promise<FlightLimitsSettings> {
+  return fetchJson<FlightLimitsSettings>('/api/v1/admin/settings/flight', {
+    signal,
+  });
+}
+
+export async function updateFlightLimits(
+  payload: UpdateFlightLimitsRequest,
+): Promise<FlightLimitsSettings> {
+  const response = await fetch('/api/v1/admin/settings/flight', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    return parseErrorAndThrow(response, 'Failed to update Arrow Flight limits');
+  }
+  return (await response.json()) as FlightLimitsSettings;
 }
 
 async function parseErrorAndThrow(

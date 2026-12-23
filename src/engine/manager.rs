@@ -438,6 +438,7 @@ impl RunManager {
     /// Guarantees execution runs on a multi-threaded Tokio runtime even if invoked from
     /// an Actix `current_thread` worker, preventing `block_in_place` panics inside dependencies
     /// such as `simple-ldap::stream::StreamDropWrapper::drop`.
+    #[hotpath::measure(future = true)]
     pub async fn execute(&self) -> Result<()> {
         let on_multi_thread = tokio::runtime::Handle::try_current()
             .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
@@ -626,7 +627,8 @@ impl RunManager {
             .with_resolved_variables(
                 Arc::clone(&resolved_vars),
                 self.plan.config.strict_variables,
-            ),
+            )
+            .with_cosmos_defaults(self.plan.config.cosmos.clone()),
         );
 
         let is_until_eof = matches!(
@@ -1163,6 +1165,7 @@ pub struct ShardExecutionOutcome {
 }
 
 /// Executes `[vu_start, vu_end)` in memory with zero SQLite/PostgreSQL credentials or connections.
+#[hotpath::measure(future = true)]
 pub async fn execute_shard_stateless(spec: ShardExecutionSpec) -> Result<ShardExecutionOutcome> {
     let on_multi_thread = tokio::runtime::Handle::try_current()
         .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
@@ -1191,7 +1194,8 @@ async fn execute_shard_stateless_inner(spec: ShardExecutionSpec) -> Result<Shard
         .with_resolved_variables(
             Arc::clone(&spec.resolved_variables),
             spec.plan.config.strict_variables,
-        ),
+        )
+        .with_cosmos_defaults(spec.plan.config.cosmos.clone()),
     );
 
     if let Err(e) = crate::engine::compiler::validate_profile_references_with_vars(

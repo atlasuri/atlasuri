@@ -403,6 +403,9 @@ mod tests {
             topic: None,
             nodes: None,
             keyspace: None,
+            container: None,
+            region: None,
+            preferred_regions: None,
         };
         assert!(matches!(
             store.create_connection(Some("dev"), "orders", invalid_conn),
@@ -436,6 +439,9 @@ mod tests {
             topic: None,
             nodes: None,
             keyspace: None,
+            container: None,
+            region: None,
+            preferred_regions: None,
         };
         store
             .create_connection(Some("dev"), "orders", valid_conn.clone())

@@ -3,7 +3,7 @@
 The built-in `atl` command accepts the same options as `atlasuri` in every CLI example.
 
 > **Audience:** Autonomous AI Agents (via MCP / CLI / REST) and Software / QA / SRE Engineers.  
-> **Status:** Complete Verified Library — **12 Chapters** (`101` Runnable Recipes + `1` Module Schema Fixture + `9` Negative Compile/Schema/Guardrail Fixtures + `2` Profiles References across Chapters 1–12).
+> **Status:** Complete Verified Library — **12 Chapters** (`102` Runnable Recipes + `1` Module Schema Fixture + `9` Negative Compile/Schema/Guardrail Fixtures + `2` Profiles References across Chapters 1–12).
 > **Companion Reference:** [DSL_SPECIFICATION.md](./DSL_SPECIFICATION.md)  
 > **Automated Harness:** [`tests/cookbook_test.rs`](./tests/cookbook_test.rs)
 
@@ -158,7 +158,7 @@ data_sources:
     query: SELECT customer_id, email FROM customers
 ```
 
-### [Chapter 6 — Multi-Protocol Orchestration](./docs/cookbook/06_multi_protocol_orchestration.md) *(8/8 Verified)*
+### [Chapter 6 — Multi-Protocol Orchestration](./docs/cookbook/06_multi_protocol_orchestration.md) *(9/9 Verified)*
 
 | ID | Recipe | Features Combined | YAML Fixture | Status |
 |----|--------|-------------------|--------------|--------|
@@ -170,6 +170,9 @@ data_sources:
 | `6.6` | Offline `ldap://noop` → HTTP Enrichment | `ldap://noop` (`ping`/`search`/`authenticate`), downstream `http` POST | [`06_ldap_noop_and_http_identity_enrichment.yaml`](./cookbook/recipes/06_multi_protocol/06_ldap_noop_and_http_identity_enrichment.yaml) | `Verified` |
 | `6.7` | HTTP → Cassandra Eventual Consistency (`poll`/`within`) | `http`, `cassandra` CQL write/read, bounded `poll.until`, `within` SLA | [`07_http_to_cassandra_eventual_consistency.yaml`](./cookbook/recipes/06_multi_protocol/07_http_to_cassandra_eventual_consistency.yaml) | `Verified` |
 | `6.8` | 6-Protocol Enterprise Orchestration Capstone | `ldap` → `http` → `postgres` → `parallel` (`kafka` + `cassandra`) → `grpc` → SLA | [`08_five_protocol_enterprise_orchestration.yaml`](./cookbook/recipes/06_multi_protocol/08_five_protocol_enterprise_orchestration.yaml) | `Verified` |
+| `6.9` | Apache Arrow Flight & FlightSQL OLAP Basics | `arrow_flight`, `flight_sql`, `sql_info`, `noop`, `config.arrow_flight.max_bytes` | [`09_arrow_flight_olap.yaml`](./cookbook/recipes/06_multi_protocol/09_arrow_flight_olap.yaml) | `Verified` |
+| `6.10` | Azure Cosmos DB NoSQL CRUD, Patch, Query & Batch | `cosmos`, `create_item`, `read_item`, `patch_item`, `query_items`, `transactional_batch`, `delete_item` | [`10_cosmos_nosql_crud_and_query.yaml`](./cookbook/recipes/06_multi_protocol/10_cosmos_nosql_crud_and_query.yaml) | `Verified` |
+| `6.11` | Azure Cosmos DB NoSQL File Feed + Faker Writes | `cosmos`, `data_sources` (`json` + `faker`), `iterations: until_eof`, `upsert_item` | [`11_cosmos_nosql_file_feed_and_faker.yaml`](./cookbook/recipes/06_multi_protocol/11_cosmos_nosql_file_feed_and_faker.yaml) | `Verified` |
 
 #### gRPC request payload
 
@@ -478,7 +481,7 @@ environments:
 5. Check for `valid: true` and HTTP 200.
 
 The bearer profile supplies the key for request signing. Atlasuri sends the signature in the authorization header.
-Use `cosmosdb.nosql` in validation plans. Scenario execution does not support this protocol.
+For full CRUD, query, patch, transactional batch, and `source: cosmos` data sources, use `protocol: cosmos` (aliases `cosmos_nosql`, `cosmosdb.nosql`). See Recipes 6.10 and 6.11.
 See [Cosmos DB request signing](https://learn.microsoft.com/en-us/rest/api/cosmos-db/access-control-on-cosmosdb-resources) and [List Databases](https://learn.microsoft.com/en-us/rest/api/cosmos-db/list-databases).
 
 #### Mutual TLS and credential isolation

@@ -176,6 +176,7 @@ fn manager_to_item(
 }
 
 /// Builds a live cluster topology snapshot at `now` from persisted control-plane state.
+#[hotpath::measure]
 pub async fn build_cluster_topology(
     store: &SqlStore,
     now: DateTime<Utc>,

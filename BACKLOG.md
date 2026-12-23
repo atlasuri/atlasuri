@@ -8,12 +8,10 @@
 - [29. MCP Dataset Upload Tool (`upload_data_source`)](#29-mcp-dataset-upload-tool-upload_data_source)
 - [45. Declarative Run-Level Error Budget / SLA (`config.sla`)](#45-declarative-run-level-error-budget-sla-configsla)
 - [48. Add `config.grpc.preserve_proto_field_names` Option for gRPC JSON Responses](#48-add-configgrpcpreserve_proto_field_names-option-for-grpc-json-responses)
-- [59. Heap Profiling in Release Images (`-profiling` / `jemalloc_pprof`)](#59-heap-profiling-in-release-images--profiling-jemalloc_pprof)
 - [66. Accurate Circuit Breaker Status and VU Display](#66-accurate-circuit-breaker-status-and-vu-display)
 - [67. Full Write & Mutation Support for LDAP, PostgreSQL, and Cassandra](#67-full-write-mutation-support-for-ldap-postgresql-and-cassandra)
 - [68. Azure Cosmos DB NoSQL Protocol Connector (Read & Write)](#68-azure-cosmos-db-nosql-protocol-connector-read-write)
 - [69. Apache Solr Protocol Connector (Read & Write)](#69-apache-solr-protocol-connector-read-write)
-- [70. OLAP Arrow Flight & FlightSQL Connector (Read, Write & Data Source)](#70-olap-arrow-flight-flightsql-connector-read-write-data-source)
 
 ### Partially completed
 
@@ -28,6 +26,8 @@
 - [63. Unified Validation, `UnknownFields` Enforcement, and Hot-Reload Runtime Contract (PR 4)](#63-unified-validation-unknownfields-enforcement-and-hot-reload-runtime-contract-pr-4)
 
 ### Completed
+
+- [59. Profiling with `hotpath-rs` + Prometheus/Grafana Dashboard — COMPLETED](#59-profiling-with-hotpath-rs--prometheusgrafana-dashboard--completed)
 
 - [1. Run-Level Wall-Clock Duration & Lifecycle Timestamps — COMPLETED](#1-run-level-wall-clock-duration-lifecycle-timestamps-completed)
 - [2. Per-Run Resource Utilization Stats (CPU, Memory, Network, Storage) — COMPLETED](#2-per-run-resource-utilization-stats-cpu-memory-network-storage-completed)
@@ -90,6 +90,7 @@
 - [74. Test Case Run Parameter Prompt (Path, Query, Header & Remembered Values)](#74-test-case-run-parameter-prompt-path-query-header-remembered-values)
 - [75. Replay Dialog: Pre-Listed Variables, Auto-Fit Sizing & Body Override](#75-replay-dialog-pre-listed-variables-auto-fit-sizing-body-override)
 - [76. Replay Dialog: HTTPie-Style Live Request Editor (`Params`, `Headers`, `Auth`, `Body`, `Variables`) & Visible Current Config — COMPLETED](#76-replay-dialog-httpie-style-live-request-editor-params-headers-auth-body-variables-visible-current-config-completed)
+- [70. OLAP Arrow Flight & FlightSQL Connector (Read, Write & Data Source) — COMPLETED](#70-olap-arrow-flight-flightsql-connector-read-write-data-source)
 
 ## Open
 
@@ -119,9 +120,15 @@
 
 ---
 
-### 59. Heap Profiling in Release Images (`-profiling` / `jemalloc_pprof`)
+### 59. Profiling with `hotpath-rs` + Prometheus/Grafana Dashboard — COMPLETED
 - **Observed:** In `v0.4.7` container images, `/debug/pprof/heap?format=stats` returned `heap_profiler_compiled: false`.
-- **Goal:** Publish an optional `-profiling` container image tag (or compile with `--features profiling-heap` + `MALLOC_CONF=prof:true` runtime toggle) so production memory leaks can be triaged with live heap flamegraphs without rebuilding from source.
+- **Implemented (`hotpath v0.34.0`):**
+  - Added opt-in features `hotpath`, `hotpath-alloc`, `hotpath-prometheus`, and `[profile.hotpath]` in `Cargo.toml` (with `tokio`, `sqlx`, and dev-dep `criterion-0-5`).
+  - Wrapped the global allocator in `src/main.rs` with `hotpath::CountingAllocator` (preserving `tikv_jemallocator::Jemalloc` under `profiling-heap`), initialized `HotpathGuardBuilder` (with `Format::None` for stdio MCP and `Validate`), and started `hotpath::tokio_runtime!()`.
+  - Wired `hotpath::sqlx_tracing_layer()` into `src/telemetry.rs` with per-layer `EnvFilter` so `sqlx::query` events are captured regardless of `RUST_LOG`.
+  - Instrumented core functions and locks across DSL, compiler, engine, pools, protocol executors, Feistel/Elias-Fano, storage, metrics, admin, scheduler, topology, and profiles, and converted both Criterion benchmarks (`benches/feistel_schedule_bench.rs`, `benches/elias_fano_index_bench.rs`) to `hotpath::criterion`.
+  - Added local Podman Prometheus/Grafana stack (`scripts/start-hotpath-grafana.sh`, `deploy/grafana/prometheus-local.yml`, `deploy/grafana/hotpath-dashboard.json` with `31/32` live non-empty queries and `0` errors).
+- **Remaining (optional):** Publish an optional `-profiling` container image tag with `profiling-heap` / `hotpath-alloc,hotpath-prometheus` if container-level leak triage is needed without rebuilding.
 
 
 ---
@@ -580,17 +587,22 @@ Update the Atlasuri Admin UI page titles, refresh controls, tabs, tables, health
   - Serialize typed CQL `rows` into `body_json` (not only `row_count`) and support `INSERT`, `UPDATE`, `DELETE`, `BATCH`, and lightweight transactions (`IF NOT EXISTS` / `IF`, exposing `applied`) with configurable consistency levels and prepared statements.
 
 ### 68. Azure Cosmos DB NoSQL Protocol Connector (Read & Write)
+- **Status:** **COMPLETED**
 - **Goal:** Add pure-Rust Azure Cosmos DB NoSQL API support using `azure_data_cosmos` and existing `azure_identity` / `azure_core` crates, emitting the uniform `rows` / `row_count` response shape.
-- **Profiles, Pooling, Emulator & TLS:**
-  - Add `ConnectionProfile` protocol `cosmos` (or `cosmos_nosql`) with `endpoint`, `database`, and default `container`.
-  - Support `AuthProfile` (Entra ID / Managed Identity / Workload Identity, master key, or connection string) and `TlsProfile`, including local **Cosmos DB Emulator** support (self-signed TLS + fixed key) for CI and pre-flight testing without live Azure.
-  - Pool `CosmosClient` instances in `PoolManager` keyed by `(endpoint, database, auth_key, tls_material)` with bounded shutdown.
-- **Read & Write Operations:**
-  - Support `read_item`, parameterized `query_items`, and writes (`create_item`, `upsert_item`, `replace_item`, `patch_item`, `delete_item`, transactional batch) with explicit `partition_key`.
-  - Expose `request_charge` (RUs), `activity_id`, and `etag` in `body_json` / `meta` for single-test `extract` and `validate` (not needed as a load-test aggregate metric).
-- **Resilience & `429` Throttling:**
-  - On `429 TooManyRequests`, either fail immediately (default when retries are disabled) or honor `x-ms-retry-after-ms` when step `retry:` is configured; treat write/read transport and `503` errors identically for circuit breaking.
-  - Classify `404`/`409`/`412` (ETag mismatch) as `business` errors; add `--probe`, `noop` mode, and automatic `trace_mode` field redaction.
+- **Completed Implementation:**
+  - Pure-Rust `azure_data_cosmos = { version = "1.1.2", features = ["key_auth", "unstable_patch", "control_plane"] }` with pooled `CosmosClient` reuse in `PoolManager` keyed by `(endpoint, database, auth_fingerprint, tls_fingerprint, routing_fingerprint)` and bounded shutdown.
+  - Shared `AuthProfile::AzureEntra` (`managed_identity`, `workload_identity`, `client_secret`, `client_certificate`, `azure_cli`, `developer_tools`) plus `Bearer` / `ApiKey` master key and `connection_string` (`AccountEndpoint=...;AccountKey=...`) with encryption, masking, and automatic `AccountKey=` / `SharedAccessKey=` redaction.
+  - `ConnectionProtocol::Cosmos` (aliases `cosmos_nosql`, `cosmosdb.nosql`) with `endpoint`, `database`, `container`, `region`, `preferred_regions`, and `allow_emulator_tls` (`ServerCertificateValidation::RequiredUnlessEmulator` for local loopback emulators). Custom CA / mTLS PEM files fail loudly on the SDK data plane while preserving custom-CA support on the signed HTTPS `GET /dbs` probe.
+  - Step operations (`read_item`, parameterized `query_items`, `create_item`, `upsert_item`, `replace_item`, `patch_item` with filter predicate & strategy, `delete_item`, `transactional_batch` with atomic rollback reporting, `noop`), uniform `rows` / `row_count` / `rows_affected` response shape, `request_charge`, `activity_id`, `etag`, `session_token`, and `10 MiB` default `max_bytes` / optional `max_rows` guardrails.
+  - Streaming `data_sources` (`source: cosmos` / `cosmos_nosql`) into temp NDJSON files wrapped in `MappedDataSource` with `config.cosmos` forwarding via `PoolManager::with_cosmos_defaults` and `iterations: until_eof` support.
+  - Disabled SDK-internal `429` retries (`max_retry_count = 0`); Atlasuri fails fast when `retry:` is unset (`error_kind: "rate_limited"`, `FailureClass::System`) and honors `x-ms-retry-after-ms` when `retry:` is configured. Classifies `404`/`409`/`412` as `business` and `429`/`408`/`5xx`/transport as `system` for circuit breaking.
+  - Admin UI `ProfilesPage.tsx` support for `azure_entra` auth profiles and `cosmos` connection profiles.
+- **Verification:**
+  - `tests/cosmos_test.rs`: 7/7 passed (parser/schema/profiles, secret encryption/redaction, `noop` + aliases, custom CA loud error, `429` fail-fast vs `Retry-After`, `404`/`409`/`412` business vs `503` system circuit breaker, `max_rows`/`max_bytes`, 4-VU pool reuse, `--probe` custom CA regression).
+  - Live Podman Cosmos DB Linux Emulator (`EN20261202`, HTTPS `8081`) `tests/cosmos_live_test.rs`: passed in 2.64s (probe, JSON fixture write/read/assert with `"00123"` & `"café-日本語"`, `source: cosmos` streaming `until_eof`, 3×3 multi-VU faker random inserts, upsert/replace `If-Match`/patch filter/`transactional_batch`/cross-partition/delete, `409`/`412`/`404`/rollback/`max_rows`, temp DB & container cleaned up).
+  - Live Azure `evento1` (`cptest`, `Central US`) `tests/cosmos_live_test.rs`: passed in 15.78s (all scenarios above plus invalid-key probe rejected and Entra ID `azure_cli` token acquired & hit wire returning `403/5301` pending RBAC data-plane role; temp DB deleted, `[]` remaining).
+  - Admin UI: `npm --prefix ui run typecheck && npm --prefix ui test && npm --prefix ui run build` passed (14/14 test files, 50/50 tests).
+  - Docs & Cookbook synced: `cookbook/recipes/06_multi_protocol/10_cosmos_nosql_crud_and_query.yaml`, `11_cosmos_nosql_file_feed_and_faker.yaml`, `tests/fixtures/cosmos_input_data.json`, `COOKBOOK.md`, `docs/cookbook/06_multi_protocol_orchestration.md`, `DSL_SPECIFICATION.md` (§3.10, §4, §7.9), `ARCHITECTURE.md`, `README.md`.
 
 ### 69. Apache Solr Protocol Connector (Read & Write)
 - **Goal:** Add pure-Rust Apache Solr read and write support over `PoolManager`'s shared `reqwest::Client` pool, emitting the uniform `rows` / `row_count` response shape.
@@ -604,17 +616,21 @@ Update the Atlasuri Admin UI page titles, refresh controls, tabs, tables, health
   - Add `--probe` (`/admin/ping` or `/admin/info/system`), `noop` mode, `trace_mode` redaction, and live wire tests using a **Podman** Solr / SolrCloud+ZooKeeper cluster.
 
 ### 70. OLAP Arrow Flight & FlightSQL Connector (Read, Write & Data Source)
+- **Status:** **COMPLETED**
 - **Goal:** Add a pure-Rust `arrow-flight` / FlightSQL driver (`tonic` + `rustls`) for OLAP step reads/writes and streaming load-test `data_sources`, tested end-to-end against **DuckDB** in **Podman**.
-- **Profiles, Pooling & TLS:**
-  - Add `ConnectionProfile` protocol `arrow_flight` (and `flight_sql` alias) with pooled gRPC channels in `PoolManager` keyed by `(endpoint, auth, tls_material)`, supporting `AuthProfile` (Basic handshake, Bearer token) and `TlsProfile` (TLS/mTLS).
-- **Step Operations (Read & Write) & Lossless Type Mapping:**
-  - Reads: execute FlightSQL queries or `DoGet` tickets, streaming `RecordBatch` pages into the uniform `rows` / `row_count` JSON shape with configurable `max_rows` / `max_bytes` limits (default `10 MB`, configurable in DSL, Admin UI, and MCP).
-  - Lossless Arrow-to-JSON mapping: preserve 64-bit integers (`i64`/`u64`), map `Decimal128`/`Decimal256` to exact decimal strings (no float rounding), map timestamps/dates to full-precision ISO-8601 strings, and base64-encode binary columns.
-  - Writes: support `DoPut`, `CommandStatementIngest`, and `ExecuteUpdate` by converting JSON/array payloads or `data_sources` batches into typed Arrow `RecordBatch` streams.
-- **Load-Test Data Source (`data_sources.<name>.arrow_flight`):**
-  - Stream `RecordBatch` partitions with bounded row-group buffering, CSV-equivalent VU/worker row sharding and cursor behavior, and `config.iterations: until_eof` support.
-- **Resilience & Tooling:**
-  - Track `rows_read`, `rows_written`, and `bytes_transferred`; classify `UNAVAILABLE` / `DEADLINE_EXCEEDED` as `system` (identically for reads and writes) and SQL/schema errors as `business`; add `--probe` (`GetSqlInfo` / `GetFlightInfo`), `noop` mode, and `trace_mode` redaction.
+- **Completed Implementation:**
+  - Pure-Rust `arrow-flight` 55.2 (`flight-sql`), `arrow-array`, `arrow-schema`, and `arrow-ipc` aligned with `tonic` 0.12 / `prost` 0.13 (zero duplicate gRPC crates, zero C/C++ FFI).
+  - `ConnectionProfile` protocol `arrow_flight` (alias `flight_sql`) with pooled gRPC channels and bounded single-flight Basic `Handshake` bearer token caching (`PoolManager`, `1024` max entries, preferring `authorization: Bearer` response header, single-retry refresh on `UNAUTHENTICATED`).
+  - Step operations (`query`, `update`, `ingest`, `do_get`, `do_put`, `sql_info`, `noop`) with uniform JSON output (`row_count`, `rows`, `rows_affected`, `rows_read`, `rows_written`, `bytes_transferred`), lossless Arrow-to-JSON conversion (including `Int64`/`UInt64`, exact `Decimal128`/`Decimal256` strings, ISO-8601 temporals, Base64 binary, `Float` `NaN`/`Inf` strings, `List`, `Struct`, `Map`, `Dictionary`, and `Dense`/`Sparse` `Union`), and chunked JSON-to-Arrow writes.
+  - Streaming `data_sources` (`source: arrow_flight` / `flight_sql`) writing one `RecordBatch` at a time to a temp NDJSON file wrapped in `MappedDataSource` (unlinked on drop) with `until_eof` support.
+  - Configurable `max_bytes` (default `10 MiB`, range `1024 B`–`1 GiB`) and optional `max_rows` (up to `10,000,000`) persisted in `SqlStore` and editable via DSL, `GET`/`PUT /api/v1/admin/settings/flight`, Admin UI Dashboard card, and MCP `get_flight_limits` / `update_flight_limits`.
+  - Circuit-breaker classification (`UNAVAILABLE`/`DEADLINE_EXCEEDED`/`RESOURCE_EXHAUSTED`/`INTERNAL`/`UNKNOWN` -> `system`; SQL/schema -> `business`), automatic secret redaction, and `atlasuri validate --probe` (`GetSqlInfo` with `GetFlightInfo` fallback).
+- **Verification:**
+  - `cargo test --lib arrow_flight`: 3/3 passed.
+  - `tests/arrow_flight_test.rs`: in-process wire suite (17 Arrow types, multi-endpoint, `update`, `ingest`, `sql_info`, `noop`, auth handshake caching + refresh, TLS + live `--probe`, secret redaction, `max_rows` loud failure, circuit breaker, 50,000-row streaming across 5 cycles with bounded pool/token cache/RSS, REST + MCP flight limits).
+  - Live Podman DuckDB (`docker.io/gizmodata/gizmosql:latest-slim`, DuckDB v1.5.6) `tests/arrow_flight_podman_test.rs` with `--features hotpath-alloc`: live `--probe`, `DROP`/`CREATE`/`INSERT`/`SELECT` (9/9 type assertions), `sql_info` (Union Dense), and 4-VU × 2,000-row `data_sources` load test (2000/2000 steps passed in 0.14s; RSS before `46.95 MiB`, after `52.17 MiB`, delta `5.22 MiB`).
+  - Admin UI: `npm --prefix ui run typecheck && npm --prefix ui test && npm --prefix ui run build` passed (14/14 test files, 50/50 tests).
+  - Documentation synced in `DSL_SPECIFICATION.md` (§3.10, §7.8, §12.3), `COOKBOOK.md` (recipe 6.9), `docs/cookbook/06_multi_protocol_orchestration.md`, `cookbook/recipes/06_multi_protocol/09_arrow_flight_olap.yaml`, `ARCHITECTURE.md`, and `README.md`.
 
 ### 71. Admin UI Tabbed Settings Modal (Theme, Relative Font Scale & Typography)
 - Added browser-local General settings for theme, text size, code size, font stacks, number alignment, and table density. Verified live preview, reload, and reset in the browser.

@@ -4,7 +4,7 @@ use atlasuri::engine::elias_fano::{
 };
 use atlasuri::engine::feistel::FeistelSchedule;
 use atlasuri::engine::mapped_data_source::{MappedDataSource, MappedFormat, RowSpan};
-use criterion::{Criterion, criterion_group, criterion_main};
+use hotpath::criterion::{Criterion, criterion_group, criterion_main};
 use sha2::{Digest, Sha256};
 use std::hint::black_box;
 use std::io::Write as _;

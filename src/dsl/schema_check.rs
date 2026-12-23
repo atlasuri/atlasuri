@@ -28,6 +28,7 @@ impl fmt::Display for UnknownKeyDiagnostic {
 }
 
 /// Parses raw YAML and expands YAML merge keys (`<<: *anchor`) before schema checks.
+#[hotpath::measure]
 pub fn parse_merged_yaml_value(yaml: &str) -> Result<Value> {
     let mut value: Value = serde_yaml::from_str(yaml).with_context(|| "Failed to parse YAML")?;
     value
@@ -37,6 +38,7 @@ pub fn parse_merged_yaml_value(yaml: &str) -> Result<Value> {
 }
 
 /// Parses a `TestPlan` YAML string and returns all unknown schema key diagnostics.
+#[hotpath::measure]
 pub fn find_unknown_test_plan_keys(yaml: &str) -> Result<Vec<UnknownKeyDiagnostic>> {
     let value = parse_merged_yaml_value(yaml)?;
     Ok(find_unknown_test_plan_keys_in_value(&value))
@@ -44,6 +46,7 @@ pub fn find_unknown_test_plan_keys(yaml: &str) -> Result<Vec<UnknownKeyDiagnosti
 
 /// Collects unknown schema keys from a pre-parsed `TestPlan` `serde_yaml::Value`.
 #[must_use]
+#[hotpath::measure]
 pub fn find_unknown_test_plan_keys_in_value(value: &Value) -> Vec<UnknownKeyDiagnostic> {
     let mut out = Vec::new();
     validate_test_plan(value, "", &mut out);
@@ -254,8 +257,34 @@ fn validate_config(value: &Value, path: &str, out: &mut Vec<UnknownKeyDiagnostic
                 fields::<crate::dsl::dsl_parser::LdapDefaults>(),
                 o,
             ),
+            "arrow_flight" | "flight_sql" => validate_flight_defaults(v, child_path, o),
+            "cosmos" | "cosmos_nosql" => validate_flat_mapping(
+                v,
+                child_path,
+                fields::<crate::dsl::dsl_parser::CosmosDefaults>(),
+                o,
+            ),
             "variables" => {}
             _ => {}
+        },
+    );
+}
+
+fn validate_flight_defaults(value: &Value, path: &str, out: &mut Vec<UnknownKeyDiagnostic>) {
+    validate_mapping(
+        value,
+        path,
+        fields::<crate::dsl::dsl_parser::FlightDefaults>(),
+        out,
+        |key, v, child_path, o| {
+            if key == "tls" {
+                validate_flat_mapping(
+                    v,
+                    child_path,
+                    fields::<crate::dsl::dsl_parser::GrpcTlsConfig>(),
+                    o,
+                );
+            }
         },
     );
 }
@@ -312,6 +341,13 @@ fn validate_step(value: &Value, path: &str, out: &mut Vec<UnknownKeyDiagnostic>)
                 fields::<crate::dsl::dsl_parser::LdapStepConfig>(),
                 o,
             ),
+            "flight" => validate_flat_mapping(
+                v,
+                child_path,
+                fields::<crate::dsl::dsl_parser::FlightStepConfig>(),
+                o,
+            ),
+            "cosmos" | "cosmos_nosql" => validate_cosmos_step(v, child_path, o),
             "parallel" => {
                 if let Some(branches) = v.as_sequence() {
                     for (b_idx, branch) in branches.iter().enumerate() {
@@ -385,11 +421,46 @@ fn validate_do_block(value: &Value, path: &str, out: &mut Vec<UnknownKeyDiagnost
                         fields::<crate::dsl::dsl_parser::LdapStepConfig>(),
                         o,
                     ),
+                    "flight" => validate_flat_mapping(
+                        v,
+                        child_path,
+                        fields::<crate::dsl::dsl_parser::FlightStepConfig>(),
+                        o,
+                    ),
+                    "cosmos" | "cosmos_nosql" => validate_cosmos_step(v, child_path, o),
                     _ => {}
                 },
             );
         }
     }
+}
+
+fn validate_cosmos_step(value: &Value, path: &str, out: &mut Vec<UnknownKeyDiagnostic>) {
+    validate_mapping(
+        value,
+        path,
+        fields::<crate::dsl::dsl_parser::CosmosStepConfig>(),
+        out,
+        |key, v, child_path, o| match key {
+            "patch_operations" => validate_seq(v, child_path, o, |item, p, o| {
+                validate_flat_mapping(
+                    item,
+                    p,
+                    fields::<crate::dsl::dsl_parser::CosmosPatchOp>(),
+                    o,
+                );
+            }),
+            "batch_operations" => validate_seq(v, child_path, o, |item, p, o| {
+                validate_flat_mapping(
+                    item,
+                    p,
+                    fields::<crate::dsl::dsl_parser::CosmosBatchOp>(),
+                    o,
+                );
+            }),
+            _ => {}
+        },
+    );
 }
 
 fn validate_validation_block(value: &Value, path: &str, out: &mut Vec<UnknownKeyDiagnostic>) {

@@ -18,7 +18,12 @@ use std::sync::Arc;
 
 #[cfg(all(feature = "profiling-heap", not(target_env = "msvc")))]
 #[global_allocator]
-static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+static GLOBAL: hotpath::CountingAllocator<tikv_jemallocator::Jemalloc> =
+    hotpath::CountingAllocator::with(tikv_jemallocator::Jemalloc);
+
+#[cfg(not(all(feature = "profiling-heap", not(target_env = "msvc"))))]
+#[global_allocator]
+static GLOBAL: hotpath::CountingAllocator = hotpath::CountingAllocator::new();
 
 pub mod admin;
 pub mod cli;
@@ -61,6 +66,14 @@ async fn main() -> Result<()> {
             ..
         }
     );
+
+    let mut hotpath_builder =
+        hotpath::HotpathGuardBuilder::new("atlasuri").percentiles(&[50.0, 95.0, 99.0]);
+    if is_stdio_mcp || matches!(cli.command, Commands::Validate { .. }) {
+        hotpath_builder = hotpath_builder.format(hotpath::Format::None);
+    }
+    let _hotpath_guard = hotpath_builder.build();
+    hotpath::tokio_runtime!();
 
     let defaults = telemetry::TelemetryConfig::default();
     let log_format = match cli.log_format {

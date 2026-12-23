@@ -106,11 +106,13 @@ fn map_readonly_file(file: &File) -> Result<Mmap> {
 
 impl MappedDataSource {
     /// Opens and byte-indexes a CSV, JSON array, or NDJSON file without loading rows into heap RAM.
+    #[hotpath::measure]
     pub fn open(path: &Path, format_hint: &str) -> Result<Self> {
         Self::open_with_options(path, format_hint, CsvParseOptions::default())
     }
 
     /// Opens and byte-indexes a CSV, JSON array, or NDJSON file with explicit CSV header/column options.
+    #[hotpath::measure]
     pub fn open_with_options(
         path: &Path,
         format_hint: &str,
@@ -120,6 +122,7 @@ impl MappedDataSource {
     }
 
     /// Opens a mapped dataset, using `<sha256>.ef.v1` sidecar when valid and self-healing when permitted.
+    #[hotpath::measure]
     pub fn open_with_sidecar(
         path: &Path,
         format_hint: &str,
@@ -365,6 +368,7 @@ impl MappedDataSource {
     }
 
     /// Zero-copy parses a single row identified by `span` directly from the mapped slice.
+    #[hotpath::measure]
     pub fn parse_span(&self, span: RowSpan) -> Result<DataRow> {
         let start = usize::try_from(span.start).context("Row span start exceeds usize")?;
         let len = usize::try_from(span.len).context("Row span length exceeds usize")?;
@@ -906,6 +910,7 @@ impl MappedSchedule {
 
     /// Returns the deterministic slice of spans for `[start_cursor, end_cursor)`.
     #[must_use]
+    #[hotpath::measure]
     pub fn slice_spans(&self, start_cursor: u64, end_cursor: u64) -> Vec<RowSpan> {
         let bounded_end = end_cursor.min(self.total_scheduled());
         if start_cursor >= bounded_end {

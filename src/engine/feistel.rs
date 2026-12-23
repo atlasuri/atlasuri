@@ -72,6 +72,7 @@ impl FeistelPermutation {
     ///
     /// # Errors
     /// Returns an error if `domain == 0`.
+    #[hotpath::measure]
     pub fn new(domain: u64, seed: u64, domain_tag: u64, salt: u64) -> Result<Self> {
         if domain == 0 {
             bail!("Feistel permutation domain must be >= 1");
@@ -153,6 +154,7 @@ impl FeistelPermutation {
     /// Evaluates the forward bijection `f_K(x)`, returning `None` if `x >= domain`.
     #[inline]
     #[must_use]
+    #[hotpath::measure]
     pub fn permute(&self, x: u64) -> Option<u64> {
         if x >= self.domain {
             return None;
@@ -216,6 +218,7 @@ impl FeistelSchedule {
     /// # Errors
     /// Returns an error if `total_rows == 0`, `sample_size == Some(0)`, `max_uses == Some(0)`,
     /// or `sampled_len * max_uses` overflows `u64` / hits the reserved `u64::MAX` sentinel.
+    #[hotpath::measure]
     pub fn new_u64(
         total_rows: u64,
         sampling: SamplingMode,
@@ -278,6 +281,7 @@ impl FeistelSchedule {
     ///
     /// # Errors
     /// Returns an error if dimension constraints are violated or exceed `u64`.
+    #[hotpath::measure]
     pub fn new(
         total_rows: usize,
         sampling: SamplingMode,

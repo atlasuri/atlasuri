@@ -111,6 +111,9 @@ pub const SETTING_CONCURRENCY_LIMITS: &str = "concurrency_limits";
 /// Key under `server_settings` storing configured PostgreSQL / SQL storage pool sizing.
 pub const SETTING_STORAGE_POOL: &str = "storage_pool";
 
+/// Key under `server_settings` storing runtime-editable Arrow Flight step read limits.
+pub const SETTING_FLIGHT_LIMITS: &str = "arrow_flight_limits";
+
 /// Persisted concurrency limits record stored in `server_settings`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PersistedConcurrencyLimits {
@@ -123,6 +126,15 @@ pub struct PersistedConcurrencyLimits {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PersistedStoragePoolSettings {
     pub db_max_connections: u32,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Persisted Arrow Flight step read limits stored in `server_settings`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PersistedFlightLimits {
+    pub max_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rows: Option<usize>,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -444,11 +456,13 @@ impl SqlStore {
     }
 
     /// Opens the SQL store asynchronously on the internal SQL runtime.
+    #[hotpath::measure]
     pub async fn connect(config: &StorageConfig) -> Result<Self> {
         let cfg = config.clone();
         run_async(Self::connect_and_init(cfg)).await
     }
 
+    #[hotpath::measure]
     async fn connect_and_init(config: StorageConfig) -> Result<Self> {
         validate_db_max_connections(config.db_max_connections).map_err(|e| anyhow!(e))?;
 
@@ -669,6 +683,7 @@ impl SqlStore {
     }
 
     /// Stores a run state machine entry.
+    #[hotpath::measure]
     pub fn set_run_state(&self, run_id: &str, state_json: &str) -> Result<()> {
         let inner = Arc::clone(&self.inner);
         let run_id = run_id.to_string();
@@ -677,6 +692,7 @@ impl SqlStore {
     }
 
     /// Retrieves a run state machine entry.
+    #[hotpath::measure]
     pub fn get_run_state(&self, run_id: &str) -> Result<Option<String>> {
         let inner = Arc::clone(&self.inner);
         let run_id = run_id.to_string();
@@ -705,6 +721,7 @@ impl SqlStore {
     }
 
     /// Persists a compiled execution plan for `run_id`.
+    #[hotpath::measure]
     pub fn store_run(&self, run_id: &str, plan_json: &str) -> Result<()> {
         let inner = Arc::clone(&self.inner);
         let run_id = run_id.to_string();
@@ -720,6 +737,7 @@ impl SqlStore {
     }
 
     /// Lists all stored run IDs.
+    #[hotpath::measure]
     pub fn list_runs(&self) -> Result<Vec<String>> {
         let inner = Arc::clone(&self.inner);
         run_sync(async move { inner.list_runs_impl().await })
@@ -3634,6 +3652,30 @@ impl SqlStore {
         run_async(async move { inner.get_storage_pool_settings_impl().await }).await
     }
 
+    /// Reads persisted Arrow Flight step read limits from `server_settings`.
+    pub async fn get_flight_limits_async(&self) -> Result<Option<PersistedFlightLimits>> {
+        let inner = Arc::clone(&self.inner);
+        run_async(async move { inner.get_flight_limits_impl().await }).await
+    }
+
+    /// Upserts Arrow Flight step read limits into `server_settings`.
+    pub async fn set_flight_limits_async(
+        &self,
+        max_bytes: u64,
+        max_rows: Option<usize>,
+        updated_at: DateTime<Utc>,
+    ) -> Result<PersistedFlightLimits> {
+        crate::engine::config::validate_flight_limits(max_bytes, max_rows)
+            .map_err(|e| anyhow::anyhow!(e))?;
+        let inner = Arc::clone(&self.inner);
+        run_async(async move {
+            inner
+                .set_flight_limits_impl(max_bytes, max_rows, updated_at)
+                .await
+        })
+        .await
+    }
+
     /// Upserts SQL storage pool sizing into `server_settings` (applied on server restart).
     pub async fn set_storage_pool_settings_async(
         &self,
@@ -4486,6 +4528,37 @@ impl SqlStoreInner {
         parsed.updated_at = updated_at;
         validate_db_max_connections(parsed.db_max_connections).map_err(|e| anyhow::anyhow!(e))?;
         Ok(Some(parsed))
+    }
+
+    async fn get_flight_limits_impl(&self) -> Result<Option<PersistedFlightLimits>> {
+        let Some((value_json, updated_at)) =
+            self.get_server_setting_impl(SETTING_FLIGHT_LIMITS).await?
+        else {
+            return Ok(None);
+        };
+        let mut parsed: PersistedFlightLimits = serde_json::from_str(&value_json)
+            .map_err(|e| anyhow::anyhow!("invalid persisted arrow_flight_limits JSON: {e}"))?;
+        parsed.updated_at = updated_at;
+        crate::engine::config::validate_flight_limits(parsed.max_bytes, parsed.max_rows)
+            .map_err(|e| anyhow::anyhow!(e))?;
+        Ok(Some(parsed))
+    }
+
+    async fn set_flight_limits_impl(
+        &self,
+        max_bytes: u64,
+        max_rows: Option<usize>,
+        updated_at: DateTime<Utc>,
+    ) -> Result<PersistedFlightLimits> {
+        let record = PersistedFlightLimits {
+            max_bytes,
+            max_rows,
+            updated_at,
+        };
+        let value_json = serde_json::to_string(&record)?;
+        self.set_server_setting_impl(SETTING_FLIGHT_LIMITS, &value_json, updated_at)
+            .await?;
+        Ok(record)
     }
 
     async fn set_storage_pool_settings_impl(

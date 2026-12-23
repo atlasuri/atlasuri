@@ -515,6 +515,18 @@ describe('Atlasuri Admin UI App', () => {
           pool_idle: 1,
         });
       }
+      if (url === '/api/v1/admin/settings/flight') {
+        return jsonResponse({
+          max_bytes: 10 * 1024 * 1024,
+          max_rows: null,
+          default_max_bytes: 10 * 1024 * 1024,
+          min_max_bytes: 1024,
+          max_bytes_cap: 1024 * 1024 * 1024,
+          max_rows_cap: 10000000,
+          source: 'default',
+          updated_at: null,
+        });
+      }
       if (url === '/api/v1/system/metrics/history') return jsonResponse(mockMetrics);
       if (url === '/api/v1/cluster/topology') return jsonResponse(mockClusterTopology);
       if (url === '/api/v1/environments') {
@@ -948,6 +960,18 @@ describe('Atlasuri Admin UI App', () => {
           pool_idle: 1,
         });
       }
+      if (url === '/api/v1/admin/settings/flight') {
+        return jsonResponse({
+          max_bytes: 10 * 1024 * 1024,
+          max_rows: null,
+          default_max_bytes: 10 * 1024 * 1024,
+          min_max_bytes: 1024,
+          max_bytes_cap: 1024 * 1024 * 1024,
+          max_rows_cap: 10000000,
+          source: 'default',
+          updated_at: null,
+        });
+      }
       if (url === '/api/v1/system/metrics/history') return jsonResponse(mockMetrics);
       if (url === '/api/v1/cluster/topology') return jsonResponse(mockClusterTopology);
       if (url === '/api/v1/tests/runs') return jsonResponse([]);
@@ -1125,6 +1149,18 @@ describe('Atlasuri Admin UI App', () => {
           cli_or_env_override: false,
           pool_size: 1,
           pool_idle: 1,
+        });
+      }
+      if (url === '/api/v1/admin/settings/flight') {
+        return jsonResponse({
+          max_bytes: 10 * 1024 * 1024,
+          max_rows: null,
+          default_max_bytes: 10 * 1024 * 1024,
+          min_max_bytes: 1024,
+          max_bytes_cap: 1024 * 1024 * 1024,
+          max_rows_cap: 10000000,
+          source: 'default',
+          updated_at: null,
         });
       }
       if (url === '/api/v1/system/metrics/history') return jsonResponse(mockMetrics);

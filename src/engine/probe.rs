@@ -91,6 +91,34 @@ fn collect(step: &Step, strategy: &str, out: &mut Vec<Target>) {
     {
         return;
     }
+    if protocol == "arrow_flight"
+        && (step
+            .endpoint
+            .as_deref()
+            .is_some_and(super::arrow_flight::is_noop_endpoint)
+            || step
+                .flight
+                .as_ref()
+                .and_then(|f| f.operation.as_deref())
+                .or(step.method.as_deref())
+                .is_some_and(|op| op.eq_ignore_ascii_case("noop")))
+    {
+        return;
+    }
+    if protocol == "cosmos"
+        && (step
+            .endpoint
+            .as_deref()
+            .is_some_and(super::cosmos::is_noop_endpoint)
+            || step
+                .cosmos
+                .as_ref()
+                .and_then(|c| c.operation.as_deref())
+                .or(step.method.as_deref())
+                .is_some_and(|op| op.eq_ignore_ascii_case("noop")))
+    {
+        return;
+    }
     out.push(Target {
         step: step.clone(),
         protocol: protocol.into(),
@@ -113,6 +141,47 @@ fn targets(plan: &ExecutionPlan) -> Vec<Target> {
                 step: Step {
                     name: format!("data_sources.{}", ds.name),
                     connection: ds.connection.clone(),
+                    ..Default::default()
+                },
+            });
+        }
+        if ds.source.as_deref().is_some_and(|s| {
+            matches!(
+                s.trim().to_ascii_lowercase().as_str(),
+                "arrow_flight" | "flight_sql"
+            )
+        }) {
+            out.push(Target {
+                protocol: "arrow_flight".into(),
+                source: true,
+                step: Step {
+                    name: format!("data_sources.{}", ds.name),
+                    connection: ds.connection.clone(),
+                    auth_profile: ds.auth_profile.clone(),
+                    tls_profile: ds.tls_profile.clone(),
+                    ..Default::default()
+                },
+            });
+        }
+        if ds.source.as_deref().is_some_and(|s| {
+            matches!(
+                s.trim().to_ascii_lowercase().as_str(),
+                "cosmos" | "cosmos_nosql"
+            )
+        }) {
+            out.push(Target {
+                protocol: "cosmos".into(),
+                source: true,
+                step: Step {
+                    name: format!("data_sources.{}", ds.name),
+                    connection: ds.connection.clone(),
+                    auth_profile: ds.auth_profile.clone(),
+                    tls_profile: ds.tls_profile.clone(),
+                    cosmos: Some(crate::dsl::dsl_parser::CosmosStepConfig {
+                        database: ds.database.clone(),
+                        container: ds.container.clone(),
+                        ..Default::default()
+                    }),
                     ..Default::default()
                 },
             });
@@ -178,6 +247,12 @@ fn label(step: &Step, ctx: &VuContext) -> String {
                 ctx.grpc_defaults.as_ref()?.endpoint.as_deref()
             }
             Some("ldap" | "ldaps") => ctx.ldap_defaults.as_ref()?.endpoint.as_deref(),
+            Some("arrow_flight" | "flight_sql") => {
+                ctx.flight_defaults.as_ref()?.endpoint.as_deref()
+            }
+            Some("cosmos" | "cosmos_nosql" | "cosmosdb.nosql") => {
+                ctx.cosmos_defaults.as_ref()?.endpoint.as_deref()
+            }
             _ => None,
         });
     if let Some(raw) = value.filter(|v| !v.contains("${") && !v.contains("{{")) {
@@ -285,8 +360,41 @@ impl Target {
                     format!("HTTP HEAD returned {status}"),
                 ));
             }
-            "cosmosdb.nosql" => return super::cosmos_probe::check(step, ctx).await,
+            "cosmos" | "cosmosdb.nosql" => return super::cosmos_probe::check(step, ctx).await,
             "grpc" => grpc_check(step, ctx).await?,
+            "arrow_flight" => {
+                let conn_cfg = super::arrow_flight::FlightClientConfig::open_for_step(step, ctx)
+                    .await
+                    .map_err(|e| anyhow!("{e}"))?;
+                let (mut client, bearer) = conn_cfg
+                    .sql_client(ctx.pools())
+                    .await
+                    .map_err(|e| anyhow!("{e}"))?;
+                match client.get_sql_info(vec![]).await {
+                    Ok(_) => "Arrow FlightSQL GetSqlInfo succeeded".into(),
+                    Err(err)
+                        if err
+                            .to_string()
+                            .to_ascii_lowercase()
+                            .contains("unimplemented") =>
+                    {
+                        let mut raw_client =
+                            arrow_flight::flight_service_client::FlightServiceClient::new(
+                                conn_cfg.channel.clone(),
+                            );
+                        let mut req =
+                            tonic::Request::new(arrow_flight::FlightDescriptor::new_path(vec![]));
+                        super::arrow_flight::attach_flight_metadata(
+                            req.metadata_mut(),
+                            &conn_cfg.headers,
+                            bearer.as_deref(),
+                        );
+                        let _ = raw_client.get_flight_info(req).await;
+                        "Arrow Flight endpoint reachable (non-FlightSQL)".into()
+                    }
+                    Err(err) => return Err(anyhow!("{err}")),
+                }
+            }
             "postgres" => {
                 let pool = postgres_pool(step, ctx).await?;
                 let result: i32 = sqlx::query_scalar("SELECT 1").fetch_one(&pool).await?;
@@ -447,6 +555,8 @@ async fn run_probes(
     ctx.env = cfg.env.clone();
     ctx.grpc_defaults = cfg.grpc;
     ctx.ldap_defaults = cfg.ldap;
+    ctx.flight_defaults = cfg.arrow_flight;
+    ctx.cosmos_defaults = cfg.cosmos;
     ctx.profile_defaults = PlanProfileDefaults {
         env: cfg.env.clone(),
         connection: cfg.connection,

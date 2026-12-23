@@ -155,6 +155,8 @@ args = ["mcp", "--transport", "stdio", "--server", "http://127.0.0.1:8080"]
 | `ldap` / `ldaps` | Pooled directory search, bind authentication, StartTLS |
 | `postgres` | Parameterized SQL queries and row extraction |
 | `cassandra` | CQL execution and row-count telemetry |
+| `arrow_flight` / `flight_sql` | Pure-Rust OLAP FlightSQL reads/writes, bulk ingest, lossless types, streaming `data_sources` |
+| `cosmos` / `cosmos_nosql` | Pure-Rust Azure Cosmos DB NoSQL CRUD, `patch_item`, `transactional_batch`, parameterized queries, Entra ID, emulator TLS, streaming `data_sources` |
 | `kafka` / `eventhub` | Event production and topic observation |
 | `script` (Rhai) | Sandboxed scripting for dynamic payloads and state machines |
 | Step-level `mock` | Static/sequence responses, `$faker.*`, chaos latency & error injection |
@@ -171,7 +173,7 @@ args = ["mcp", "--transport", "stdio", "--server", "http://127.0.0.1:8080"]
 Licensed under the [Apache License, Version 2.0](LICENSE).
 
 
-gRPC, LDAPS, and LDAP STARTTLS support private CAs and mutual TLS.
+gRPC, Arrow Flight, LDAPS, and LDAP STARTTLS support private CAs and mutual TLS.
 PostgreSQL separates pools by credential and pool settings.
 Event Hubs workload identity uses AKS projected token environment variables.
 See [the multi-protocol cookbook](./docs/cookbook/06_multi_protocol_orchestration.md).

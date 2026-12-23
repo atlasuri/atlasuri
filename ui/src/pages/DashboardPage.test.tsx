@@ -354,6 +354,72 @@ describe('DashboardPage Server Concurrency Limits (#31)', () => {
       'Restart required (pending: 8)',
     );
   });
+  it('displays Arrow Flight read limits card and updates via PUT (#70)', async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        max_bytes: 20 * 1024 * 1024,
+        max_rows: 5000,
+        default_max_bytes: 10 * 1024 * 1024,
+        min_max_bytes: 1024,
+        max_bytes_cap: 1024 * 1024 * 1024,
+        max_rows_cap: 10000000,
+        source: 'persisted',
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const onUpdated = vi.fn();
+
+    render(
+      <TooltipProvider>
+        <DashboardPage
+          status={baseStatus}
+          metricsHistory={[]}
+          recentRuns={[]}
+          flightLimits={{
+            max_bytes: 10 * 1024 * 1024,
+            max_rows: null,
+            default_max_bytes: 10 * 1024 * 1024,
+            min_max_bytes: 1024,
+            max_bytes_cap: 1024 * 1024 * 1024,
+            max_rows_cap: 10000000,
+            source: 'default',
+          }}
+          onFlightLimitsUpdated={onUpdated}
+          onInspectRun={vi.fn()}
+          onViewAllRuns={vi.fn()}
+        />
+      </TooltipProvider>,
+    );
+
+    expect(document.querySelector('#flight-limits-summary')).toHaveTextContent('10 MiB');
+    await user.click(screen.getByRole('button', { name: 'Edit Flight Limits' }));
+    const sizeInput = screen.getByLabelText('Max Size (MiB)');
+    const rowsInput = screen.getByLabelText('Max Rows (optional)');
+    await user.clear(sizeInput);
+    await user.type(sizeInput, '20');
+    await user.type(rowsInput, '5000');
+    await user.click(screen.getByRole('button', { name: 'Save Limits' }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith('/api/v1/admin/settings/flight', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          max_bytes: 20 * 1024 * 1024,
+          max_rows: 5000,
+        }),
+      });
+    });
+    expect(onUpdated).toHaveBeenCalledWith(
+      expect.objectContaining({
+        max_bytes: 20 * 1024 * 1024,
+        max_rows: 5000,
+        source: 'persisted',
+      }),
+    );
+  });
 });
 
 describe('Unified Storage backend', () => {

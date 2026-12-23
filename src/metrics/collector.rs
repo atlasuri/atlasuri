@@ -11,7 +11,7 @@ use hdrhistogram::serialization::{Deserializer, Serializer, V2DeflateSerializer}
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::io::Cursor;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 
 /// Hard server-side safety cap on persisted `StepResult` rows per run.
 pub const MAX_STORED_TRACES_PER_RUN: usize = 10_000;
@@ -174,7 +174,7 @@ struct CollectorInner {
 
 /// Thread-safe streaming telemetry collector backed by mergeable `HDRHistogram`s.
 pub struct StepTelemetryCollector {
-    inner: Mutex<CollectorInner>,
+    inner: hotpath::wrap::std::sync::Mutex<CollectorInner>,
 }
 
 impl StepTelemetryCollector {
@@ -182,32 +182,35 @@ impl StepTelemetryCollector {
     #[must_use]
     pub fn new(trace_mode: &str) -> Self {
         Self {
-            inner: Mutex::new(CollectorInner {
-                skip_reasons: BTreeMap::new(),
-                trace_mode: TraceMode::parse(trace_mode),
-                max_stored_traces: MAX_STORED_TRACES_PER_RUN,
-                max_failure_samples_per_sig: MAX_FAILURE_SAMPLES_PER_SIGNATURE,
-                overall_histogram: new_histogram(),
-                total_steps: 0,
-                passed_steps: 0,
-                failed_steps: 0,
-                min_latency_ms: None,
-                max_latency_ms: 0,
-                sum_latency_ms: 0,
-                step_latencies: BTreeMap::new(),
-                vu_counters: HashMap::new(),
-                active_attempts: HashMap::new(),
-                committed_unrecovered_failures: 0,
-                drained_unrecovered_reported: 0,
-                custom_metrics: BTreeMap::new(),
-                failures: Vec::new(),
-                failure_groups: FailureGroupAggregator::default(),
-                poll_diagnostics: Vec::new(),
-                failure_sig_counts: HashMap::new(),
-                stored_trace_count: 0,
-                step_traces_truncated: false,
-                pending_buckets: BTreeMap::new(),
-            }),
+            inner: hotpath::mutex!(
+                Mutex::new(CollectorInner {
+                    skip_reasons: BTreeMap::new(),
+                    trace_mode: TraceMode::parse(trace_mode),
+                    max_stored_traces: MAX_STORED_TRACES_PER_RUN,
+                    max_failure_samples_per_sig: MAX_FAILURE_SAMPLES_PER_SIGNATURE,
+                    overall_histogram: new_histogram(),
+                    total_steps: 0,
+                    passed_steps: 0,
+                    failed_steps: 0,
+                    min_latency_ms: None,
+                    max_latency_ms: 0,
+                    sum_latency_ms: 0,
+                    step_latencies: BTreeMap::new(),
+                    vu_counters: HashMap::new(),
+                    active_attempts: HashMap::new(),
+                    committed_unrecovered_failures: 0,
+                    drained_unrecovered_reported: 0,
+                    custom_metrics: BTreeMap::new(),
+                    failures: Vec::new(),
+                    failure_groups: FailureGroupAggregator::default(),
+                    poll_diagnostics: Vec::new(),
+                    failure_sig_counts: HashMap::new(),
+                    stored_trace_count: 0,
+                    step_traces_truncated: false,
+                    pending_buckets: BTreeMap::new(),
+                }),
+                label = "telemetry_collector_inner"
+            ),
         }
     }
 
@@ -221,7 +224,7 @@ impl StepTelemetryCollector {
         self
     }
 
-    fn lock_inner(&self) -> MutexGuard<'_, CollectorInner> {
+    fn lock_inner(&self) -> hotpath::wrap::std::sync::MutexGuard<'_, CollectorInner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 

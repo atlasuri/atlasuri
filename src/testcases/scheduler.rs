@@ -106,6 +106,7 @@ impl TestScheduler {
     }
 
     /// Evaluates every enabled schedule due at or before `now`.
+    #[hotpath::measure]
     pub async fn tick_once(&self, now: DateTime<Utc>) {
         let Ok(schedules) = self.ctx.testcases.list_schedules() else {
             return;
@@ -265,6 +266,7 @@ impl TestScheduler {
     }
 
     /// Evaluates one tick when holding the distributed `scheduler` leader lease.
+    #[hotpath::measure]
     pub async fn tick_with_leader_lease(
         &self,
         manager_id: &str,

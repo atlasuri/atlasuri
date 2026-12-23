@@ -1,8 +1,10 @@
+pub mod arrow_flight;
 pub mod circuit_breaker;
 pub mod compiler;
 pub mod config;
 pub mod connector_common;
 pub mod context;
+pub mod cosmos;
 mod cosmos_probe;
 pub mod data_source;
 pub mod elias_fano;

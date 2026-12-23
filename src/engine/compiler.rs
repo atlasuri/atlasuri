@@ -21,6 +21,7 @@ pub struct Compiler;
 
 impl Compiler {
     /// Compiles a TestPlan AST into a flat, topologically-sorted ExecutionPlan DAG.
+    #[hotpath::measure]
     pub fn compile(plan: &TestPlan) -> Result<ExecutionPlan> {
         if plan.scenario.is_empty() {
             bail!("Scenario must contain at least one step");
@@ -108,12 +109,22 @@ impl Compiler {
                         .as_deref()
                         .map(|s| s.trim().to_ascii_lowercase())
                         .is_some_and(|k| {
-                            matches!(k.as_str(), "csv" | "json" | "database" | "postgres")
+                            matches!(
+                                k.as_str(),
+                                "csv"
+                                    | "json"
+                                    | "database"
+                                    | "postgres"
+                                    | "arrow_flight"
+                                    | "flight_sql"
+                                    | "cosmos"
+                                    | "cosmos_nosql"
+                            )
                         })
                 });
             if !has_finite_source {
                 bail!(
-                    "config.iterations 'until_eof' requires at least one finite data_sources entry ('csv', 'json', 'database', or 'postgres')"
+                    "config.iterations 'until_eof' requires at least one finite data_sources entry ('csv', 'json', 'database', 'postgres', 'arrow_flight', 'flight_sql', 'cosmos', or 'cosmos_nosql')"
                 );
             }
         }
@@ -325,6 +336,8 @@ impl Compiler {
             .map(str::to_string);
         let grpc = plan.config.as_ref().and_then(|c| c.grpc.clone());
         let ldap = plan.config.as_ref().and_then(|c| c.ldap.clone());
+        let arrow_flight = plan.config.as_ref().and_then(|c| c.arrow_flight.clone());
+        let cosmos = plan.config.as_ref().and_then(|c| c.cosmos.clone());
         let think_time = plan.config.as_ref().and_then(|c| c.think_time.clone());
         validate_think_time(think_time.as_deref(), "config.think_time")?;
 
@@ -348,6 +361,8 @@ impl Compiler {
             strict_variables,
             grpc,
             ldap,
+            arrow_flight,
+            cosmos,
         };
 
         // Check for duplicate step names first
@@ -1021,12 +1036,27 @@ pub fn validate_profile_references_with_vars(
     }
 
     for ds in &plan.data_sources {
-        if ds.source.as_deref().is_some_and(|s| {
-            matches!(
-                s.trim().to_ascii_lowercase().as_str(),
-                "database" | "postgres"
-            )
-        }) && let Some(conn_raw) = ds.connection.as_deref()
+        let src_lower = ds.source.as_deref().map(|s| s.trim().to_ascii_lowercase());
+        if let Some(auth_name) = &ds.auth_profile {
+            ensure_auth_exists(
+                registry,
+                env,
+                auth_name,
+                &format!("data_sources.{}.auth_profile", ds.name),
+                vars,
+                strict,
+            )?;
+        }
+        if let Some(tls_name) = &ds.tls_profile {
+            ensure_tls_exists(
+                registry,
+                env,
+                tls_name,
+                &format!("data_sources.{}.tls_profile", ds.name),
+            )?;
+        }
+        if matches!(src_lower.as_deref(), Some("database" | "postgres"))
+            && let Some(conn_raw) = ds.connection.as_deref()
             && crate::engine::pool::looks_like_profile_name(conn_raw)
         {
             let conn = ensure_connection_exists(
@@ -1043,6 +1073,84 @@ pub fn validate_profile_references_with_vars(
                     ds.name,
                     conn_raw,
                     conn.spec.protocol.as_str()
+                );
+            }
+        }
+        if matches!(src_lower.as_deref(), Some("arrow_flight" | "flight_sql"))
+            && let Some(conn_raw) = ds.connection.as_deref()
+            && crate::engine::pool::looks_like_profile_name(conn_raw)
+        {
+            let conn = ensure_connection_exists(
+                registry,
+                env,
+                conn_raw,
+                &format!("data_sources.{}.connection", ds.name),
+                vars,
+                strict,
+            )?;
+            if conn.spec.protocol != crate::profiles::ConnectionProtocol::ArrowFlight {
+                bail!(
+                    "data_sources.{}.connection '{}' uses protocol '{}', expected 'arrow_flight'",
+                    ds.name,
+                    conn_raw,
+                    conn.spec.protocol.as_str()
+                );
+            }
+        }
+        if matches!(src_lower.as_deref(), Some("cosmos" | "cosmos_nosql"))
+            && let Some(conn_raw) = ds.connection.as_deref()
+            && crate::engine::pool::looks_like_profile_name(conn_raw)
+        {
+            let conn = ensure_connection_exists(
+                registry,
+                env,
+                conn_raw,
+                &format!("data_sources.{}.connection", ds.name),
+                vars,
+                strict,
+            )?;
+            if conn.spec.protocol != crate::profiles::ConnectionProtocol::Cosmos {
+                bail!(
+                    "data_sources.{}.connection '{}' uses protocol '{}', expected 'cosmos'",
+                    ds.name,
+                    conn_raw,
+                    conn.spec.protocol.as_str()
+                );
+            }
+            let has_db = ds
+                .database
+                .as_deref()
+                .or(conn.spec.database.as_deref())
+                .is_some_and(|s| !s.trim().is_empty())
+                || conn
+                    .spec
+                    .kafka
+                    .connection_string
+                    .as_deref()
+                    .is_some_and(|s| s.to_ascii_lowercase().contains("database="));
+            if !has_db {
+                bail!(
+                    "data_sources.{} (source: cosmos) requires 'database' on the data source or connection profile '{}'",
+                    ds.name,
+                    conn_raw
+                );
+            }
+            let has_container = ds
+                .container
+                .as_deref()
+                .or(conn.spec.container.as_deref())
+                .is_some_and(|s| !s.trim().is_empty())
+                || conn
+                    .spec
+                    .kafka
+                    .connection_string
+                    .as_deref()
+                    .is_some_and(|s| s.to_ascii_lowercase().contains("container="));
+            if !has_container {
+                bail!(
+                    "data_sources.{} (source: cosmos) requires 'container' on the data source or connection profile '{}'",
+                    ds.name,
+                    conn_raw
                 );
             }
         }
@@ -1063,6 +1171,7 @@ pub fn validate_profile_references_with_vars(
 }
 
 /// Shared pre-run pipeline: inspects YAML headers, resolves 2D scoped globals, parameterizes AST, compiles, and validates profiles.
+#[hotpath::measure]
 pub async fn prepare_execution_plan(
     yaml: &str,
     env_override: Option<&str>,
@@ -1089,6 +1198,7 @@ pub async fn prepare_execution_plan(
 /// Returns a copy of `plan` safe for Sled/SQL storage and UI/API inspection by redacting
 /// sensitive keys, URL credentials/query params, headers, form/XML/SQL bodies, and registered secret values.
 #[must_use]
+#[hotpath::measure]
 pub fn scrub_plan_for_storage(plan: &ExecutionPlan, secret_values: &[String]) -> ExecutionPlan {
     use crate::profiles::{is_sensitive_key_name, redact_text_secrets};
 
@@ -1130,6 +1240,17 @@ pub fn scrub_plan_for_storage(plan: &ExecutionPlan, secret_values: &[String]) ->
             *key = "[REDACTED]".to_string();
         }
     }
+    if let Some(cosmos) = &mut sanitized.config.cosmos {
+        if let Some(ep) = &mut cosmos.endpoint {
+            *ep = redact_text_secrets(ep, secret_values);
+        }
+        if let Some(cs) = &mut cosmos.connection_string
+            && !cs.is_empty()
+            && !crate::profiles::is_secret_reference(cs)
+        {
+            *cs = "[REDACTED]".to_string();
+        }
+    }
     if let Some(ldap) = &mut sanitized.config.ldap {
         if let Some(ep) = &mut ldap.endpoint {
             *ep = redact_text_secrets(ep, secret_values);
@@ -1139,6 +1260,32 @@ pub fn scrub_plan_for_storage(plan: &ExecutionPlan, secret_values: &[String]) ->
             && !crate::profiles::is_secret_reference(pw)
         {
             *pw = "[REDACTED]".to_string();
+        }
+    }
+    if let Some(flight) = &mut sanitized.config.arrow_flight {
+        if let Some(ep) = &mut flight.endpoint {
+            *ep = redact_text_secrets(ep, secret_values);
+        }
+        if let Some(meta) = &mut flight.metadata {
+            scrub_string_map_for_storage(meta, secret_values);
+        }
+        if let Some(tls) = &mut flight.tls
+            && let Some(key) = &mut tls.client_key
+            && !key.is_empty()
+            && !crate::profiles::is_secret_reference(key)
+        {
+            *key = "[REDACTED]".to_string();
+        }
+    }
+    if let Some(cosmos) = &mut sanitized.config.cosmos {
+        if let Some(ep) = &mut cosmos.endpoint {
+            *ep = redact_text_secrets(ep, secret_values);
+        }
+        if let Some(cs) = &mut cosmos.connection_string
+            && !cs.is_empty()
+            && !crate::profiles::is_secret_reference(cs)
+        {
+            *cs = "[REDACTED]".to_string();
         }
     }
     for ds in &mut sanitized.data_sources {
@@ -1242,6 +1389,39 @@ fn scrub_step_for_storage(step: &mut crate::dsl::dsl_parser::Step, secret_values
     if let Some(params) = &mut step.params {
         scrub_string_map_for_storage(params, secret_values);
     }
+    if let Some(cosmos) = &mut step.cosmos {
+        if let Some(item) = &mut cosmos.item {
+            scrub_yaml_value_for_storage(item, secret_values);
+        }
+        if let Some(params) = &mut cosmos.parameters {
+            for v in params.values_mut() {
+                scrub_yaml_value_for_storage(v, secret_values);
+            }
+        }
+        if let Some(query) = &mut cosmos.query {
+            *query = redact_text_secrets(query, secret_values);
+        }
+        if let Some(tok) = &mut cosmos.session_token
+            && !tok.is_empty()
+            && !is_secret_reference(tok)
+        {
+            *tok = "[REDACTED]".to_string();
+        }
+        if let Some(ops) = &mut cosmos.batch_operations {
+            for op in ops {
+                if let Some(item) = &mut op.item {
+                    scrub_yaml_value_for_storage(item, secret_values);
+                }
+            }
+        }
+        if let Some(ops) = &mut cosmos.patch_operations {
+            for op in ops {
+                if let Some(val) = &mut op.value {
+                    scrub_yaml_value_for_storage(val, secret_values);
+                }
+            }
+        }
+    }
     if let Some(body) = &mut step.body {
         scrub_yaml_value_for_storage(body, secret_values);
     }
@@ -1254,6 +1434,13 @@ fn scrub_step_for_storage(step: &mut crate::dsl::dsl_parser::Step, secret_values
         && !is_secret_reference(pw)
     {
         *pw = "[REDACTED]".to_string();
+    }
+    if let Some(flight) = &mut step.flight
+        && let Some(ticket) = &mut flight.ticket
+        && !ticket.is_empty()
+        && !is_secret_reference(ticket)
+    {
+        *ticket = redact_text_secrets(ticket, secret_values);
     }
     if let Some(tls) = &mut step.tls
         && let Some(key) = &mut tls.client_key
@@ -1723,6 +1910,8 @@ mod tests {
             descriptor_set: None,
             tls: None,
             ldap: None,
+            flight: None,
+            cosmos: None,
             connection: None,
             query: None,
             r#async: None,

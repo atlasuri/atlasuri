@@ -7,9 +7,14 @@ import {
   Pencil,
   SlidersHorizontal,
 } from 'lucide-react';
-import { updateConcurrencySettings, updateStorageSettings } from '@/api/client';
+import {
+  updateConcurrencySettings,
+  updateFlightLimits,
+  updateStorageSettings,
+} from '@/api/client';
 import type {
   ConcurrencySettings,
+  FlightLimitsSettings,
   RunDetail,
   StoragePoolSettings,
   SystemMetricSnapshot,
@@ -51,6 +56,8 @@ interface DashboardPageProps {
   onConcurrencySettingsUpdated?: (next: ConcurrencySettings) => void;
   storageSettings?: StoragePoolSettings | null;
   onStorageSettingsUpdated?: (next: StoragePoolSettings) => void;
+  flightLimits?: FlightLimitsSettings | null;
+  onFlightLimitsUpdated?: (next: FlightLimitsSettings) => void;
   onInspectRun: (runId: string) => void;
   onViewAllRuns: () => void;
   onOpenCluster?: () => void;
@@ -89,6 +96,8 @@ export function DashboardPage({
   onConcurrencySettingsUpdated,
   storageSettings = null,
   onStorageSettingsUpdated,
+  flightLimits = null,
+  onFlightLimitsUpdated,
   onInspectRun,
   onViewAllRuns,
   onOpenCluster,
@@ -105,6 +114,57 @@ export function DashboardPage({
   const [poolMaxInput, setPoolMaxInput] = React.useState('');
   const [savingStoragePool, setSavingStoragePool] = React.useState(false);
   const [storagePoolError, setStoragePoolError] = React.useState<string | null>(null);
+
+  const [editingFlightLimits, setEditingFlightLimits] = React.useState(false);
+  const [flightMaxMbInput, setFlightMaxMbInput] = React.useState('');
+  const [flightMaxRowsInput, setFlightMaxRowsInput] = React.useState('');
+  const [savingFlightLimits, setSavingFlightLimits] = React.useState(false);
+  const [flightLimitsError, setFlightLimitsError] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (!editingFlightLimits && flightLimits) {
+      setFlightMaxMbInput(String(Math.round((flightLimits.max_bytes / (1024 * 1024)) * 100) / 100));
+      setFlightMaxRowsInput(flightLimits.max_rows ? String(flightLimits.max_rows) : '');
+    }
+  }, [flightLimits, editingFlightLimits]);
+
+  const handleSaveFlightLimits = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!flightLimits) return;
+    const parsedMb = Number(flightMaxMbInput);
+    const maxBytes = Math.round(parsedMb * 1024 * 1024);
+    if (!Number.isFinite(parsedMb) || maxBytes < flightLimits.min_max_bytes || maxBytes > flightLimits.max_bytes_cap) {
+      setFlightLimitsError(
+        `Max bytes must be between ${flightLimits.min_max_bytes.toLocaleString()} bytes and ${Math.round(flightLimits.max_bytes_cap / (1024 * 1024))} MiB`,
+      );
+      return;
+    }
+    const rowsTrim = flightMaxRowsInput.trim();
+    const payload: { max_bytes: number; max_rows?: number; clear_max_rows?: boolean } = {
+      max_bytes: maxBytes,
+    };
+    if (rowsTrim === '') {
+      payload.clear_max_rows = true;
+    } else {
+      const parsedRows = Number(rowsTrim);
+      if (!Number.isInteger(parsedRows) || parsedRows < 1 || parsedRows > flightLimits.max_rows_cap) {
+        setFlightLimitsError(`Max rows must be an integer between 1 and ${flightLimits.max_rows_cap.toLocaleString()}`);
+        return;
+      }
+      payload.max_rows = parsedRows;
+    }
+    setSavingFlightLimits(true);
+    setFlightLimitsError(null);
+    try {
+      const updated = await updateFlightLimits(payload);
+      onFlightLimitsUpdated?.(updated);
+      setEditingFlightLimits(false);
+    } catch (err) {
+      setFlightLimitsError(err instanceof Error ? err.message : 'Failed to update Arrow Flight limits');
+    } finally {
+      setSavingFlightLimits(false);
+    }
+  };
 
   React.useEffect(() => {
     if (!editingLimits && concurrencySettings) {
@@ -664,6 +724,134 @@ export function DashboardPage({
                     </Button>
                     <Button type="submit" size="sm" disabled={savingStoragePool}>
                       {savingStoragePool ? 'Saving...' : 'Save Pool Size'}
+                    </Button>
+                  </div>
+                </form>
+              )}
+            </CardContent>
+          </Card>
+        </section>
+      )}
+
+      {flightLimits && (
+        <section aria-labelledby="flight-limits-heading" className="space-y-3">
+          <Card id="flight-limits-card">
+            <CardHeader className="flex-row items-start justify-between gap-4 space-y-0">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2
+                    id="flight-limits-heading"
+                    className="text-ui-13 font-semibold text-[var(--text-secondary)] flex items-center gap-2"
+                  >
+                    <Database className="size-4 text-[var(--accent-primary)]" />
+                    Arrow Flight read limits
+                  </h2>
+                  <span className="text-ui-12 font-normal text-[var(--text-muted)]">
+                    source: {flightLimits.source}
+                  </span>
+                </div>
+                <CardDescription>
+                  Runtime per-step Arrow Flight / FlightSQL read caps (default 10 MiB; step `flight.max_bytes` / `flight.max_rows` override these values).
+                </CardDescription>
+              </div>
+              {!editingFlightLimits && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setFlightLimitsError(null);
+                    setEditingFlightLimits(true);
+                  }}
+                >
+                  <Pencil className="size-3.5" />
+                  Edit Flight Limits
+                </Button>
+              )}
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="flex flex-wrap items-baseline justify-between gap-4">
+                <div className="space-y-1">
+                  <span className="text-ui-11 font-medium uppercase tracking-[0.05em] text-[var(--text-secondary)]">
+                    Max Bytes Per Step Read
+                  </span>
+                  <div id="flight-limits-summary" className="flex items-baseline gap-1.5 tabular-nums">
+                    <span className="text-ui-24 leading-none font-bold text-foreground tabular-nums">
+                      {(flightLimits.max_bytes / (1024 * 1024)).toFixed(flightLimits.max_bytes % (1024 * 1024) === 0 ? 0 : 2)} MiB
+                    </span>
+                    <span className="text-ui-14 font-normal text-[var(--text-muted)] tabular-nums">
+                      {flightLimits.max_rows ? `· max ${flightLimits.max_rows.toLocaleString()} rows` : '· unlimited rows'}
+                    </span>
+                  </div>
+                </div>
+                <div className="text-xs text-[var(--text-muted)] tabular-nums">
+                  Default: {(flightLimits.default_max_bytes / (1024 * 1024)).toFixed(0)} MiB
+                </div>
+              </div>
+
+              {flightLimitsError && (
+                <Alert id="flight-limits-error" variant="destructive">
+                  <AlertTriangle className="size-4" />
+                  <AlertTitle>Arrow Flight Limits Update Failed</AlertTitle>
+                  <AlertDescription className="text-xs font-mono">{flightLimitsError}</AlertDescription>
+                </Alert>
+              )}
+
+              {editingFlightLimits && (
+                <form
+                  noValidate
+                  onSubmit={(e) => void handleSaveFlightLimits(e)}
+                  className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end rounded-lg border border-border bg-muted/20 p-3.5"
+                >
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="input-flight-max-mb"
+                      className="text-xs font-medium text-muted-foreground block"
+                    >
+                      Max Size (MiB)
+                    </label>
+                    <Input
+                      id="input-flight-max-mb"
+                      type="number"
+                      step="0.25"
+                      min="0.01"
+                      value={flightMaxMbInput}
+                      onChange={(e) => setFlightMaxMbInput(e.target.value)}
+                      disabled={savingFlightLimits}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="input-flight-max-rows"
+                      className="text-xs font-medium text-muted-foreground block"
+                    >
+                      Max Rows (optional)
+                    </label>
+                    <Input
+                      id="input-flight-max-rows"
+                      type="number"
+                      min={1}
+                      placeholder="Unlimited"
+                      value={flightMaxRowsInput}
+                      onChange={(e) => setFlightMaxRowsInput(e.target.value)}
+                      disabled={savingFlightLimits}
+                    />
+                  </div>
+                  <div className="flex items-center gap-2 justify-end">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={savingFlightLimits}
+                      onClick={() => {
+                        setEditingFlightLimits(false);
+                        setFlightLimitsError(null);
+                      }}
+                    >
+                      Cancel
+                    </Button>
+                    <Button type="submit" size="sm" disabled={savingFlightLimits}>
+                      {savingFlightLimits ? 'Saving...' : 'Save Limits'}
                     </Button>
                   </div>
                 </form>

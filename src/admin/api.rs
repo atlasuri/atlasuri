@@ -657,6 +657,106 @@ async fn update_storage_settings(
     HttpResponse::Ok().json(build_storage_pool_snapshot(&data.store).await)
 }
 
+#[derive(Debug, Serialize)]
+pub struct FlightLimitsSnapshot {
+    pub max_bytes: u64,
+    pub max_rows: Option<usize>,
+    pub default_max_bytes: u64,
+    pub min_max_bytes: u64,
+    pub max_bytes_cap: u64,
+    pub max_rows_cap: usize,
+    pub source: String,
+    pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateFlightLimitsRequest {
+    #[serde(default)]
+    pub max_bytes: Option<u64>,
+    #[serde(default)]
+    pub max_rows: Option<usize>,
+    #[serde(default)]
+    pub clear_max_rows: bool,
+}
+
+async fn build_flight_limits_snapshot(store: &SqlStore) -> FlightLimitsSnapshot {
+    let persisted = match store.get_flight_limits_async().await {
+        Ok(v) => {
+            if let Some(ref p) = v {
+                let _ = crate::engine::config::set_current_flight_limits(p.max_bytes, p.max_rows);
+            }
+            v
+        }
+        Err(e) => {
+            tracing::warn!("failed reading arrow_flight_limits from SQL store: {e}");
+            None
+        }
+    };
+    let active = crate::engine::config::current_flight_limits();
+    FlightLimitsSnapshot {
+        max_bytes: active.max_bytes,
+        max_rows: active.max_rows,
+        default_max_bytes: crate::engine::config::DEFAULT_FLIGHT_MAX_BYTES,
+        min_max_bytes: crate::engine::config::MIN_FLIGHT_MAX_BYTES,
+        max_bytes_cap: crate::engine::config::MAX_FLIGHT_MAX_BYTES_CAP,
+        max_rows_cap: crate::engine::config::MAX_FLIGHT_MAX_ROWS_CAP,
+        source: if persisted.is_some() {
+            "persisted".to_string()
+        } else {
+            "default".to_string()
+        },
+        updated_at: persisted.map(|p| p.updated_at),
+    }
+}
+
+#[get("/api/v1/admin/settings/flight")]
+async fn get_flight_limits(data: web::Data<AppState>) -> impl Responder {
+    HttpResponse::Ok().json(build_flight_limits_snapshot(&data.store).await)
+}
+
+#[put("/api/v1/admin/settings/flight")]
+async fn update_flight_limits(
+    data: web::Data<AppState>,
+    req: web::Json<UpdateFlightLimitsRequest>,
+) -> impl Responder {
+    let payload = req.into_inner();
+    if payload.max_bytes.is_none() && payload.max_rows.is_none() && !payload.clear_max_rows {
+        return HttpResponse::BadRequest().json(serde_json::json!({
+            "error": "Provide at least one of 'max_bytes', 'max_rows', or 'clear_max_rows'",
+            "code": "invalid_flight_limits"
+        }));
+    }
+    let current = crate::engine::config::current_flight_limits();
+    let next_bytes = payload.max_bytes.unwrap_or(current.max_bytes);
+    let next_rows = if payload.clear_max_rows {
+        None
+    } else if payload.max_rows.is_some() {
+        payload.max_rows
+    } else {
+        current.max_rows
+    };
+    if let Err(msg) = crate::engine::config::validate_flight_limits(next_bytes, next_rows) {
+        return HttpResponse::BadRequest().json(serde_json::json!({
+            "error": msg,
+            "code": "invalid_flight_limits"
+        }));
+    }
+    let now = chrono::Utc::now();
+    if let Err(e) = data
+        .store
+        .set_flight_limits_async(next_bytes, next_rows, now)
+        .await
+    {
+        error!("failed persisting arrow_flight_limits to SQL store: {e}");
+        return HttpResponse::ServiceUnavailable().json(serde_json::json!({
+            "error": format!("Failed to persist Arrow Flight limits: {e}"),
+            "code": "settings_store_unavailable"
+        }));
+    }
+    let _ = crate::engine::config::set_current_flight_limits(next_bytes, next_rows);
+    HttpResponse::Ok().json(build_flight_limits_snapshot(&data.store).await)
+}
+
 #[get("/api/v1/admin/settings/ai-provider")]
 async fn get_ai_provider_settings(data: web::Data<AppState>) -> impl Responder {
     let (_, view) = load_ai_provider_settings(&data.store, data.profiles.cipher()).await;
@@ -2153,6 +2253,8 @@ pub fn configure_api_routes(cfg: &mut web::ServiceConfig) {
         .service(update_concurrency_settings)
         .service(get_storage_settings)
         .service(update_storage_settings)
+        .service(get_flight_limits)
+        .service(update_flight_limits)
         .service(get_ai_provider_settings)
         .service(put_ai_provider_settings)
         .service(test_ai_provider_settings)

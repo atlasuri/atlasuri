@@ -1,6 +1,6 @@
 use atlasuri::engine::data_source::SamplingMode;
 use atlasuri::engine::feistel::FeistelSchedule;
-use criterion::{Criterion, criterion_group, criterion_main};
+use hotpath::criterion::{Criterion, criterion_group, criterion_main};
 use rand::SeedableRng as _;
 use rand::seq::SliceRandom as _;
 use rand_chacha::ChaCha8Rng;

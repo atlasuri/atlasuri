@@ -545,6 +545,77 @@ pub(crate) fn make_workload_credential(
         .map_err(|_| anyhow!("workload identity configuration or federated token file is invalid"))
 }
 
+/// Builds an Azure Entra `TokenCredential` from a resolved [`AuthProfile::AzureEntra`].
+///
+/// # Errors
+/// Returns a redacted error when credential fields are missing or invalid.
+pub async fn build_azure_entra_credential(
+    auth: &AuthProfile,
+) -> anyhow::Result<Arc<dyn TokenCredential>> {
+    let AuthProfile::AzureEntra {
+        credential,
+        tenant_id,
+        client_id,
+        client_secret,
+        certificate_path,
+        certificate_password,
+        token_file_path,
+        ..
+    } = auth
+    else {
+        bail!("expected azure_entra auth profile");
+    };
+    match credential.trim().to_ascii_lowercase().as_str() {
+        "client_secret" => Ok(ClientSecretCredential::new(
+            &required(tenant_id)?,
+            required(client_id)?,
+            Secret::new(required(client_secret)?),
+            None,
+        )
+        .map_err(|_| anyhow!("invalid Azure Entra client_secret credential configuration"))?),
+        "client_certificate" => {
+            let bytes = tokio::fs::read(required(certificate_path)?).await?;
+            let options = ClientCertificateCredentialOptions {
+                password: certificate_password.clone().map(Secret::new),
+                ..Default::default()
+            };
+            Ok(ClientCertificateCredential::new(
+                required(tenant_id)?,
+                required(client_id)?,
+                SecretBytes::new(bytes),
+                Some(options),
+            )
+            .map_err(|_| {
+                anyhow!("invalid Azure Entra client_certificate credential configuration")
+            })?)
+        }
+        "managed_identity" => {
+            let options = ManagedIdentityCredentialOptions {
+                user_assigned_id: client_id.clone().map(UserAssignedId::ClientId),
+                ..Default::default()
+            };
+            Ok(ManagedIdentityCredential::new(Some(options))
+                .map_err(|_| anyhow!("invalid Azure Entra managed_identity configuration"))?)
+        }
+        "workload_identity" => {
+            let provider = TokenProvider {
+                kind: "azure_entra".to_string(),
+                credential: Some("workload_identity".to_string()),
+                tenant_id: tenant_id.clone(),
+                client_id: client_id.clone(),
+                token_file_path: token_file_path.clone(),
+                ..Default::default()
+            };
+            Ok(make_workload_credential(&provider, Default::default())?)
+        }
+        "azure_cli" => Ok(AzureCliCredential::new(None)
+            .map_err(|_| anyhow!("Azure CLI credential initialization failed"))?),
+        "developer_tools" => Ok(DeveloperToolsCredential::new(None)
+            .map_err(|_| anyhow!("Azure developer tools credential initialization failed"))?),
+        other => bail!("unsupported Azure Entra credential '{other}'"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

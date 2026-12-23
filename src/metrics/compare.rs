@@ -1665,6 +1665,7 @@ fn build_redacted_llm_prompt(report: &RunComparisonReport) -> String {
 }
 
 /// Compares two runs, test case versions, or suite runs and computes deltas + AI/deterministic inferences.
+#[hotpath::measure]
 pub async fn compare_targets(
     store: &SqlStore,
     testcases: &SledTestCaseStore,
@@ -2146,6 +2147,7 @@ pub async fn compare_targets(
 
 /// Formats a [`RunComparisonReport`] into a Markdown report suitable for PRs or incident tickets.
 #[must_use]
+#[hotpath::measure]
 pub fn render_comparison_markdown(report: &RunComparisonReport) -> String {
     let mut out = String::with_capacity(2048);
     let _ = writeln!(

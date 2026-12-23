@@ -13,12 +13,76 @@ pub(super) async fn check(step: &Step, ctx: &VuContext) -> Result<(bool, String)
     let profiles = pm.resolve_step_profiles(step, &ctx.profile_defaults)?;
     let connection = profiles.connection.as_ref().map(|c| &c.spec);
     ensure!(
-        connection.is_none_or(|c| c.protocol == ConnectionProtocol::Http),
-        "Cosmos DB NoSQL requires an HTTP connection profile"
+        connection.is_none_or(|c| matches!(
+            c.protocol,
+            ConnectionProtocol::Http | ConnectionProtocol::Cosmos
+        )),
+        "Cosmos DB NoSQL requires an http or cosmos connection profile"
     );
+
+    let uses_sdk_probe = connection.is_some_and(|c| {
+        c.protocol == ConnectionProtocol::Cosmos
+            || c.kafka.connection_string.is_some()
+            || c.database.is_some()
+    }) || profiles
+        .auth
+        .as_ref()
+        .is_some_and(|a| matches!(a.spec(), AuthProfile::AzureEntra { .. }))
+        || step
+            .cosmos
+            .as_ref()
+            .and_then(|c| c.allow_emulator_tls)
+            .unwrap_or(false)
+        || step
+            .cosmos
+            .as_ref()
+            .and_then(|c| c.database.as_deref())
+            .is_some();
+
+    let has_custom_ca = match profiles.tls.as_ref() {
+        Some(tls) => {
+            let mat = tls.spec.load_resolved_material(&pm.resolver).await?;
+            mat.ca_pem.is_some() || mat.client_cert_pem.is_some() || mat.client_key_pem.is_some()
+        }
+        None => false,
+    };
+
+    if uses_sdk_probe && !has_custom_ca {
+        let mut mutable_ctx = ctx.clone();
+        let cfg = super::cosmos::CosmosClientConfig::open_for_step(step, &mut mutable_ctx)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let client = cfg.client(pm).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+        if let Some(container_name) = cfg.container.as_deref().filter(|s| !s.trim().is_empty()) {
+            let _ = client
+                .database_client(&cfg.database)
+                .container_client(container_name, None)
+                .await
+                .map_err(|e| anyhow::anyhow!("{}", super::cosmos::classify_cosmos_error(e)))?;
+            return Ok((
+                true,
+                format!(
+                    "Cosmos DB NoSQL container '{}/{}' verified",
+                    cfg.database, container_name
+                ),
+            ));
+        }
+        let mut dbs = client
+            .query_databases("SELECT TOP 1 * FROM dbs", None)
+            .await
+            .map_err(|e| anyhow::anyhow!("{}", super::cosmos::classify_cosmos_error(e)))?;
+        use futures_util::TryStreamExt;
+        let _ = dbs
+            .try_next()
+            .await
+            .map_err(|e| anyhow::anyhow!("{}", super::cosmos::classify_cosmos_error(e)))?;
+        return Ok((true, "Cosmos DB NoSQL database probe succeeded".to_string()));
+    }
+
     let endpoint = step
         .endpoint
         .as_deref()
+        .or_else(|| connection.and_then(|c| c.endpoint.as_deref()))
         .or_else(|| connection.and_then(|c| c.base_url.as_deref()))
         .context("missing Cosmos DB NoSQL HTTPS endpoint")?;
     let endpoint = pm

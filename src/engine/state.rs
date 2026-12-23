@@ -128,6 +128,10 @@ pub struct ExecutionConfig {
     pub grpc: Option<crate::dsl::dsl_parser::GrpcDefaults>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ldap: Option<crate::dsl::dsl_parser::LdapDefaults>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrow_flight: Option<crate::dsl::dsl_parser::FlightDefaults>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cosmos: Option<crate::dsl::dsl_parser::CosmosDefaults>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

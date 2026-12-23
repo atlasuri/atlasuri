@@ -253,10 +253,10 @@ pub struct RunLimiter {
     pub active_runs: AtomicUsize,
     pub active_vus: AtomicU32,
     next_permit_id: AtomicU64,
-    active_deadlines: Mutex<HashMap<u64, Instant>>,
+    active_deadlines: hotpath::wrap::std::sync::Mutex<HashMap<u64, Instant>>,
     default_retry_after_secs: u64,
-    guard: Mutex<()>,
-    meta: Mutex<LimiterMetadata>,
+    guard: hotpath::wrap::std::sync::Mutex<()>,
+    meta: hotpath::wrap::std::sync::Mutex<LimiterMetadata>,
 }
 
 impl RunLimiter {
@@ -274,13 +274,19 @@ impl RunLimiter {
             active_runs: AtomicUsize::new(0),
             active_vus: AtomicU32::new(0),
             next_permit_id: AtomicU64::new(1),
-            active_deadlines: Mutex::new(HashMap::new()),
+            active_deadlines: hotpath::mutex!(
+                Mutex::new(HashMap::new()),
+                label = "limiter_deadlines"
+            ),
             default_retry_after_secs,
-            guard: Mutex::new(()),
-            meta: Mutex::new(LimiterMetadata {
-                updated_at: None,
-                source: "default".to_string(),
-            }),
+            guard: hotpath::mutex!(Mutex::new(()), label = "limiter_guard"),
+            meta: hotpath::mutex!(
+                Mutex::new(LimiterMetadata {
+                    updated_at: None,
+                    source: "default".to_string(),
+                }),
+                label = "limiter_meta"
+            ),
         }
     }
 
@@ -408,6 +414,7 @@ impl RunLimiter {
         self.try_acquire_with_hint(requested_vus, None)
     }
 
+    #[hotpath::measure]
     pub fn try_acquire_with_hint(
         self: &Arc<Self>,
         requested_vus: u32,
@@ -544,6 +551,7 @@ pub async fn init_limiter_from_store(store: &SqlStore, config: &StorageConfig) -
 }
 
 /// Synchronizes in-memory [`RunLimiter`] from persisted `server_settings` when a newer write exists.
+#[hotpath::measure]
 pub async fn sync_concurrency_limits_from_store(
     store: &SqlStore,
     limiter: &RunLimiter,
@@ -726,6 +734,18 @@ pub async fn start_admin_server(
     let profile_store = Arc::new(SledProfileStore::new(sql_store.clone())?);
     let testcase_store = Arc::new(SledTestCaseStore::new(sql_store.clone()));
     let limiter = init_limiter_from_store(&sql_store, &config).await;
+    match sql_store.get_flight_limits_async().await {
+        Ok(Some(persisted)) => {
+            if let Err(e) = crate::engine::config::set_current_flight_limits(
+                persisted.max_bytes,
+                persisted.max_rows,
+            ) {
+                warn!("failed applying persisted arrow_flight_limits: {e}");
+            }
+        }
+        Ok(None) => {}
+        Err(e) => warn!("failed loading persisted arrow_flight_limits from SQL store: {e}"),
+    }
     let prometheus = Arc::new(PrometheusMetrics::new());
     if let Ok(initial_runs) = sql_store.list_runs() {
         prometheus.set_sled_runs_stored(initial_runs.len() as u64);

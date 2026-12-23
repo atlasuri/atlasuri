@@ -169,6 +169,15 @@ impl ConnectorError {
         }
     }
 
+    /// Returns the server-suggested retry delay when rate limited (e.g., Cosmos `x-ms-retry-after-ms`).
+    #[must_use]
+    pub const fn retry_after(&self) -> Option<Duration> {
+        match self {
+            Self::RateLimited { retry_after, .. } => *retry_after,
+            _ => None,
+        }
+    }
+
     /// Returns true if this error is eligible for automatic retry when permitted by `retry.retry_on`.
     #[must_use]
     pub const fn is_retryable(&self) -> bool {

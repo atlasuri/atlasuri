@@ -67,6 +67,19 @@ The atlasuri Domain-Specific Language (eDSL) provides a declarative, extensible,
     - [7.6.5 Protocol-Specific Mocks](#765-protocol-specific-mocks)
     - [7.6.6 Request and Response Contracts](#766-request-and-response-contracts)
   - [7.7 LDAP / LDAPS (`protocol: ldap` / `ldaps`)](#77-ldap--ldaps-protocol-ldap--ldaps) *(Implemented: search & bind; directory writes planned)*
+  - [7.8 Apache Arrow Flight & FlightSQL (`protocol: arrow_flight` / `flight_sql`)](#78-apache-arrow-flight--flightsql-protocol-arrow_flight--flight_sql) *(Implemented)*
+    - [Configuration (`config.arrow_flight` / alias `flight_sql`)](#configuration-configarrow_flight--alias-flight_sql)
+    - [Step Block (`flight:`)](#step-block-flight)
+    - [Uniform Response Shape & `noop` Mode](#uniform-response-shape--noop-mode)
+    - [Lossless Arrow-to-JSON Mapping](#lossless-arrow-to-json-mapping)
+    - [Streaming Data Sources (`source: arrow_flight` / `flight_sql`)](#streaming-data-sources-source-arrow_flight--flight_sql)
+    - [Connection Profiles, Pooling, Auth, Circuit Breaking & Redaction](#connection-profiles-pooling-auth-circuit-breaking--redaction)
+  - [7.9 Azure Cosmos DB NoSQL (`protocol: cosmos` / `cosmos_nosql` / `cosmosdb.nosql`)](#79-azure-cosmos-db-nosql-protocol-cosmos--cosmos_nosql--cosmosdbnosql) *(Implemented)*
+    - [Configuration (`config.cosmos` / alias `cosmos_nosql`)](#configuration-configcosmos--alias-cosmos_nosql)
+    - [Step Operations (`cosmos:` block)](#step-operations-cosmos-block)
+    - [Uniform Response Contract](#uniform-response-contract)
+    - [Streaming Data Sources (`source: cosmos` / `cosmos_nosql`)](#streaming-data-sources-source-cosmos--cosmos_nosql)
+    - [Auth Profiles (`azure_entra`), Pooling, `429` Throttling & Circuit Breaking](#auth-profiles-azure_entra-pooling-429-throttling--circuit-breaking)
 - [8. Validation and Assertions](#8-validation-and-assertions) *(Implemented)*
   - [8.1 Protocol-Level Validation](#81-protocol-level-validation)
   - [8.2 Business Rule Validation](#82-business-rule-validation)
@@ -213,7 +226,7 @@ For load and stress testing, the framework spawns isolated execution contexts kn
 *   `iterations` (integer `>= 1` or string `"until_eof"`): Fixed per-VU iteration count or finite-feed exhaustion bound.
     *   When set to an integer *N* (`>= 1`), each VU runs at most *N* iterations (or stops earlier if `duration` expires first or a `repeat: once` / finite `on_exhausted: stop_vu` source runs out of rows).
     *   When set to `"until_eof"`, VUs loop across iterations until every single-pass finite source reaches EOF and exhausts cleanly with `StopVu` (stopping earlier if `duration` is also set and expires first).
-    *   **Compile-Time Guardrail:** `iterations: until_eof` requires at least one finite file/DB data source (`csv`, `json`, `database`, or `postgres`; not `faker` alone or empty `data_sources`), and cannot leave all finite sources forced to `repeat: forever`. Finite sources without an explicit `repeat` or `on_exhausted` automatically default to single-pass exhaustion (`StopVu`) under `iterations: until_eof`.
+    *   **Compile-Time Guardrail:** `iterations: until_eof` requires at least one finite file/DB data source (`csv`, `json`, `database`, `postgres`, `arrow_flight`, `flight_sql`, `cosmos`, or `cosmos_nosql`; not `faker` alone or empty `data_sources`), and cannot leave all finite sources forced to `repeat: forever`. Finite sources without an explicit `repeat` or `on_exhausted` automatically default to single-pass exhaustion (`StopVu`) under `iterations: until_eof`.
 
 ```yaml
 config:
@@ -453,9 +466,10 @@ A successful probe does not guarantee access from every distributed worker.
 | gRPC | Health `Check` for the service, then reflection if health returns `UNIMPLEMENTED` | `SERVING` or the requested method exists in reflection v1 or v1alpha |
 | PostgreSQL and database feeds | `SELECT 1` | The server returns 1 |
 | Cassandra and Cosmos DB Cassandra API | Open a session with the configured keyspace | The driver establishes the session |
-| Cosmos DB NoSQL (`cosmosdb.nosql`) | Account-key signed HTTPS `GET /dbs` | HTTP 200, including an empty list |
+| Cosmos DB NoSQL (`cosmos` / `cosmos_nosql` / `cosmosdb.nosql`) | Account-key signed HTTPS `GET /dbs` or SDK database/container probe | HTTP 200 or container metadata read succeeds |
 | Kafka and Event Hubs | Read topic metadata with automatic topic creation disabled | The topic and selected partitions exist |
 | LDAP and LDAPS | Acquire a connection with the service account | The bind succeeds |
+| Arrow Flight and FlightSQL (`arrow_flight` / `flight_sql`) | `GetSqlInfo` (fallback: `GetFlightInfo`) | The server responds with metadata |
 
 Atlasuri checks nested loops and parallel branches once per distinct configuration.
 It skips mocked steps, scripts, and local LDAP no-op steps.
@@ -1193,6 +1207,130 @@ scenario:
 
 `[PLANNED / NOT YET IMPLEMENTED]`: LDAP directory write operations (`add`, `create`, `modify`, `update`, `delete` fail explicitly with `"LDAP write operation '<op>' is not yet implemented"`).
 
+### 7.8 Apache Arrow Flight & FlightSQL (`protocol: arrow_flight` / `flight_sql`)
+
+The engine includes a pure-Rust Arrow Flight and FlightSQL driver (`arrow-flight` 55.2 over `tonic` + `rustls`, with no C/C++ FFI) for OLAP step reads, writes, batch ingestion, and streaming `data_sources`.
+
+#### Configuration (`config.arrow_flight` / alias `flight_sql`)
+
+*   `endpoint`: Default gRPC URI (for example, `http://127.0.0.1:31337` or `https://olap.example.internal:31337`; `flight://noop` for local no-op mode).
+*   `metadata`: Default gRPC metadata headers merged into requests (sensitive values are redacted).
+*   `tls`: Optional inline TLS / mTLS certificate configuration (`GrpcTlsConfig`). Named `tls_profile` values on a connection profile are also supported.
+*   `max_rows`: Default maximum rows materialized per read step.
+*   `max_bytes`: Default maximum bytes materialized per read step. Overrides the runtime default (`10 MiB` / `10_485_760` bytes; minimum `1024`, maximum `1 GiB`). Operators can read and update runtime defaults via `GET`/`PUT /api/v1/admin/settings/flight`, the Admin UI Dashboard, and MCP `get_flight_limits` / `update_flight_limits`.
+*   `batch_size`: Default `RecordBatch` row chunk size for `ingest` and `do_put` writes (default `1024`).
+
+#### Step Block (`flight:`)
+
+Steps set `protocol: arrow_flight` (or alias `flight_sql`) and MAY supply a `flight:` block:
+
+*   `operation`: One of `query` (default when `query` is set), `update`, `ingest`, `do_get`, `do_put`, `sql_info`, or `noop`.
+*   `table`, `catalog`, `schema`, `mode`: Target table metadata and creation mode (`create`, `append`, `replace`, or `create_append`) for FlightSQL `ingest` (`CommandStatementIngest`).
+*   `path`: Descriptor path segments for raw Flight `do_get` / `do_put`.
+*   `ticket`: Explicit opaque Flight ticket (base64 or UTF-8 string) for raw `do_get`.
+*   `source`: Optional `data_sources` name providing rows for batch `ingest` or `do_put`.
+*   `max_rows`, `max_bytes`, `batch_size`: Per-step overrides for read limits and write chunking.
+
+#### Uniform Response Shape & `noop` Mode
+
+Step executions emit the uniform JSON shape:
+
+```json
+{
+  "row_count": 2,
+  "rows": [ { "id": 1, "code": "00123", "amount": "12345.6789" } ],
+  "rows_affected": 2,
+  "rows_read": 2,
+  "rows_written": 0,
+  "bytes_transferred": 184
+}
+```
+
+When `operation: noop` or `endpoint: flight://noop` is set, the executor skips network I/O and returns `status: 0` with `json.noop == true` and `json.row_count == 0`.
+
+#### Lossless Arrow-to-JSON Mapping
+
+To prevent silent data loss across OLAP types, Arrow columns convert to JSON as follows:
+
+*   `Null`, `Boolean`, `Int8..Int64`, `UInt8..UInt64`: Native JSON null/boolean/integers.
+*   `Float16`, `Float32`, `Float64`: Finite numbers as JSON floats; `NaN`, `Infinity`, and `-Infinity` as strings.
+*   `Decimal128`, `Decimal256`: Exact decimal strings (no floating-point rounding).
+*   `Date32`, `Date64`, `Time32`, `Time64`, `Timestamp` (all units and timezones): Full-precision ISO-8601 strings.
+*   `Duration`, `Interval`: Structured string representations.
+*   `Utf8`, `LargeUtf8`, `Utf8View`: Strings preserving Unicode and leading zeros (for example, `"00123"`).
+*   `Binary`, `LargeBinary`, `BinaryView`, `FixedSizeBinary`: Standard Base64 strings.
+*   `List`, `LargeList`, `FixedSizeList`, `Struct`, `Map`, `Dictionary`, `Union` (`Dense` and `Sparse`): Recursive JSON arrays/objects.
+
+#### Streaming Data Sources (`source: arrow_flight` / `flight_sql`)
+
+`data_sources` accepts `source: arrow_flight` (or alias `flight_sql`) with `connection`/`endpoint`, `query`, optional `auth_profile`, `tls_profile`, `max_rows`, and `max_bytes`. Each `RecordBatch` streams directly to a temporary NDJSON file wrapped in `MappedDataSource` so multi-VU load tests (`sequential`, `shuffle`, `random`, `config.iterations: until_eof`) run with bounded memory and automatically unlink the temporary file on drop.
+
+#### Connection Profiles, Pooling, Auth, Circuit Breaking & Redaction
+
+*   `ConnectionProfile` supports `protocol: arrow_flight` (alias `flight_sql`) with `endpoint` and optional `pool.channels`, `auth_profile`, and `tls_profile`.
+*   `PoolManager` reuses pooled gRPC HTTP/2 channels and maintains a bounded single-flight bearer token cache (`1024` max entries) populated by Basic `Handshake` responses (preferring the server `authorization: Bearer` response header over payload bytes).
+*   On `UNAUTHENTICATED`, the client invalidates its cached token and performs one retry after refreshing Basic handshake or dynamic OAuth2 credentials.
+*   Circuit-breaker classification treats `UNAVAILABLE` (14), `DEADLINE_EXCEEDED` (4), `RESOURCE_EXHAUSTED` (8), `INTERNAL` (13), and `UNKNOWN` (2) as `system` failures for both reads and writes; SQL and schema errors map to `business`.
+*   All sensitive metadata, credentials, and SQL secret literals are redacted by the centralized redaction gate.
+*   `atlasuri validate --probe` executes `GetSqlInfo` (falling back to `GetFlightInfo`) against distinct non-`noop` Flight targets and `data_sources`.
+
+### 7.9 Azure Cosmos DB NoSQL (`protocol: cosmos` / `cosmos_nosql` / `cosmosdb.nosql`)
+
+Atlasuri includes a pure-Rust Azure Cosmos DB NoSQL connector powered by `azure_data_cosmos` (`key_auth`, `unstable_patch`, `control_plane`) with pooled `CosmosClient` reuse, Entra ID / master-key / connection-string auth, local emulator TLS support, and streaming `source: cosmos` data sources.
+
+#### Configuration (`config.cosmos` / alias `cosmos_nosql`)
+
+*   `endpoint`: Account HTTPS root URL (or `cosmos://noop` for local offline no-op mode).
+*   `connection_string`: Optional `AccountEndpoint=...;AccountKey=...[;Database=...;Container=...]` (prefer `env:` / `enc:` secret references; keys are automatically redacted in traces and logs).
+*   `database` / `container`: Default database and container names.
+*   `region` / `preferred_regions`: Routing proximity region or ordered preferred regions (defaults to `East US`).
+*   `max_rows` / `max_bytes`: Query materialization limits (`max_bytes` defaults to `10485760` / `10 MiB`, capped at `1 GiB`). Exceeding either limit fails loudly.
+*   `content_response_on_write`: Whether write operations request the resulting document body (default `true`).
+*   `allow_emulator_tls`: Relaxes certificate validation only for known local loopback emulator hosts (`ServerCertificateValidation::RequiredUnlessEmulator`).
+
+#### Step Operations (`cosmos:` block)
+
+*   `read_item` (`read`): Requires `id` and `partition_key`; honors `if_none_match` (returning HTTP `304` with `not_modified: true` without failing) and `session_token`.
+*   `query_items` (`query`): Parameterized Cosmos SQL query (`query` + `parameters` map, auto-prefixing `@`); uses `FeedScope::partition` when `partition_key` is set and `cross_partition != true`, otherwise `FeedScope::full_container`. Supports `max_item_count`, `continuation_token`, `max_rows`, and `max_bytes`.
+*   `create_item` / `upsert_item` / `replace_item`: Accept `item` (alias `document`) or `body`, explicit `partition_key`, `if_match`, `session_token`, and `content_response_on_write`.
+*   `patch_item` (`patch`): Supports `add`, `set`, `replace`, `remove`, `increment`, and `move` instructions, optional `filter_predicate`, and `patch_strategy` (`auto`, `server_side`, `client_side`).
+*   `delete_item` (`delete`): Requires `id` and `partition_key`; honors `if_match` and `session_token`.
+*   `transactional_batch` (`batch`): Atomic single-partition batch supporting `create`, `upsert`, `replace`, `read`, and `delete` sub-operations. Any failing sub-op reports the first non-`424` culprit status and rolls back atomically.
+*   `noop`: Local zero-network mode returning HTTP `200` with `{ "row_count": 0, "rows": [], "noop": true, "request_charge": 0.0 }`.
+
+#### Uniform Response Contract
+
+All Cosmos DB NoSQL operations emit:
+
+```json
+{
+  "row_count": 1,
+  "rows_affected": 1,
+  "rows": [ { "id": "00123", "pk": "tenant-a" } ],
+  "item": { "id": "00123", "pk": "tenant-a" },
+  "request_charge": 2.83,
+  "activity_id": "...",
+  "etag": "...",
+  "session_token": "...",
+  "continuation_token": null
+}
+```
+
+Metadata keys (`operation`, `request_charge`, `activity_id`, `etag`, `session_token`, `substatus`, `continuation_token`) are also recorded in `ProtocolResponse.meta`.
+
+#### Streaming Data Sources (`source: cosmos` / `cosmos_nosql`)
+
+`data_sources` accepts `source: cosmos` (alias `cosmos_nosql`) with `connection`, `query`, optional `database`, `container`, `partition_key`, `parameters`, `auth_profile`, `tls_profile`, `max_rows`, and `max_bytes`. Results stream directly to a temporary NDJSON file wrapped in `MappedDataSource` and support `iterations: until_eof`.
+
+#### Auth Profiles (`azure_entra`), Pooling, `429` Throttling & Circuit Breaking
+
+*   `AuthProfile` supports `type: azure_entra` with `credential`: `managed_identity`, `workload_identity`, `client_secret`, `client_certificate`, `azure_cli`, or `developer_tools` (plus optional `tenant_id`, `client_id`, `client_secret`, `certificate_path`, `certificate_password`, `token_file_path`, and `scope`).
+*   `ConnectionProfile` supports `protocol: cosmos` (aliases `cosmos_nosql`, `cosmosdb.nosql`) with `endpoint` or `connection_string`, `database`, `container`, `region`, `preferred_regions`, `auth_profile`, and `tls_profile`.
+*   `PoolManager` caches `CosmosClient` instances keyed by `(endpoint, database, auth_fingerprint, tls_fingerprint, routing_fingerprint)` and tears them down cleanly on run shutdown.
+*   SDK-internal `429` retries are disabled (`max_retry_count = 0`). Without step `retry:`, a `429 TooManyRequests` fails immediately as `error_kind: "rate_limited"` (`FailureClass::System`). With step `retry:`, Atlasuri honors the server `x-ms-retry-after-ms` delay.
+*   Circuit-breaker classification treats `429`, `408`, `5xx`, and transport errors (`0`) as `system` failures; `404`, `409`, and `412` (ETag mismatch / failed filter predicate) classify as `business` failures.
+*   Custom CA / mTLS PEM files are rejected loudly on the `azure_data_cosmos` 1.1.2 SDK data plane (use system trust roots or `allow_emulator_tls` for local loopback emulators). The `cosmosdb.nosql` signed HTTPS `GET /dbs` probe continues to support custom CA certificates.
+
 ## 8. Validation and Assertions
 
 Assertions verify that the system under test behaves correctly. eDSL allows assertions at the individual step level (micro) and at the global scenario level (macro).
@@ -1535,7 +1673,7 @@ This structured format allows agents to immediately digest the feedback loop, mo
 ### 12.3 MCP Server Tools
 
 The embedded MCP server (`atlasuri mcp` and Manager `--mcp-port`) exposes discovery, validation, execution, profile, test case, and data feed tools:
-*   **DSL & Execution:** `get_dsl_specification`, `get_test_templates`, `validate_dsl`, `run_test`, `get_run_results` (returns live `RunSummary` + `progress` when run state is `Running`, plus `poll_diagnostics` when any `poll` step times out), `list_runs` (includes `progress` for active runs), `cancel_run`, `compare_results`, `get_cluster_status`, `get_concurrency_limits`, `update_concurrency_limits`.
+*   **DSL & Execution:** `get_dsl_specification`, `get_test_templates`, `validate_dsl`, `run_test`, `get_run_results` (returns live `RunSummary` + `progress` when run state is `Running`, plus `poll_diagnostics` when any `poll` step times out), `list_runs` (includes `progress` for active runs), `cancel_run`, `compare_results`, `get_cluster_status`, `get_concurrency_limits`, `update_concurrency_limits`, `get_flight_limits`, `update_flight_limits`.
 *   **Capacity Rejection Diagnostics (`429 Too Many Requests` + `Retry-After`):** When `RunLimiter` rejects a run submission (`POST /api/v1/tests/run`, replay, or test-case/suite launch) or MCP `run_test` / `run_test_case` call for capacity (`max_concurrent_runs` or `max_active_vus`), zero run records are persisted, the HTTP API returns `429 Too Many Requests` with a `Retry-After` header (in whole seconds, `>= 1`, derived from the earliest active permit's estimated deadline or `ATLASURI_CAPACITY_RETRY_AFTER_SECS` default `5`), and both REST and MCP return a structured JSON error payload (`code: "concurrency_limit_exceeded"`, `limit_name`, `current_usage`, `configured_limit`, `requested`, `retry_after_secs`, plus `active_runs`, `max_concurrent_runs`, `active_vus`, `max_active_vus`).
 *   **Data Source Discovery & Sizing:** `list_data_sources(namespace?, tag?)`, `inspect_data_source(id_or_name, sample_rows?)` (default `5`, hard-capped at `20` using zero-copy `MappedDataSource` slicing and schema inference), and `suggest_data_feed_config(id_or_name, target_vus, expected_rps?)` (computes `sample_size`, `max_uses`, `lease_batch_size`, `on_exhausted`, and a compilable `dataset://` YAML snippet).
 *   **Profiles & Variables:** `list_profiles`, `create_profile`, `update_profile`, `delete_profile`, `list_variables`, `set_variable`, `bulk_set_variables`, `delete_variable`, `validate_tls_profile`.

@@ -1,0 +1,98 @@
+test: cookbook.cosmos.crud_and_query
+description: |
+  Demonstrates Azure Cosmos DB NoSQL CRUD, optimistic concurrency (If-Match),
+  partial patch_item, parameterized query_items, transactional_batch, and delete_item
+  in local noop mode (switch endpoint to a real cosmos connection profile for live runs).
+
+config:
+  virtual_users: 1
+  iterations: 1
+  mock_strategy: disabled
+  cosmos:
+    endpoint: cosmos://noop
+    database: appdb
+    container: orders
+    max_bytes: 10485760
+
+scenario:
+  - name: create_order
+    protocol: cosmos
+    cosmos:
+      operation: create_item
+      partition_key: "cust-001"
+      item:
+        id: "ord-00123"
+        customerId: "cust-001"
+        total: 49.95
+        status: "pending"
+    extract:
+      row_count: response.body.row_count
+      ru_charge: response.body.request_charge
+    validate:
+      - response.status == 200
+      - response.body.row_count == 0
+
+  - name: read_order
+    protocol: cosmos
+    cosmos:
+      operation: read_item
+      id: "ord-00123"
+      partition_key: "cust-001"
+    validate:
+      - response.status == 200
+
+  - name: patch_order
+    protocol: cosmos
+    cosmos:
+      operation: patch_item
+      id: "ord-00123"
+      partition_key: "cust-001"
+      patch_strategy: auto
+      patch_operations:
+        - op: set
+          path: /status
+          value: "confirmed"
+        - op: increment
+          path: /attempts
+          value: 1
+    validate:
+      - response.status == 200
+
+  - name: query_orders
+    protocol: cosmos
+    cosmos:
+      operation: query_items
+      partition_key: "cust-001"
+      query: "SELECT * FROM c WHERE c.customerId = @cid"
+      parameters:
+        "@cid": "cust-001"
+      max_rows: 100
+    validate:
+      - response.status == 200
+
+  - name: batch_orders
+    protocol: cosmos
+    cosmos:
+      operation: transactional_batch
+      partition_key: "cust-001"
+      batch_operations:
+        - op: upsert
+          item:
+            id: "ord-00124"
+            customerId: "cust-001"
+            total: 10.0
+        - op: read
+          id: "ord-00124"
+        - op: delete
+          id: "ord-00124"
+    validate:
+      - response.status == 200
+
+  - name: delete_order
+    protocol: cosmos
+    cosmos:
+      operation: delete_item
+      id: "ord-00123"
+      partition_key: "cust-001"
+    validate:
+      - response.status == 200

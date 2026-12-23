@@ -1124,7 +1124,7 @@ fn cookbook_doc_index_consistency() {
 
     // Every recipe YAML under cookbook/recipes/06_multi_protocol must be linked in both COOKBOOK.md and ch6_md
     let ch6_recipes = collect_yaml_files(&root.join("cookbook/recipes/06_multi_protocol"));
-    assert_eq!(ch6_recipes.len(), 8, "Expected 8 Chapter 6 recipe files");
+    assert_eq!(ch6_recipes.len(), 11, "Expected 11 Chapter 6 recipe files");
 
     for recipe_path in &ch6_recipes {
         let fname = recipe_path.file_name().unwrap().to_str().unwrap();
@@ -3605,6 +3605,41 @@ async fn cookbook_chapter_06_recipes_execute_and_assert() {
     grpcbin_handle.abort();
     ldap_handle.abort();
     httpbin_handle.stop(true).await;
+
+    // 6.9 Apache Arrow Flight / FlightSQL noop & sql_info verification (#70)
+    let (state, results, _) = run_recipe_with_rewrites(
+        "cookbook/recipes/06_multi_protocol/09_arrow_flight_olap.yaml",
+        &rewrites,
+    )
+    .await;
+    assert_all_steps_succeeded("06_multi_protocol/09_arrow_flight_olap", &state, &results);
+    assert_eq!(results.len(), 2, "expected 2 steps in recipe 6.9");
+
+    // 6.10 Azure Cosmos DB NoSQL CRUD, patch_item, query_items, transactional_batch (noop) (#68)
+    let (state, results, _) = run_recipe_with_rewrites(
+        "cookbook/recipes/06_multi_protocol/10_cosmos_nosql_crud_and_query.yaml",
+        &rewrites,
+    )
+    .await;
+    assert_all_steps_succeeded(
+        "06_multi_protocol/10_cosmos_nosql_crud_and_query",
+        &state,
+        &results,
+    );
+    assert_eq!(results.len(), 6, "expected 6 steps in recipe 6.10");
+
+    // 6.11 Azure Cosmos DB NoSQL JSON file feed + faker synthetic generator (noop) (#68)
+    let (state, results, _) = run_recipe_with_rewrites(
+        "cookbook/recipes/06_multi_protocol/11_cosmos_nosql_file_feed_and_faker.yaml",
+        &rewrites,
+    )
+    .await;
+    assert_all_steps_succeeded(
+        "06_multi_protocol/11_cosmos_nosql_file_feed_and_faker",
+        &state,
+        &results,
+    );
+    assert_eq!(results.len(), 3, "expected 3 iterations in recipe 6.11");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4810,6 +4845,9 @@ async fn cookbook_chapter_10_profiles_recipes_execute_and_assert() {
         topic: None,
         nodes: None,
         keyspace: None,
+        container: None,
+        region: None,
+        preferred_regions: None,
     };
 
     // Execute Recipe 10.1 (4 VUs, 1 OAuth2 token hit, path joined to base_url)
@@ -5315,6 +5353,9 @@ scenario:
                 topic: None,
                 nodes: None,
                 keyspace: None,
+                container: None,
+                region: None,
+                preferred_regions: None,
             },
         )
         .unwrap();

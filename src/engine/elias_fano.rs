@@ -92,6 +92,7 @@ impl EliasFano {
     ///
     /// # Errors
     /// Returns an error if `values` is not sorted in non-decreasing order.
+    #[hotpath::measure]
     pub fn from_sorted(values: &[u64]) -> Result<Self> {
         let len = values.len();
         if len == 0 {
@@ -533,6 +534,7 @@ impl EliasFanoSpanIndex {
     ///
     /// # Errors
     /// Returns an error if `spans` are empty, non-monotone, or overflow `u64`/`u32` limits.
+    #[hotpath::measure]
     pub fn from_raw_spans(spans: &[RowSpan], prefer_contiguous: bool) -> Result<Self> {
         if spans.is_empty() {
             bail!("Cannot build EliasFanoSpanIndex from empty spans");
@@ -603,6 +605,7 @@ impl EliasFanoSpanIndex {
     /// Random-access lookup for `RowSpan` at `idx` in `O(1)` time.
     #[inline]
     #[must_use]
+    #[hotpath::measure]
     pub fn get(&self, idx: usize) -> Option<RowSpan> {
         if idx >= self.row_count {
             return None;
@@ -623,6 +626,7 @@ impl EliasFanoSpanIndex {
 
     /// Contiguous range iterator yielding up to `count` spans starting at row `start`.
     #[must_use]
+    #[hotpath::measure]
     pub fn iter_range(&self, start: usize, count: usize) -> SpanRangeIter<'_> {
         let clamped_start = start.min(self.row_count);
         let remaining = self.row_count - clamped_start;
@@ -790,6 +794,7 @@ impl MappedIndexSidecar {
     }
 
     /// Serializes this sidecar into portable little-endian `<sha256>.ef.v1` bytes with trailing SHA-256.
+    #[hotpath::measure]
     pub fn encode_bytes(&self) -> Result<Vec<u8>> {
         let headers_json = serde_json::to_vec(&self.headers)?;
         let headers_json_len =
@@ -868,6 +873,7 @@ impl MappedIndexSidecar {
     }
 
     /// Decodes and cryptographically verifies a `<sha256>.ef.v1` sidecar byte buffer.
+    #[hotpath::measure]
     pub fn decode_and_verify(
         bytes: &[u8],
         expected_sha256: Option<&str>,
