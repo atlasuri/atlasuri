@@ -1,0 +1,25 @@
+test: olap.arrow_flight_basics
+description: Arrow Flight / FlightSQL read, write, ingest, and noop validation pattern (#70)
+config:
+  virtual_users: 1
+  iterations: 1
+  mock_strategy: disabled
+  arrow_flight:
+    endpoint: flight://noop
+    max_bytes: 10485760
+scenario:
+  - name: check_sql_info
+    protocol: arrow_flight
+    flight:
+      operation: sql_info
+    validate:
+      - response.status == 0
+      - json.noop == true
+  - name: run_noop_query
+    protocol: flight_sql
+    query: "SELECT 1 AS ok"
+    flight:
+      operation: noop
+    validate:
+      - response.status == 0
+      - json.row_count == 0
