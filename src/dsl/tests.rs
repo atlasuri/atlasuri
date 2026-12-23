@@ -2468,7 +2468,11 @@ scenario:
         assert_eq!(s1_ldap.filter.as_deref(), Some("(uid=jdoe)"));
         assert_eq!(
             s1_ldap.attributes.as_ref().unwrap(),
-            &vec!["uid".to_string(), "cn".to_string(), "mail".to_string()]
+            &LdapAttributes::List(vec![
+                "uid".to_string(),
+                "cn".to_string(),
+                "mail".to_string()
+            ])
         );
         assert_eq!(s1_ldap.page_size, Some(50));
 

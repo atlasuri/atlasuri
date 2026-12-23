@@ -3,11 +3,10 @@ use crate::engine::config::parse_duration;
 use crate::engine::context::{ResettableCookieJar, VuContext, with_vu_cookie_jar};
 use crate::engine::error::{
     ConnectorError, ConnectorResult, classify_anyhow_error, classify_reqwest_error,
-    classify_scylla_error, classify_sqlx_error,
 };
 pub use crate::engine::grpc::GrpcExecutor;
 use crate::engine::pool::{ResolvedHttpAuth, default_shared_http_client, http_client_cache_key};
-use crate::profiles::{AuthProfile, HttpCookieMode};
+use crate::profiles::HttpCookieMode;
 use async_trait::async_trait;
 use reqwest::Method;
 use std::collections::HashMap;
@@ -631,99 +630,8 @@ pub(crate) async fn execute_http(
     })
 }
 
-pub(crate) async fn postgres_pool(step: &Step, ctx: &VuContext) -> anyhow::Result<sqlx::PgPool> {
-    let pm = ctx.pools();
-    let eff = pm.resolve_step_profiles(step, &ctx.profile_defaults)?;
-    let raw = step
-        .connection
-        .as_ref()
-        .or(step.endpoint.as_ref())
-        .map(|v| ctx.interpolate(v));
-    anyhow::ensure!(
-        eff.connection.is_some() || raw.is_some(),
-        "Postgres protocol requires an endpoint or connection"
-    );
-    pm.get_postgres_pool(
-        eff.connection.as_ref(),
-        raw.as_deref(),
-        eff.auth.as_ref(),
-        eff.tls.as_ref(),
-    )
-    .await
-}
-
-pub struct PostgresExecutor;
-
-#[async_trait]
-impl ProtocolExecutor for PostgresExecutor {
-    #[tracing::instrument(level = "debug", name = "atlasuri.protocol.postgres", skip_all, fields(step_name = %step.name))]
-    async fn execute(&self, step: &Step, ctx: &mut VuContext) -> ConnectorResult<ProtocolResponse> {
-        // Extract query from body or query
-        let query_str = step
-            .query
-            .as_deref()
-            .or_else(|| step.body.as_ref().and_then(|v| v.as_str()))
-            .ok_or_else(|| {
-                ConnectorError::config(
-                    "Postgres protocol requires a SQL query string in the 'query' or 'body' field",
-                )
-            })?;
-
-        let query_str = ctx.interpolate(query_str);
-
-        let pool = postgres_pool(step, ctx)
-            .await
-            .map_err(|e| classify_anyhow_error("postgres", e))?;
-
-        use sqlx::{Column, Row};
-        let start = std::time::Instant::now();
-        let rows = sqlx::query(&query_str)
-            .fetch_all(&pool)
-            .await
-            .map_err(classify_sqlx_error)?;
-        let latency_ms = start.elapsed().as_millis() as u64;
-
-        let mut result_obj = serde_json::Map::new();
-        result_obj.insert(
-            "row_count".to_string(),
-            serde_json::Value::Number(rows.len().into()),
-        );
-
-        let mut rows_json = Vec::new();
-        for row in rows {
-            let mut row_map = serde_json::Map::new();
-            for col in row.columns() {
-                let name = col.name();
-                // Attempt to extract as different types and convert to string
-                let val: Option<String> = row
-                    .try_get::<String, _>(name)
-                    .ok()
-                    .or_else(|| row.try_get::<i32, _>(name).ok().map(|i| i.to_string()))
-                    .or_else(|| row.try_get::<i64, _>(name).ok().map(|i| i.to_string()))
-                    .or_else(|| row.try_get::<f64, _>(name).ok().map(|f| f.to_string()))
-                    .or_else(|| row.try_get::<bool, _>(name).ok().map(|b| b.to_string()));
-
-                if let Some(s) = val {
-                    row_map.insert(name.to_string(), serde_json::Value::String(s));
-                } else {
-                    row_map.insert(name.to_string(), serde_json::Value::Null);
-                }
-            }
-            rows_json.push(serde_json::Value::Object(row_map));
-        }
-        result_obj.insert("rows".to_string(), serde_json::Value::Array(rows_json));
-
-        Ok(ProtocolResponse {
-            status_code: 200,
-            latency_ms,
-            headers: HashMap::new(),
-            body_json: Some(serde_json::Value::Object(result_obj)),
-            body_text: None,
-            meta: serde_json::Value::Null,
-            body_bytes: None,
-        })
-    }
-}
+pub use super::postgres::PostgresExecutor;
+pub(crate) use super::postgres::postgres_pool;
 
 pub struct KafkaExecutor;
 
@@ -802,96 +710,8 @@ impl ProtocolExecutor for KafkaExecutor {
     }
 }
 
-pub(crate) async fn cassandra_session(
-    step: &Step,
-    ctx: &VuContext,
-) -> anyhow::Result<Arc<scylla::Session>> {
-    let pm = ctx.pools();
-    let eff = pm.resolve_step_profiles(step, &ctx.profile_defaults)?;
-    let conn = eff.connection.as_ref().map(|c| &c.spec);
-    let nodes = match conn.and_then(|c| c.nodes.as_ref()) {
-        Some(nodes) => nodes.clone(),
-        None => vec![
-            ctx.try_interpolate(
-                step.connection
-                    .as_deref()
-                    .or(step.endpoint.as_deref())
-                    .ok_or_else(|| {
-                        anyhow::anyhow!("Cassandra protocol requires an endpoint or connection")
-                    })?,
-            )?,
-        ],
-    };
-    let credentials = if let Some(auth) = &eff.auth {
-        match pm.resolver.resolve_auth(auth.spec()).await? {
-            AuthProfile::Credentials { username, password }
-            | AuthProfile::Basic { username, password } => Some((username, password)),
-            _ => anyhow::bail!("Cassandra requires credentials or basic auth"),
-        }
-    } else {
-        None
-    };
-    pm.get_cassandra_session(
-        &nodes,
-        conn.and_then(|c| c.keyspace.as_deref()),
-        credentials,
-        eff.tls.as_ref().map(|t| &t.spec),
-    )
-    .await
-}
-
-pub struct CassandraExecutor;
-
-#[async_trait]
-impl ProtocolExecutor for CassandraExecutor {
-    #[tracing::instrument(level = "debug", name = "atlasuri.protocol.cassandra", skip_all, fields(step_name = %step.name))]
-    async fn execute(&self, step: &Step, ctx: &mut VuContext) -> ConnectorResult<ProtocolResponse> {
-        // Extract query from body or query
-        let query_str = step
-            .query
-            .as_deref()
-            .or_else(|| step.body.as_ref().and_then(|v| v.as_str()))
-            .ok_or_else(|| {
-                ConnectorError::config(
-                    "Cassandra protocol requires a CQL query string in the 'query' or 'body' field",
-                )
-            })?;
-
-        let query_str = ctx.interpolate(query_str);
-
-        let session = cassandra_session(step, ctx)
-            .await
-            .map_err(|e| classify_anyhow_error("cassandra", e))?;
-
-        let start = std::time::Instant::now();
-        // Execute CQL
-        let result = session
-            .query_unpaged(query_str, &[])
-            .await
-            .map_err(classify_scylla_error)?;
-        let latency_ms = start.elapsed().as_millis() as u64;
-
-        let mut result_obj = serde_json::Map::new();
-        if let Some(rows) = result.rows {
-            result_obj.insert(
-                "row_count".to_string(),
-                serde_json::Value::Number(rows.len().into()),
-            );
-        } else {
-            result_obj.insert("row_count".to_string(), serde_json::Value::Number(0.into()));
-        }
-
-        Ok(ProtocolResponse {
-            status_code: 200,
-            latency_ms,
-            headers: HashMap::new(),
-            body_json: Some(serde_json::Value::Object(result_obj)),
-            body_text: None,
-            meta: serde_json::Value::Null,
-            body_bytes: None,
-        })
-    }
-}
+pub use super::cassandra::CassandraExecutor;
+pub(crate) use super::cassandra::cassandra_session;
 
 pub struct ScriptExecutor;
 
@@ -1305,6 +1125,8 @@ mod tests {
             flight: None,
             cosmos: None,
             solr: None,
+            postgres: None,
+            cassandra: None,
             connection: None,
             query: None,
             r#async: None,

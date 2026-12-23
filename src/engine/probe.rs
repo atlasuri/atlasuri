@@ -133,6 +133,42 @@ fn collect(step: &Step, strategy: &str, out: &mut Vec<Target>) {
     {
         return;
     }
+    if protocol == "postgres"
+        && (step
+            .endpoint
+            .as_deref()
+            .is_some_and(super::postgres::is_noop_endpoint)
+            || step
+                .connection
+                .as_deref()
+                .is_some_and(super::postgres::is_noop_endpoint)
+            || step
+                .postgres
+                .as_ref()
+                .and_then(|p| p.operation.as_deref())
+                .or(step.method.as_deref())
+                .is_some_and(|op| op.eq_ignore_ascii_case("noop")))
+    {
+        return;
+    }
+    if protocol == "cassandra"
+        && (step
+            .endpoint
+            .as_deref()
+            .is_some_and(super::cassandra::is_noop_endpoint)
+            || step
+                .connection
+                .as_deref()
+                .is_some_and(super::cassandra::is_noop_endpoint)
+            || step
+                .cassandra
+                .as_ref()
+                .and_then(|c| c.operation.as_deref())
+                .or(step.method.as_deref())
+                .is_some_and(|op| op.eq_ignore_ascii_case("noop")))
+    {
+        return;
+    }
     out.push(Target {
         step: step.clone(),
         protocol: protocol.into(),
@@ -221,6 +257,27 @@ fn targets(plan: &ExecutionPlan) -> Vec<Target> {
                 },
             });
         }
+        if ds
+            .source
+            .as_deref()
+            .is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "ldap" | "ldaps"))
+        {
+            out.push(Target {
+                protocol: "ldap".into(),
+                source: true,
+                step: Step {
+                    name: format!("data_sources.{}", ds.name),
+                    connection: ds.connection.clone(),
+                    auth_profile: ds.auth_profile.clone(),
+                    tls_profile: ds.tls_profile.clone(),
+                    ldap: Some(crate::dsl::dsl_parser::LdapStepConfig {
+                        base_dn: ds.base_dn.clone(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            });
+        }
     }
     for task in &plan.tasks {
         collect(&task.step_definition, &plan.config.mock_strategy, &mut out);
@@ -239,6 +296,32 @@ fn targets(plan: &ExecutionPlan) -> Vec<Target> {
                 .as_ref()
                 .and_then(|cfg| cfg.endpoint.as_deref())
                 .is_some_and(ldap::is_noop_endpoint)
+        {
+            return false;
+        }
+        if t.protocol == "postgres"
+            && s.endpoint.is_none()
+            && s.connection.is_none()
+            && plan.config.connection.is_none()
+            && plan
+                .config
+                .postgres
+                .as_ref()
+                .and_then(|cfg| cfg.endpoint.as_deref())
+                .is_some_and(super::postgres::is_noop_endpoint)
+        {
+            return false;
+        }
+        if t.protocol == "cassandra"
+            && s.endpoint.is_none()
+            && s.connection.is_none()
+            && plan.config.connection.is_none()
+            && plan
+                .config
+                .cassandra
+                .as_ref()
+                .and_then(|cfg| cfg.endpoint.as_deref())
+                .is_some_and(super::cassandra::is_noop_endpoint)
         {
             return false;
         }
@@ -602,6 +685,8 @@ async fn run_probes(
     ctx.flight_defaults = cfg.arrow_flight;
     ctx.cosmos_defaults = cfg.cosmos;
     ctx.solr_defaults = cfg.solr;
+    ctx.postgres_defaults = cfg.postgres;
+    ctx.cassandra_defaults = cfg.cassandra;
     ctx.profile_defaults = PlanProfileDefaults {
         env: cfg.env.clone(),
         connection: cfg.connection,

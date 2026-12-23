@@ -1,22 +1,29 @@
-use crate::dsl::dsl_parser::{LdapStepConfig, Step};
+use crate::dsl::dsl_parser::{
+    LdapAttributes, LdapDefaults, LdapModification, LdapStepConfig, Step,
+};
 use crate::engine::config::parse_duration;
 use crate::engine::context::VuContext;
 use crate::engine::error::{ConnectorError, ConnectorResult, classify_anyhow_error};
+use crate::engine::pool::PoolManager;
 use crate::engine::protocol::{ProtocolExecutor, ProtocolResponse};
 use crate::profiles::ResolvedTlsMaterial;
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use simple_ldap::filter::Filter;
-use simple_ldap::ldap3::{LdapConnSettings, LdapError, Scope};
+use simple_ldap::ldap3::{LdapConnSettings, LdapError, Mod, Scope};
 use simple_ldap::pool::Pool;
 use simple_ldap::{Error as SimpleLdapError, LdapClient, LdapConfig};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::io::Write;
 use std::num::NonZeroU16;
 use std::time::{Duration, Instant};
 use tokio_stream::StreamExt;
 use url::Url;
+
+pub const DEFAULT_MAX_BYTES: u64 = 10 * 1024 * 1024; // 10 MiB
+pub const MAX_ALLOWED_BYTES: u64 = 1024 * 1024 * 1024; // 1 GiB
 
 /// Resolved LDAP connection and pool settings with password redaction in `Debug`.
 #[derive(Clone, PartialEq, Eq)]
@@ -146,16 +153,6 @@ impl ProtocolExecutor for LdapExecutor {
             .unwrap_or_else(|| "search".to_string());
         let operation = raw_op.trim().to_ascii_lowercase();
 
-        if matches!(
-            operation.as_str(),
-            "add" | "create" | "modify" | "update" | "delete"
-        ) {
-            return Err(ConnectorError::config(format!(
-                "LDAP write operation '{}' is not yet implemented",
-                operation
-            )));
-        }
-
         if is_noop_endpoint(&settings.endpoint) || operation == "noop" {
             return execute_noop(step, ctx, &settings, &operation)
                 .map_err(|e| classify_anyhow_error("ldap", e));
@@ -163,6 +160,8 @@ impl ProtocolExecutor for LdapExecutor {
 
         let parsed_url = build_ldap_url(&settings.endpoint, settings.base_dn.as_deref())
             .map_err(|e| ConnectorError::config(e.to_string()))?;
+        let (max_entries, max_bytes) = resolve_guardrails(ldap_cfg, ctx.ldap_defaults.as_ref())?;
+
         match operation.as_str() {
             "search" => {
                 let base_dn = resolve_base_dn(ldap_cfg, &settings, &parsed_url, ctx)
@@ -170,10 +169,7 @@ impl ProtocolExecutor for LdapExecutor {
                 let scope = parse_scope(ldap_cfg.and_then(|l| l.scope.as_deref()), ctx)
                     .map_err(|e| ConnectorError::config(e.to_string()))?;
                 let filter = resolve_filter(step, ldap_cfg, ctx, "(objectClass=*)");
-                let attrs: Vec<String> = ldap_cfg
-                    .and_then(|l| l.attributes.as_ref())
-                    .map(|list| list.iter().map(|a| ctx.interpolate(a)).collect())
-                    .unwrap_or_default();
+                let attrs = resolve_search_attributes(ldap_cfg, ctx)?;
                 let page_size = ldap_cfg.and_then(|l| l.page_size).and_then(NonZeroU16::new);
 
                 let pool = ctx
@@ -190,10 +186,50 @@ impl ProtocolExecutor for LdapExecutor {
                     &attrs,
                     page_size,
                     settings.timeout,
+                    max_entries,
+                    max_bytes,
                 )
                 .await
                 .map_err(|e| classify_anyhow_error("ldap", e))?;
                 run_search_outcome(outcome, start).map_err(|e| classify_anyhow_error("ldap", e))
+            }
+            "add" | "create" => {
+                let dn = resolve_target_dn(ldap_cfg, ctx, &operation)?;
+                let attrs = resolve_add_attributes(step, ldap_cfg, ctx)?;
+                let pool = ctx
+                    .pools()
+                    .get_ldap_pool(&parsed_url, &settings)
+                    .await
+                    .map_err(|e| classify_anyhow_error("ldap", e))?;
+                let start = Instant::now();
+                execute_ldap_add(&pool, &dn, attrs, settings.timeout, start, &operation)
+                    .await
+                    .map_err(|e| classify_anyhow_error("ldap", e))
+            }
+            "modify" | "update" => {
+                let dn = resolve_target_dn(ldap_cfg, ctx, &operation)?;
+                let mods = resolve_modify_operations(step, ldap_cfg, ctx)?;
+                let pool = ctx
+                    .pools()
+                    .get_ldap_pool(&parsed_url, &settings)
+                    .await
+                    .map_err(|e| classify_anyhow_error("ldap", e))?;
+                let start = Instant::now();
+                execute_ldap_modify(&pool, &dn, mods, settings.timeout, start, &operation)
+                    .await
+                    .map_err(|e| classify_anyhow_error("ldap", e))
+            }
+            "delete" => {
+                let dn = resolve_target_dn(ldap_cfg, ctx, &operation)?;
+                let pool = ctx
+                    .pools()
+                    .get_ldap_pool(&parsed_url, &settings)
+                    .await
+                    .map_err(|e| classify_anyhow_error("ldap", e))?;
+                let start = Instant::now();
+                execute_ldap_delete(&pool, &dn, settings.timeout, start)
+                    .await
+                    .map_err(|e| classify_anyhow_error("ldap", e))
             }
             "authenticate" | "bind" => {
                 let password = ldap_cfg
@@ -249,6 +285,8 @@ impl ProtocolExecutor for LdapExecutor {
                         &lookup_attrs,
                         None,
                         settings.timeout,
+                        Some(2),
+                        DEFAULT_MAX_BYTES,
                     )
                     .await
                     .map_err(|e| classify_anyhow_error("ldap", e))?;
@@ -307,6 +345,7 @@ impl ProtocolExecutor for LdapExecutor {
                                 &matched_dn,
                             ));
                         }
+                        Err(SearchOutcome::Config(err)) => return Err(err),
                         Err(SearchOutcome::Transport(err)) => {
                             return Err(classify_anyhow_error("ldap", err));
                         }
@@ -339,6 +378,11 @@ impl ProtocolExecutor for LdapExecutor {
                     "ok": true,
                     "result_code": 0,
                     "endpoint": settings.endpoint,
+                    "rows_affected": 0,
+                    "row_count": 0,
+                    "rows": [],
+                    "entries": [],
+                    "count": 0,
                 });
                 let body_text = serde_json::to_string(&body_json).ok();
                 Ok(ProtocolResponse {
@@ -377,21 +421,47 @@ fn execute_noop(
         .map(|s| ctx.interpolate(s))
         .unwrap_or_default();
 
+    let target_dn = ldap_cfg
+        .and_then(|l| l.dn.as_deref().or(l.user_dn.as_deref()))
+        .map(|s| ctx.interpolate(s))
+        .unwrap_or_default();
+
     let body_json = match operation {
         "authenticate" | "bind" => json!({
             "authenticated": true,
             "result_code": 0,
             "noop": true,
             "user_dn": if user_dn.is_empty() { filter } else { user_dn },
+            "row_count": 0,
+            "rows": [],
+        }),
+        "add" | "create" | "modify" | "update" | "delete" => json!({
+            "ok": true,
+            "operation": operation,
+            "dn": target_dn,
+            "result_code": 0,
+            "rows_affected": 1,
+            "row_count": 0,
+            "rows": [],
+            "entries": [],
+            "count": 0,
+            "noop": true,
         }),
         "ping" | "noop" => json!({
             "ok": true,
             "result_code": 0,
+            "rows_affected": 0,
+            "row_count": 0,
+            "rows": [],
+            "entries": [],
+            "count": 0,
             "noop": true,
         }),
         _ => json!({
             "entries": [],
             "count": 0,
+            "rows": [],
+            "row_count": 0,
             "result_code": 0,
             "noop": true,
             "base_dn": base_dn,
@@ -633,9 +703,12 @@ enum SearchOutcome {
         message: String,
         matched_dn: String,
     },
+    Config(ConnectorError),
     Transport(anyhow::Error),
 }
 
+#[allow(clippy::too_many_arguments)]
+#[hotpath::measure]
 async fn collect_search_entries(
     client: &mut LdapClient,
     base_dn: &str,
@@ -644,6 +717,8 @@ async fn collect_search_entries(
     attrs: &[String],
     page_size: Option<NonZeroU16>,
     timeout: Duration,
+    max_entries: Option<usize>,
+    max_bytes: u64,
 ) -> std::result::Result<Vec<Value>, SearchOutcome> {
     let raw_filter = RawFilter(filter.to_string());
     let attrs_owned = attrs.to_vec();
@@ -662,6 +737,7 @@ async fn collect_search_entries(
     tokio::pin!(stream);
 
     let mut entries = Vec::new();
+    let mut total_bytes: u64 = 0;
     loop {
         let next_item = tokio::time::timeout(timeout, stream.next())
             .await
@@ -673,9 +749,29 @@ async fn collect_search_entries(
             })?;
         match next_item {
             Some(Ok(record)) => {
+                if let Some(cap) = max_entries
+                    && entries.len() >= cap
+                {
+                    return Err(SearchOutcome::Config(ConnectorError::config(format!(
+                        "LDAP search exceeded max_entries ({cap})"
+                    ))));
+                }
                 let entry_json = record.to_record::<Value>().map_err(|e| {
                     SearchOutcome::Transport(anyhow!("Failed to decode LDAP entry: {}", e))
                 })?;
+                let encoded_len = serde_json::to_vec(&entry_json)
+                    .map_err(|e| {
+                        SearchOutcome::Config(ConnectorError::config(format!(
+                            "Failed to measure LDAP entry size: {e}"
+                        )))
+                    })?
+                    .len() as u64;
+                total_bytes = total_bytes.saturating_add(encoded_len);
+                if total_bytes > max_bytes {
+                    return Err(SearchOutcome::Config(ConnectorError::config(format!(
+                        "LDAP search exceeded max_bytes ({max_bytes})"
+                    ))));
+                }
                 entries.push(entry_json);
             }
             Some(Err(err)) => return Err(classify_search_error(err)),
@@ -690,6 +786,7 @@ async fn collect_search_entries(
 /// whenever the caller is executing on a `current_thread` Tokio runtime (e.g., Actix workers).
 /// This prevents `simple_ldap::stream::StreamDropWrapper::drop`'s `block_in_place` panic if
 /// the search stream is dropped mid-flight on timeout, cancellation, or error.
+#[allow(clippy::too_many_arguments)]
 async fn collect_search_entries_pooled(
     pool: &Pool,
     base_dn: &str,
@@ -698,6 +795,8 @@ async fn collect_search_entries_pooled(
     attrs: &[String],
     page_size: Option<NonZeroU16>,
     timeout: Duration,
+    max_entries: Option<usize>,
+    max_bytes: u64,
 ) -> Result<std::result::Result<Vec<Value>, SearchOutcome>> {
     let on_multi_thread = tokio::runtime::Handle::try_current()
         .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
@@ -711,6 +810,8 @@ async fn collect_search_entries_pooled(
             attrs,
             page_size,
             timeout,
+            max_entries,
+            max_bytes,
         )
         .await);
     }
@@ -730,6 +831,8 @@ async fn collect_search_entries_pooled(
                 &attrs,
                 page_size,
                 timeout,
+                max_entries,
+                max_bytes,
             )
             .await)
         })
@@ -748,6 +851,8 @@ fn run_search_outcome(
             let body_json = json!({
                 "entries": entries,
                 "count": count,
+                "rows": entries,
+                "row_count": count,
                 "result_code": 0,
             });
             let body_text = serde_json::to_string(&body_json).ok();
@@ -769,6 +874,7 @@ fn run_search_outcome(
             let latency_ms = start.elapsed().as_millis() as u64;
             Ok(ldap_error_response(code, latency_ms, &message, &matched_dn))
         }
+        Err(SearchOutcome::Config(err)) => Err(anyhow::Error::new(err)),
         Err(SearchOutcome::Transport(err)) => Err(err),
     }
 }
@@ -784,6 +890,146 @@ fn classify_search_error(err: SimpleLdapError) -> SearchOutcome {
     }
 }
 
+async fn run_on_multi_thread<F, Fut, T>(label: &'static str, op: F) -> Result<T>
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<T>> + Send + 'static,
+    T: Send + 'static,
+{
+    let on_multi_thread = tokio::runtime::Handle::try_current()
+        .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
+    if on_multi_thread {
+        op().await
+    } else {
+        crate::engine::manager::multi_thread_runtime_handle()
+            .spawn(op())
+            .await
+            .map_err(|e| anyhow!("LDAP {label} worker task panicked: {e}"))?
+    }
+}
+
+#[hotpath::measure]
+async fn execute_ldap_add(
+    pool: &Pool,
+    dn: &str,
+    attrs: Vec<(String, HashSet<String>)>,
+    timeout: Duration,
+    start: Instant,
+    operation: &str,
+) -> Result<ProtocolResponse> {
+    let pool_cloned = pool.clone();
+    let dn_owned = dn.to_string();
+    let res = run_on_multi_thread("add", move || async move {
+        let client = borrow_pooled_client(&pool_cloned, timeout).await?;
+        #[allow(deprecated)]
+        let mut ldap = client.get_inner();
+        let pairs: Vec<(String, HashSet<String>)> = attrs;
+        let out = tokio::time::timeout(timeout, ldap.add(&dn_owned, pairs))
+            .await
+            .map_err(|_| anyhow!("LDAP add timed out after {:?}", timeout))?;
+        Ok(out)
+    })
+    .await?;
+
+    handle_write_result(res, start, operation, dn)
+}
+
+#[hotpath::measure]
+async fn execute_ldap_modify(
+    pool: &Pool,
+    dn: &str,
+    mods: Vec<Mod<String>>,
+    timeout: Duration,
+    start: Instant,
+    operation: &str,
+) -> Result<ProtocolResponse> {
+    let pool_cloned = pool.clone();
+    let dn_owned = dn.to_string();
+    let res = run_on_multi_thread("modify", move || async move {
+        let client = borrow_pooled_client(&pool_cloned, timeout).await?;
+        #[allow(deprecated)]
+        let mut ldap = client.get_inner();
+        let out = tokio::time::timeout(timeout, ldap.modify(&dn_owned, mods))
+            .await
+            .map_err(|_| anyhow!("LDAP modify timed out after {:?}", timeout))?;
+        Ok(out)
+    })
+    .await?;
+
+    handle_write_result(res, start, operation, dn)
+}
+
+#[hotpath::measure]
+async fn execute_ldap_delete(
+    pool: &Pool,
+    dn: &str,
+    timeout: Duration,
+    start: Instant,
+) -> Result<ProtocolResponse> {
+    let pool_cloned = pool.clone();
+    let dn_owned = dn.to_string();
+    let res = run_on_multi_thread("delete", move || async move {
+        let client = borrow_pooled_client(&pool_cloned, timeout).await?;
+        #[allow(deprecated)]
+        let mut ldap = client.get_inner();
+        let out = tokio::time::timeout(timeout, ldap.delete(&dn_owned))
+            .await
+            .map_err(|_| anyhow!("LDAP delete timed out after {:?}", timeout))?;
+        Ok(out)
+    })
+    .await?;
+
+    handle_write_result(res, start, "delete", dn)
+}
+
+fn handle_write_result(
+    res: std::result::Result<simple_ldap::ldap3::LdapResult, LdapError>,
+    start: Instant,
+    operation: &str,
+    dn: &str,
+) -> Result<ProtocolResponse> {
+    let latency_ms = start.elapsed().as_millis() as u64;
+    match res {
+        Ok(ldap_res) if ldap_res.rc == 0 => {
+            let body_json = json!({
+                "ok": true,
+                "operation": operation,
+                "dn": dn,
+                "result_code": 0,
+                "rows_affected": 1,
+                "row_count": 0,
+                "rows": [],
+                "entries": [],
+                "count": 0,
+            });
+            let body_text = serde_json::to_string(&body_json).ok();
+            Ok(ProtocolResponse {
+                status_code: 0,
+                latency_ms,
+                headers: HashMap::new(),
+                body_json: Some(body_json),
+                body_text,
+                meta: serde_json::Value::Null,
+                body_bytes: None,
+            })
+        }
+        Ok(ldap_res) => Ok(ldap_error_response(
+            ldap_res.rc as u16,
+            latency_ms,
+            &ldap_res.text,
+            &ldap_res.matched,
+        )),
+        Err(LdapError::LdapResult { result }) => Ok(ldap_error_response(
+            result.rc as u16,
+            latency_ms,
+            &result.text,
+            &result.matched,
+        )),
+        Err(err) => Err(anyhow!("LDAP {operation} error: {err}")),
+    }
+}
+
+#[hotpath::measure]
 async fn authenticate_isolated(
     url: Url,
     user_dn: String,
@@ -845,6 +1091,11 @@ fn auth_failure_response(
         "user_dn": user_dn,
         "result_code": code,
         "message": message,
+        "rows_affected": 0,
+        "row_count": 0,
+        "rows": [],
+        "entries": [],
+        "count": 0,
     });
     ProtocolResponse {
         status_code: code,
@@ -864,9 +1115,15 @@ fn ldap_error_response(
     matched_dn: &str,
 ) -> ProtocolResponse {
     let body_json = json!({
+        "ok": false,
         "result_code": code,
         "message": message,
         "matched_dn": matched_dn,
+        "rows_affected": 0,
+        "row_count": 0,
+        "rows": [],
+        "entries": [],
+        "count": 0,
     });
     ProtocolResponse {
         status_code: code,
@@ -962,6 +1219,478 @@ fn resolve_filter(
         .unwrap_or_else(|| default_filter.to_string())
 }
 
+fn validate_max_bytes(value: u64) -> ConnectorResult<u64> {
+    if value == 0 || value > MAX_ALLOWED_BYTES {
+        return Err(ConnectorError::config(format!(
+            "LDAP max_bytes must be between 1 and {MAX_ALLOWED_BYTES}, got {value}"
+        )));
+    }
+    Ok(value)
+}
+
+fn resolve_guardrails(
+    ldap_cfg: Option<&LdapStepConfig>,
+    defaults: Option<&LdapDefaults>,
+) -> ConnectorResult<(Option<usize>, u64)> {
+    let max_entries = ldap_cfg
+        .and_then(|l| l.max_entries)
+        .or_else(|| defaults.and_then(|d| d.max_entries));
+    if max_entries == Some(0) {
+        return Err(ConnectorError::config(
+            "LDAP max_entries must be at least 1",
+        ));
+    }
+    let max_bytes = validate_max_bytes(
+        ldap_cfg
+            .and_then(|l| l.max_bytes)
+            .or_else(|| defaults.and_then(|d| d.max_bytes))
+            .unwrap_or(DEFAULT_MAX_BYTES),
+    )?;
+    Ok((max_entries, max_bytes))
+}
+
+fn resolve_target_dn(
+    ldap_cfg: Option<&LdapStepConfig>,
+    ctx: &VuContext,
+    operation: &str,
+) -> ConnectorResult<String> {
+    let raw = ldap_cfg
+        .and_then(|l| l.dn.as_deref().or(l.user_dn.as_deref()))
+        .map(|s| ctx.interpolate(s))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ConnectorError::config(format!("LDAP '{operation}' operation requires 'ldap.dn'"))
+        })?;
+    Ok(raw)
+}
+
+fn resolve_search_attributes(
+    ldap_cfg: Option<&LdapStepConfig>,
+    ctx: &VuContext,
+) -> ConnectorResult<Vec<String>> {
+    match ldap_cfg.and_then(|l| l.attributes.as_ref()) {
+        None => Ok(Vec::new()),
+        Some(LdapAttributes::List(list)) => Ok(list.iter().map(|a| ctx.interpolate(a)).collect()),
+        Some(LdapAttributes::Map(_)) => Err(ConnectorError::config(
+            "LDAP 'search' expects 'ldap.attributes' as a list of attribute names, not a map",
+        )),
+    }
+}
+
+fn yaml_scalar_to_ldap_string(val: &serde_yaml::Value, ctx: &VuContext) -> ConnectorResult<String> {
+    match val {
+        serde_yaml::Value::String(s) => Ok(ctx.interpolate(s)),
+        serde_yaml::Value::Number(n) => Ok(n.to_string()),
+        serde_yaml::Value::Bool(b) => Ok(b.to_string()),
+        serde_yaml::Value::Null => Err(ConnectorError::config(
+            "LDAP attribute values cannot be null",
+        )),
+        other => Err(ConnectorError::config(format!(
+            "Unsupported LDAP attribute value type: {other:?}"
+        ))),
+    }
+}
+
+fn yaml_value_to_hashset(
+    val: &serde_yaml::Value,
+    ctx: &VuContext,
+) -> ConnectorResult<HashSet<String>> {
+    match val {
+        serde_yaml::Value::Sequence(items) => {
+            let mut set = HashSet::with_capacity(items.len());
+            for item in items {
+                set.insert(yaml_scalar_to_ldap_string(item, ctx)?);
+            }
+            Ok(set)
+        }
+        scalar => {
+            let mut set = HashSet::with_capacity(1);
+            set.insert(yaml_scalar_to_ldap_string(scalar, ctx)?);
+            Ok(set)
+        }
+    }
+}
+
+fn resolve_add_attributes(
+    step: &Step,
+    ldap_cfg: Option<&LdapStepConfig>,
+    ctx: &VuContext,
+) -> ConnectorResult<Vec<(String, HashSet<String>)>> {
+    let map: HashMap<String, serde_yaml::Value> = if let Some(entry) =
+        ldap_cfg.and_then(|l| l.entry.as_ref())
+    {
+        entry.clone()
+    } else if let Some(LdapAttributes::Map(attrs)) = ldap_cfg.and_then(|l| l.attributes.as_ref()) {
+        attrs.clone()
+    } else if let Some(serde_yaml::Value::Mapping(m)) = &step.body {
+        let mut out = HashMap::with_capacity(m.len());
+        for (k, v) in m {
+            let key = k
+                .as_str()
+                .ok_or_else(|| ConnectorError::config("LDAP body keys must be strings"))?
+                .to_string();
+            out.insert(key, v.clone());
+        }
+        out
+    } else {
+        return Err(ConnectorError::config(
+            "LDAP 'add'/'create' requires 'ldap.entry', 'ldap.attributes' map, or 'body' map",
+        ));
+    };
+
+    if map.is_empty() {
+        return Err(ConnectorError::config(
+            "LDAP 'add'/'create' requires at least one attribute",
+        ));
+    }
+
+    let mut keys: Vec<&String> = map.keys().collect();
+    keys.sort();
+    let mut pairs = Vec::with_capacity(keys.len());
+    for raw_key in keys {
+        let attr_name = ctx.interpolate(raw_key).trim().to_string();
+        if attr_name.is_empty() {
+            return Err(ConnectorError::config(
+                "LDAP attribute name must not be empty",
+            ));
+        }
+        let values = yaml_value_to_hashset(&map[raw_key], ctx)?;
+        if values.is_empty() {
+            return Err(ConnectorError::config(format!(
+                "LDAP 'add' attribute '{attr_name}' must have at least one value"
+            )));
+        }
+        pairs.push((attr_name, values));
+    }
+    Ok(pairs)
+}
+
+fn resolve_modify_operations(
+    step: &Step,
+    ldap_cfg: Option<&LdapStepConfig>,
+    ctx: &VuContext,
+) -> ConnectorResult<Vec<Mod<String>>> {
+    if let Some(mods) = ldap_cfg.and_then(|l| l.modifications.as_ref()) {
+        if mods.is_empty() {
+            return Err(ConnectorError::config(
+                "LDAP 'modify'/'update' requires non-empty 'ldap.modifications'",
+            ));
+        }
+        return mods
+            .iter()
+            .map(|m| build_ldap_mod(m, ctx))
+            .collect::<ConnectorResult<Vec<_>>>();
+    }
+
+    if let Some(entry) = ldap_cfg.and_then(|l| l.entry.as_ref()) {
+        return map_to_replace_mods(entry, ctx);
+    }
+    if let Some(LdapAttributes::Map(attrs)) = ldap_cfg.and_then(|l| l.attributes.as_ref()) {
+        return map_to_replace_mods(attrs, ctx);
+    }
+    if let Some(serde_yaml::Value::Mapping(m)) = &step.body {
+        let mut map = HashMap::with_capacity(m.len());
+        for (k, v) in m {
+            let key = k
+                .as_str()
+                .ok_or_else(|| ConnectorError::config("LDAP body keys must be strings"))?
+                .to_string();
+            map.insert(key, v.clone());
+        }
+        return map_to_replace_mods(&map, ctx);
+    }
+
+    Err(ConnectorError::config(
+        "LDAP 'modify'/'update' requires 'ldap.modifications', 'ldap.entry', 'ldap.attributes' map, or 'body' map",
+    ))
+}
+
+fn map_to_replace_mods(
+    map: &HashMap<String, serde_yaml::Value>,
+    ctx: &VuContext,
+) -> ConnectorResult<Vec<Mod<String>>> {
+    if map.is_empty() {
+        return Err(ConnectorError::config(
+            "LDAP 'modify'/'update' requires at least one attribute",
+        ));
+    }
+    let mut keys: Vec<&String> = map.keys().collect();
+    keys.sort();
+    let mut mods = Vec::with_capacity(keys.len());
+    for raw_key in keys {
+        let attr_name = ctx.interpolate(raw_key).trim().to_string();
+        if attr_name.is_empty() {
+            return Err(ConnectorError::config(
+                "LDAP modification attribute name must not be empty",
+            ));
+        }
+        let values = yaml_value_to_hashset(&map[raw_key], ctx)?;
+        mods.push(Mod::Replace(attr_name, values));
+    }
+    Ok(mods)
+}
+
+fn build_ldap_mod(m: &LdapModification, ctx: &VuContext) -> ConnectorResult<Mod<String>> {
+    let attr = ctx.interpolate(&m.attribute).trim().to_string();
+    if attr.is_empty() {
+        return Err(ConnectorError::config(
+            "LDAP modification 'attribute' must not be empty",
+        ));
+    }
+    let op = ctx.interpolate(&m.op).trim().to_ascii_lowercase();
+    let mut set = HashSet::new();
+    if let Some(v) = &m.value {
+        for s in yaml_value_to_hashset(v, ctx)? {
+            set.insert(s);
+        }
+    }
+    if let Some(vals) = &m.values {
+        for v in vals {
+            set.insert(yaml_scalar_to_ldap_string(v, ctx)?);
+        }
+    }
+
+    match op.as_str() {
+        "add" => {
+            if set.is_empty() {
+                return Err(ConnectorError::config(format!(
+                    "LDAP modify 'add' for attribute '{attr}' requires 'value' or 'values'"
+                )));
+            }
+            Ok(Mod::Add(attr, set))
+        }
+        "replace" => Ok(Mod::Replace(attr, set)),
+        "delete" => Ok(Mod::Delete(attr, set)),
+        "increment" => {
+            if set.len() != 1 {
+                return Err(ConnectorError::config(format!(
+                    "LDAP modify 'increment' for attribute '{attr}' requires exactly one integer 'value'"
+                )));
+            }
+            let val = set.into_iter().next().unwrap_or_default();
+            if val.trim().parse::<i64>().is_err() {
+                return Err(ConnectorError::config(format!(
+                    "LDAP modify 'increment' for attribute '{attr}' requires an integer value, got '{val}'"
+                )));
+            }
+            Ok(Mod::Increment(attr, val))
+        }
+        other => Err(ConnectorError::config(format!(
+            "Unsupported LDAP modification op '{other}': expected add, replace, delete, or increment"
+        ))),
+    }
+}
+
+/// Streams an LDAP search query into NDJSON lines for `source: ldap` `data_sources`.
+#[allow(clippy::too_many_arguments)]
+#[hotpath::measure]
+pub async fn stream_ldap_search_to_ndjson<W: Write>(
+    pm: &PoolManager,
+    env: &str,
+    connection: &str,
+    base_dn_override: Option<&str>,
+    scope_override: Option<&str>,
+    filter_override: Option<&str>,
+    attributes_override: Option<&[String]>,
+    page_size: Option<u16>,
+    max_bytes: Option<u64>,
+    max_rows: Option<usize>,
+    auth_profile_override: Option<&str>,
+    tls_profile_override: Option<&str>,
+    defaults: Option<&LdapDefaults>,
+    writer: &mut W,
+) -> ConnectorResult<(u64, u64)> {
+    let mut synthetic = Step {
+        name: "data_source.ldap".to_string(),
+        protocol: Some("ldap".to_string()),
+        connection: Some(connection.to_string()),
+        auth_profile: auth_profile_override.map(str::to_string),
+        tls_profile: tls_profile_override.map(str::to_string),
+        ldap: Some(LdapStepConfig {
+            operation: Some("search".to_string()),
+            base_dn: base_dn_override.map(str::to_string),
+            scope: scope_override.map(str::to_string),
+            filter: filter_override.map(str::to_string),
+            attributes: attributes_override.map(|a| LdapAttributes::List(a.to_vec())),
+            page_size,
+            max_entries: max_rows,
+            max_bytes,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    if !crate::engine::pool::looks_like_profile_name(connection) {
+        synthetic.connection = None;
+        synthetic.endpoint = Some(connection.to_string());
+    }
+
+    let mut ctx = VuContext::new("data_source".to_string(), 0);
+    ctx.env = env.to_string();
+    ctx.ldap_defaults = defaults.cloned();
+    ctx.pool_manager = Some(std::sync::Arc::new(PoolManager::new(
+        pm.scope,
+        pm.env.clone(),
+        std::sync::Arc::clone(&pm.registry),
+    )));
+    // Use the caller's PoolManager for profile/pool resolution.
+    let settings = {
+        let mut temp_ctx = VuContext::new("data_source".to_string(), 0);
+        temp_ctx.env = env.to_string();
+        temp_ctx.ldap_defaults = defaults.cloned();
+        // Resolve profiles via caller PoolManager
+        let eff = pm
+            .resolve_step_profiles(&synthetic, &temp_ctx.profile_defaults)
+            .map_err(|e| classify_anyhow_error("ldap", e))?;
+        let mut s = resolve_ldap_settings_base(&synthetic, &temp_ctx, true)
+            .map_err(|e| classify_anyhow_error("ldap", e))?;
+        if let Some(conn) = &eff.connection {
+            if synthetic.endpoint.is_none()
+                && let Some(ep) = conn.spec.endpoint.as_deref()
+            {
+                s.endpoint = pm
+                    .resolver
+                    .resolve_str(ep)
+                    .await
+                    .map_err(|e| classify_anyhow_error("ldap", e))?;
+            }
+            if let Some(bdn) = conn.spec.bind_dn.as_deref()
+                && s.bind_dn.is_empty()
+            {
+                s.bind_dn = pm
+                    .resolver
+                    .resolve_str(bdn)
+                    .await
+                    .map_err(|e| classify_anyhow_error("ldap", e))?;
+            }
+            if s.base_dn.is_none()
+                && let Some(base) = conn.spec.base_dn.as_deref()
+            {
+                s.base_dn = Some(
+                    pm.resolver
+                        .resolve_str(base)
+                        .await
+                        .map_err(|e| classify_anyhow_error("ldap", e))?,
+                );
+            }
+            if let Some(max_c) = conn.spec.pool.as_ref().and_then(|p| p.max_connections) {
+                s.pool_size = max_c.max(1) as usize;
+            }
+            if let Some(to) = conn.spec.timeout.as_deref().and_then(parse_duration) {
+                s.timeout = to;
+            }
+        }
+        if let Some(auth_src) = &eff.auth {
+            match pm
+                .resolver
+                .resolve_auth(auth_src.spec())
+                .await
+                .map_err(|e| classify_anyhow_error("ldap", e))?
+            {
+                crate::profiles::AuthProfile::Credentials { username, password }
+                | crate::profiles::AuthProfile::Basic { username, password } => {
+                    if s.bind_dn.is_empty() {
+                        s.bind_dn = username;
+                    }
+                    if s.bind_password.is_empty() {
+                        s.bind_password = password;
+                    }
+                }
+                _ => {
+                    return Err(ConnectorError::config(
+                        "LDAP data_source requires 'credentials' or 'basic' auth profile",
+                    ));
+                }
+            }
+        }
+        if let Some(tls_prof) = &eff.tls {
+            let mut tls = tls_prof
+                .spec
+                .load_resolved_material(&pm.resolver)
+                .await
+                .map_err(|e| classify_anyhow_error("ldap", e))?;
+            if tls_prof.spec.insecure_skip_verify.is_none() {
+                tls.insecure_skip_verify = s.tls.insecure_skip_verify;
+            }
+            if tls_prof.spec.starttls.is_none() {
+                tls.starttls = s.tls.starttls;
+            }
+            s.tls = tls;
+        }
+        s
+    };
+
+    if settings.endpoint.trim().is_empty() {
+        return Err(ConnectorError::config(
+            "LDAP data_source requires 'connection' endpoint/profile or 'config.ldap.endpoint'",
+        ));
+    }
+
+    let parsed_url = build_ldap_url(&settings.endpoint, settings.base_dn.as_deref())
+        .map_err(|e| ConnectorError::config(e.to_string()))?;
+    let ldap_cfg = synthetic.ldap.as_ref();
+    let base_dn = resolve_base_dn(ldap_cfg, &settings, &parsed_url, &ctx)
+        .map_err(|e| ConnectorError::config(e.to_string()))?;
+    let scope = parse_scope(ldap_cfg.and_then(|l| l.scope.as_deref()), &ctx)
+        .map_err(|e| ConnectorError::config(e.to_string()))?;
+    let filter = resolve_filter(&synthetic, ldap_cfg, &ctx, "(objectClass=*)");
+    let attrs = resolve_search_attributes(ldap_cfg, &ctx)?;
+    let (resolved_max_entries, resolved_max_bytes) = resolve_guardrails(ldap_cfg, defaults)?;
+    let page_sz = page_size.and_then(NonZeroU16::new);
+
+    let pool = pm
+        .get_ldap_pool(&parsed_url, &settings)
+        .await
+        .map_err(|e| classify_anyhow_error("ldap", e))?;
+    let outcome = collect_search_entries_pooled(
+        &pool,
+        &base_dn,
+        scope,
+        &filter,
+        &attrs,
+        page_sz,
+        settings.timeout,
+        resolved_max_entries,
+        resolved_max_bytes,
+    )
+    .await
+    .map_err(|e| classify_anyhow_error("ldap", e))?;
+
+    let entries = match outcome {
+        Ok(list) => list,
+        Err(SearchOutcome::LdapError { code, message, .. }) => {
+            return Err(ConnectorError::protocol(
+                "ldap",
+                Some(code),
+                format!("LDAP data_source search failed (rc={code}): {message}"),
+            ));
+        }
+        Err(SearchOutcome::Config(err)) => return Err(err),
+        Err(SearchOutcome::Transport(err)) => return Err(classify_anyhow_error("ldap", err)),
+    };
+
+    let mut rows_written: u64 = 0;
+    let mut bytes_written: u64 = 0;
+    for entry in &entries {
+        let line = serde_json::to_vec(entry).map_err(|e| {
+            ConnectorError::config(format!("Failed to serialize LDAP data_source entry: {e}"))
+        })?;
+        writer
+            .write_all(&line)
+            .and_then(|_| writer.write_all(b"\n"))
+            .map_err(|e| {
+                ConnectorError::transport(
+                    "ldap",
+                    format!("Failed to write LDAP NDJSON row: {e}"),
+                    Some(anyhow!(e)),
+                )
+            })?;
+        rows_written += 1;
+        bytes_written = bytes_written.saturating_add(line.len() as u64 + 1);
+    }
+    Ok((rows_written, bytes_written))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1053,23 +1782,90 @@ ldap:
             Some("true")
         );
 
-        let write_step: Step = serde_yaml::from_str(
+        let write_noop_step: Step = serde_yaml::from_str(
             r#"
-name: ldap_add
+name: ldap_add_noop
 protocol: ldap
 endpoint: ldap://noop
 ldap:
   operation: add
+  dn: "uid=alice,dc=example,dc=com"
+"#,
+        )
+        .unwrap();
+        let write_noop_resp = LdapExecutor
+            .execute(&write_noop_step, &mut ctx)
+            .await
+            .unwrap();
+        assert_eq!(write_noop_resp.status_code, 0);
+        assert_eq!(
+            write_noop_resp.extract("json.rows_affected").as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            write_noop_resp.extract("json.noop").as_deref(),
+            Some("true")
+        );
+
+        let missing_dn_step: Step = serde_yaml::from_str(
+            r#"
+name: ldap_add_missing_dn
+protocol: ldap
+endpoint: ldap://localhost:389
+ldap:
+  operation: add
+  entry:
+    cn: "Alice"
 "#,
         )
         .unwrap();
         let err = LdapExecutor
-            .execute(&write_step, &mut ctx)
+            .execute(&missing_dn_step, &mut ctx)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("requires 'ldap.dn'"), "{err}");
+
+        let missing_attrs_step: Step = serde_yaml::from_str(
+            r#"
+name: ldap_add_missing_attrs
+protocol: ldap
+endpoint: ldap://localhost:389
+ldap:
+  operation: create
+  dn: "uid=alice,dc=example,dc=com"
+"#,
+        )
+        .unwrap();
+        let err = LdapExecutor
+            .execute(&missing_attrs_step, &mut ctx)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("requires 'ldap.entry'"), "{err}");
+
+        let bad_mod_op_step: Step = serde_yaml::from_str(
+            r#"
+name: ldap_bad_mod_op
+protocol: ldap
+endpoint: ldap://localhost:389
+ldap:
+  operation: modify
+  dn: "uid=alice,dc=example,dc=com"
+  modifications:
+    - op: upsert
+      attribute: mail
+      value: "a@b.com"
+"#,
+        )
+        .unwrap();
+        let mod_err = LdapExecutor
+            .execute(&bad_mod_op_step, &mut ctx)
             .await
             .unwrap_err();
         assert!(
-            err.to_string()
-                .contains("LDAP write operation 'add' is not yet implemented")
+            mod_err
+                .to_string()
+                .contains("Unsupported LDAP modification op"),
+            "{mod_err}"
         );
 
         let bad_scope_step: Step = serde_yaml::from_str(

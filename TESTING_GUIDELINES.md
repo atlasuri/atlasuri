@@ -152,3 +152,24 @@ Use direct `run_test` for a temporary investigation. Save and run a managed test
 2. Move the user story ID into `story_ref` and add the scenario description.
 3. Verify that the original test case versions and run IDs remain accessible.
 4. Use the new namespace in future runs and record the old namespace for historical lookup.
+
+---
+
+## 5. Protocol Implementation & Testing Mitigations (Item 67 Lessons)
+
+Lessons captured from implementing write/mutation support across LDAP (`67A`), PostgreSQL (`67B`), and Cassandra (`67C`):
+
+### 5.1 Schema & Cross-Layer Wiring Checklist (Mitigate Parser/Worker Churn)
+- Adding a protocol config block spans a fixed wiring surface: `src/dsl/dsl_parser.rs`, `src/dsl/schema_check.rs`, `src/engine/state.rs`, `src/engine/context.rs`, `src/engine/compiler.rs`, `src/engine/worker.rs`, and `src/engine/probe.rs`.
+- Wire protocol aliases (`resolve_protocol_name`), `scrub_step_for_storage`, `validate_step_strict_variables`, `build_request_trace`, and `noop` probe exclusions in the same initial pass before writing integration tests.
+- Prefer `..Default::default()` in test `Step` struct literals so adding a new optional protocol field does not break unrelated test files.
+- Keep `serde_step_fields_do_not_drift_from_schema_checks` and `DSL_SPECIFICATION.md` in sync on every field or alias change.
+
+### 5.2 Unified Error Classification Across Connect and Query Paths
+- Driver session/pool builders (`sqlx`, `scylla::SessionBuilder`, `ldap3`) often surface authentication, TLS, or bad-config errors during connection establishment rather than query execution.
+- `classify_anyhow_error` in `src/engine/error.rs` MUST downcast or match driver connect/auth/TLS errors (`Authentication failed`, `bad credentials`, invalid certificates) to non-retryable `FailureClass::Business` (`auth` / `tls`), reserving `FailureClass::System` (`transport` / `timeout` / `rate_limited`) for transient infrastructure failures so circuit breakers do not trip on bad credentials or invalid queries.
+
+### 5.3 Mandatory Local Podman TLS Harnesses & Edge/Negative Matrix
+- Every protocol connector must ship an ephemeral Podman TLS launcher under `scripts/podman-*-tls.sh` with auto-generated CA, server, and client certificates.
+- Store generated certificates under `${REPO_ROOT}/target/tmp-*-certs` (never host `/tmp`, which is not mounted into macOS Podman VMs).
+- Every live protocol test suite must verify: untrusted/missing CA rejection, wrong-credential `FailureClass::Business` classification, typed round-trips preserving leading-zero strings (`"00123"`), Unicode, structured/JSON blob payloads, `max_rows`/`max_bytes` guardrails, and multi-VU concurrency isolation.

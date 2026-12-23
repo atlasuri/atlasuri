@@ -134,6 +134,10 @@ pub struct ExecutionConfig {
     pub cosmos: Option<crate::dsl::dsl_parser::CosmosDefaults>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub solr: Option<crate::dsl::dsl_parser::SolrDefaults>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub postgres: Option<crate::dsl::dsl_parser::PostgresDefaults>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cassandra: Option<crate::dsl::dsl_parser::CassandraDefaults>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

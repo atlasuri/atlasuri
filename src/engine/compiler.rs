@@ -121,12 +121,14 @@ impl Compiler {
                                     | "cosmos_nosql"
                                     | "solr"
                                     | "solrcloud"
+                                    | "ldap"
+                                    | "ldaps"
                             )
                         })
                 });
             if !has_finite_source {
                 bail!(
-                    "config.iterations 'until_eof' requires at least one finite data_sources entry ('csv', 'json', 'database', 'postgres', 'arrow_flight', 'flight_sql', 'cosmos', 'cosmos_nosql', 'solr', or 'solrcloud')"
+                    "config.iterations 'until_eof' requires at least one finite data_sources entry ('csv', 'json', 'database', 'postgres', 'arrow_flight', 'flight_sql', 'cosmos', 'cosmos_nosql', 'solr', 'solrcloud', 'ldap', or 'ldaps')"
                 );
             }
         }
@@ -341,6 +343,8 @@ impl Compiler {
         let arrow_flight = plan.config.as_ref().and_then(|c| c.arrow_flight.clone());
         let cosmos = plan.config.as_ref().and_then(|c| c.cosmos.clone());
         let solr = plan.config.as_ref().and_then(|c| c.solr.clone());
+        let postgres = plan.config.as_ref().and_then(|c| c.postgres.clone());
+        let cassandra = plan.config.as_ref().and_then(|c| c.cassandra.clone());
         let think_time = plan.config.as_ref().and_then(|c| c.think_time.clone());
         validate_think_time(think_time.as_deref(), "config.think_time")?;
 
@@ -367,6 +371,8 @@ impl Compiler {
             arrow_flight,
             cosmos,
             solr,
+            postgres,
+            cassandra,
         };
 
         // Check for duplicate step names first
@@ -1197,6 +1203,27 @@ pub fn validate_profile_references_with_vars(
                 );
             }
         }
+        if matches!(src_lower.as_deref(), Some("ldap" | "ldaps"))
+            && let Some(conn_raw) = ds.connection.as_deref()
+            && crate::engine::pool::looks_like_profile_name(conn_raw)
+        {
+            let conn = ensure_connection_exists(
+                registry,
+                env,
+                conn_raw,
+                &format!("data_sources.{}.connection", ds.name),
+                vars,
+                strict,
+            )?;
+            if conn.spec.protocol != crate::profiles::ConnectionProtocol::Ldap {
+                bail!(
+                    "data_sources.{}.connection '{}' uses protocol '{}', expected 'ldap'",
+                    ds.name,
+                    conn_raw,
+                    conn.spec.protocol.as_str()
+                );
+            }
+        }
     }
 
     for task in &plan.tasks {
@@ -1343,6 +1370,16 @@ pub fn scrub_plan_for_storage(plan: &ExecutionPlan, secret_values: &[String]) ->
         {
             *cs = "[REDACTED]".to_string();
         }
+    }
+    if let Some(pg) = &mut sanitized.config.postgres
+        && let Some(ep) = &mut pg.endpoint
+    {
+        *ep = redact_text_secrets(ep, secret_values);
+    }
+    if let Some(cql) = &mut sanitized.config.cassandra
+        && let Some(ep) = &mut cql.endpoint
+    {
+        *ep = redact_text_secrets(ep, secret_values);
     }
     for ds in &mut sanitized.data_sources {
         if let Some(conn) = &mut ds.connection {
@@ -1526,18 +1563,104 @@ fn scrub_step_for_storage(step: &mut crate::dsl::dsl_parser::Step, secret_values
             scrub_string_map_for_storage(extra, secret_values);
         }
     }
+    if let Some(pg) = &mut step.postgres {
+        if let Some(q) = &mut pg.query {
+            *q = redact_text_secrets(q, secret_values);
+        }
+        if let Some(params) = &mut pg.params {
+            for p in params.iter_mut() {
+                scrub_yaml_value_for_storage(p, secret_values);
+            }
+        }
+        if let Some(stmts) = &mut pg.statements {
+            for s in stmts.iter_mut() {
+                s.query = redact_text_secrets(&s.query, secret_values);
+                if let Some(params) = &mut s.params {
+                    for p in params.iter_mut() {
+                        scrub_yaml_value_for_storage(p, secret_values);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(cql) = &mut step.cassandra {
+        if let Some(q) = &mut cql.query {
+            *q = redact_text_secrets(q, secret_values);
+        }
+        if let Some(params) = &mut cql.params {
+            for p in params.iter_mut() {
+                scrub_yaml_value_for_storage(p, secret_values);
+            }
+        }
+        if let Some(stmts) = &mut cql.statements {
+            for s in stmts.iter_mut() {
+                s.query = redact_text_secrets(&s.query, secret_values);
+                if let Some(params) = &mut s.params {
+                    for p in params.iter_mut() {
+                        scrub_yaml_value_for_storage(p, secret_values);
+                    }
+                }
+            }
+        }
+    }
     if let Some(body) = &mut step.body {
         scrub_yaml_value_for_storage(body, secret_values);
     }
     if let Some(msg) = &mut step.message {
         scrub_yaml_value_for_storage(msg, secret_values);
     }
-    if let Some(ldap) = &mut step.ldap
-        && let Some(pw) = &mut ldap.password
-        && !pw.is_empty()
-        && !is_secret_reference(pw)
-    {
-        *pw = "[REDACTED]".to_string();
+    if let Some(ldap) = &mut step.ldap {
+        if let Some(pw) = &mut ldap.password
+            && !pw.is_empty()
+            && !is_secret_reference(pw)
+        {
+            *pw = "[REDACTED]".to_string();
+        }
+        if let Some(bpw) = &mut ldap.bind_password
+            && !bpw.is_empty()
+            && !is_secret_reference(bpw)
+        {
+            *bpw = "[REDACTED]".to_string();
+        }
+        if let Some(crate::dsl::dsl_parser::LdapAttributes::Map(attrs)) = &mut ldap.attributes {
+            for (k, v) in attrs.iter_mut() {
+                if crate::profiles::is_sensitive_key_name(k) {
+                    *v = serde_yaml::Value::String("[REDACTED]".to_string());
+                } else {
+                    scrub_yaml_value_for_storage(v, secret_values);
+                }
+            }
+        }
+        if let Some(entry) = &mut ldap.entry {
+            for (k, v) in entry.iter_mut() {
+                if crate::profiles::is_sensitive_key_name(k) {
+                    *v = serde_yaml::Value::String("[REDACTED]".to_string());
+                } else {
+                    scrub_yaml_value_for_storage(v, secret_values);
+                }
+            }
+        }
+        if let Some(mods) = &mut ldap.modifications {
+            for m in mods.iter_mut() {
+                if crate::profiles::is_sensitive_key_name(&m.attribute) {
+                    if m.value.is_some() {
+                        m.value = Some(serde_yaml::Value::String("[REDACTED]".to_string()));
+                    }
+                    if m.values.is_some() {
+                        m.values = Some(vec![serde_yaml::Value::String("[REDACTED]".to_string())]);
+                    }
+                } else {
+                    if let Some(v) = &mut m.value {
+                        scrub_yaml_value_for_storage(v, secret_values);
+                    }
+                    if let Some(vals) = &mut m.values {
+                        for v in vals.iter_mut() {
+                            scrub_yaml_value_for_storage(v, secret_values);
+                        }
+                    }
+                }
+            }
+        }
     }
     if let Some(flight) = &mut step.flight
         && let Some(ticket) = &mut flight.ticket
@@ -2017,6 +2140,8 @@ mod tests {
             flight: None,
             cosmos: None,
             solr: None,
+            postgres: None,
+            cassandra: None,
             connection: None,
             query: None,
             r#async: None,

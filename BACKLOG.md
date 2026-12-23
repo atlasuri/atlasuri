@@ -9,7 +9,7 @@
 - [45. Declarative Run-Level Error Budget / SLA (`config.sla`)](#45-declarative-run-level-error-budget-sla-configsla)
 - [48. Add `config.grpc.preserve_proto_field_names` Option for gRPC JSON Responses](#48-add-configgrpcpreserve_proto_field_names-option-for-grpc-json-responses)
 - [66. Accurate Circuit Breaker Status and VU Display](#66-accurate-circuit-breaker-status-and-vu-display)
-- [67. Full Write & Mutation Support for LDAP, PostgreSQL, and Cassandra](#67-full-write-mutation-support-for-ldap-postgresql-and-cassandra)
+- [67C. Full Write & Mutation Support for Cassandra](#67c-full-write-mutation-support-for-cassandra)
 
 ### Partially completed
 
@@ -26,6 +26,8 @@
 ### Completed
 
 - [59. Profiling with `hotpath-rs` + Prometheus/Grafana Dashboard — COMPLETED](#59-profiling-with-hotpath-rs--prometheusgrafana-dashboard--completed)
+- [67A. Full Write & Mutation Support for LDAP — COMPLETED](#67a-full-write-mutation-support-for-ldap--completed)
+- [67B. Full Write & Mutation Support for PostgreSQL — COMPLETED](#67b-full-write-mutation-support-for-postgresql--completed)
 
 - [1. Run-Level Wall-Clock Duration & Lifecycle Timestamps — COMPLETED](#1-run-level-wall-clock-duration-lifecycle-timestamps-completed)
 - [2. Per-Run Resource Utilization Stats (CPU, Memory, Network, Storage) — COMPLETED](#2-per-run-resource-utilization-stats-cpu-memory-network-storage-completed)
@@ -571,20 +573,43 @@ Update the Atlasuri Admin UI page titles, refresh controls, tabs, tables, health
   - Display **Executed Pass Rate** (`Passed Steps / Executed Steps * 100`) and **Run Completion** (`Executed VUs / Planned VUs * 100`) separately when the circuit breaker trips.
 - **Out of Scope (Deferred):** Auto-resetting (`HALF_OPEN` / `CLOSING` / `CLOSED`) breaker states, `GET /runs/:run_id/circuit-breaker-timeline` endpoint, and export/filter changes.
 
-### 67. Full Write & Mutation Support for LDAP, PostgreSQL, and Cassandra
-- **Goal:** Enable idiomatic write and state-setup workflows across LDAP, PostgreSQL, and Cassandra with connection pooling, `AuthProfile`, `TlsProfile`, automatic `trace_mode` secret/PII redaction, circuit-breaker classification (write failures treated identically to read failures), and `atlasuri validate --probe` support.
-- **Uniform Response Contract (Postgres, Cassandra, Cosmos, Solr, Arrow Flight):**
-  - Standardize `body_json` across all query/write stores: `{ "row_count": <n>, "rows_affected": <n?>, "applied": <bool?>, "rows": [ { "<field>": <value> } ] }` so `extract` (`response.body.rows[0].<field>`, `response.body.row_count`) and `validate` work identically everywhere.
-- **Idempotency, Locking & Failure Semantics:**
-  - Treat each write as independent; let the target database enforce row locks and overwrite rules (lock/conflict errors fail the step with the database error message).
-  - Add an idiomatic step-level `ignore_failure` (alias `ignore`, default `false`) flag so test cases can intentionally proceed when a write/update step fails while still recording the failure detail.
-- **LDAP Writes (`src/engine/ldap.rs`):**
-  - Implement `add`, `create`, `modify`, `update`, and `delete` operations alongside existing `search` and `bind`/`authenticate` using `PoolManager` (`simple-ldap`), `TlsProfile`/StartTLS, and `noop` mode.
-  - Map `ALREADY_EXISTS`, `NO_SUCH_OBJECT`, and `CONSTRAINT_VIOLATION` as `business` errors; map transport, pool, and server-busy errors as `system`.
-- **PostgreSQL Writes (`src/engine/protocol.rs`, `src/engine/pool.rs`):**
-  - Support `INSERT`, `UPDATE`, `DELETE`, `UPSERT`, `RETURNING *`, bound parameters, and optional transaction blocks over `PoolManager` (`PgPool`), returning both `rows_affected` and serialized `rows`.
-- **Cassandra Writes (`src/engine/protocol.rs`, `src/engine/pool.rs`):**
-  - Serialize typed CQL `rows` into `body_json` (not only `row_count`) and support `INSERT`, `UPDATE`, `DELETE`, `BATCH`, and lightweight transactions (`IF NOT EXISTS` / `IF`, exposing `applied`) with configurable consistency levels and prepared statements.
+### 67A. Full Write & Mutation Support for LDAP — COMPLETED
+- **Status:** **COMPLETED**
+- **Goal:** Enable core LDAP CRUD writes (`add`/`create`, `modify`/`update`, leaf `delete`) alongside `search`, `authenticate`/`bind`, and `ping` with `PoolManager` (`simple-ldap`), `AuthProfile`, `TlsProfile`/StartTLS, automatic `trace_mode` secret/PII redaction, `hotpath-rs` instrumentation, and `atlasuri validate --probe` support.
+- **Completed Implementation:**
+  - `LdapStepConfig` & `LdapDefaults` (`src/dsl/dsl_parser.rs`, `src/dsl/schema_check.rs`): added `dn`, `entry`, `LdapAttributes` (`List` | `Map`), `modifications` (`LdapModification` with `add`/`replace`/`delete`/`increment`), `max_entries` (`alias: max_rows`), and `max_bytes` (`10 MiB` default, `1..=1 GiB`), plus `DataSource` `base_dn`/`scope`/`filter`/`attributes`.
+  - `LdapExecutor` (`src/engine/ldap.rs`): implemented `add`/`create`, `modify`/`update`, leaf `delete`, `noop` write responses, uniform `rows`/`row_count`/`rows_affected` aliases alongside `entries`/`count`, `max_entries`/`max_bytes` guardrails, `stream_ldap_search_to_ndjson`, and `#[hotpath::measure]` instrumentation across hot paths (`PoolManager::get_ldap_pool`, `collect_search_entries`, `execute_ldap_add`, `execute_ldap_modify`, `execute_ldap_delete`, `authenticate_isolated`, `stream_ldap_search_to_ndjson`).
+  - `source: ldap` / `ldaps` streaming `data_sources` (`src/engine/data_source.rs`, `compiler.rs`, `probe.rs`, `pool.rs`, `manager.rs`) with `until_eof` support.
+  - Secret redaction (`compiler.rs`, `worker.rs`): scrubbed `password`, `bind_password`, `userPassword`, `unicodePwd`, and sensitive keys in stored plans, `StepRequestTrace`, and logs.
+- **Verification:**
+  - `cargo test --lib ldap`: 6/6 passed; `cargo check --all-targets --features hotpath-alloc` passed.
+  - `tests/ldap_write_test.rs`: 3/3 passed (6-layer schema, CRUD, uniform aliases, secret redaction, `68`/`51` circuit-breaker split, `expected_status`, `max_entries`, `source: ldap` `until_eof`, `--probe`).
+  - Live Podman OpenLDAP (`scripts/podman-openldap-tls.sh` + `tests/ldap_live_test.rs`): passed in 0.72s with auto-generated CA/server/client TLS certs (`ldaps://` + mTLS, `StartTLS`, full CRUD, password rotation, `68`/`65`/`32`/`66`/`49` negative cases, untrusted CA rejection, `max_entries` cap, multi-VU faker CRUD, and `source: ldap` cleanup).
+  - Docs & Cookbook synced: `DSL_SPECIFICATION.md` (§7.7), `COOKBOOK.md`, `docs/cookbook/06_multi_protocol_orchestration.md`, `cookbook/recipes/06_multi_protocol/14_ldap_crud_and_tls.yaml`.
+
+### 67B. Full Write & Mutation Support for PostgreSQL — COMPLETED
+- **Status:** **COMPLETED**
+- **Goal:** Enable idiomatic write and state-setup workflows for PostgreSQL with connection pooling, `AuthProfile`, `TlsProfile`, automatic `trace_mode` secret/PII redaction, circuit-breaker classification, `hotpath-rs` instrumentation, and `atlasuri validate --probe` support.
+- **Completed Implementation:**
+  - `PostgresStepConfig` & `PostgresDefaults` (`src/dsl/dsl_parser.rs`, `src/dsl/schema_check.rs`, `src/engine/state.rs`): added `operation` (`query`, `execute`, `transaction`, `ping`, `noop`), `query`, positional `params` (`$1, $2, ...`), `statements` (`PostgresStatement`), `transaction`, `max_rows`, and `max_bytes` (`10 MiB` default, `1..=1 GiB`).
+  - `PostgresExecutor` (`src/engine/postgres.rs`): implemented parameterized writes (`INSERT`/`UPDATE`/`DELETE`/`UPSERT`/`RETURNING`), atomic `BEGIN ... COMMIT` transaction blocks with automatic rollback on failure, native PostgreSQL type decoding (`BOOL`, `INT2`/`INT4`/`INT8`, `FLOAT4`/`FLOAT8`, `JSON`/`JSONB`, `UUID`, `TIMESTAMPTZ`/`TIMESTAMP`/`DATE`, `TEXT[]`/`INT4[]`/`INT8[]`), uniform `{ row_count, rows_affected, committed?, rows }` response shape, `postgres://noop`, and `#[hotpath::measure]` instrumentation.
+  - Error classification & redaction (`src/engine/error.rs`, `compiler.rs`, `worker.rs`, `probe.rs`): preserved `sqlx::Error` classification through `classify_anyhow_error` (`28*` auth / `23505` / `42*` -> `business`; pool timeout / IO / `08*` / `53*` / `40001` / `40P01` -> `system`), scrubbed `postgres.params` / `postgres.statements` / `postgres.query`, and skipped `postgres://noop` in `--probe`.
+- **Verification:**
+  - `cargo test --lib postgres`: 3/3 passed; `cargo check --all-targets --features hotpath-alloc` passed.
+  - `tests/postgres_write_test.rs`: 2/2 passed (schema, `noop`, secret scrubbing, `sqlx::Error` classification, and live Podman PostgreSQL 15 TLS + mTLS with auto-generated certs: `--probe`, untrusted-CA & wrong-auth negative checks, `INSERT RETURNING`, `UPSERT`, `UPDATE`, `DELETE`, atomic `transaction` commit & rollback, `23505` circuit-breaker isolation, `max_rows` cap, and 3-VU faker batch + cleanup).
+  - Docs & Cookbook synced: `DSL_SPECIFICATION.md` (§7.4), `COOKBOOK.md`, `docs/cookbook/06_multi_protocol_orchestration.md`, `cookbook/recipes/06_multi_protocol/15_postgres_writes_and_transactions.yaml`.
+
+### 67C. Full Write & Mutation Support for Cassandra
+- **Status:** **COMPLETED**
+- **Goal:** Enable idiomatic write and state-setup workflows for Cassandra with connection pooling, `AuthProfile`, `TlsProfile`, automatic `trace_mode` secret/PII redaction, circuit-breaker classification, and `atlasuri validate --probe` support.
+- **Completed Implementation:**
+  - Dedicated `src/engine/cassandra.rs` module with `CassandraDefaults`, `CassandraStepConfig`, `CassandraStatement`, `cql` protocol alias, and `#[hotpath::measure]` instrumentation across hot paths (`--features hotpath-alloc` verified).
+  - Typed CQL `rows` decoding (`cql_value_to_json`) into `body_json` (`{ "row_count": <n>, "rows_affected": <n>, "applied": <bool?>, "rows": [...] }`), preserving leading-zero strings (`"00123"`) and Unicode, plus LWT `[applied]` extraction (`IF NOT EXISTS` / `IF`).
+  - Prepared statement positional `?` parameter binding (`json_to_cql_value`) supporting primitives, collections, and JSON blobs (`text`/`blob`), `LOGGED`/`UNLOGGED`/`COUNTER` `BATCH` execution, configurable `consistency` & `serial_consistency`, `max_rows`/`max_bytes` guardrails, and `cassandra://noop` (`operation: noop`).
+  - Cosmos NoSQL-aligned error handling (`FailureClass::Business` for auth/syntax/invalid/max_rows vs `FailureClass::System` for timeouts/transport/overloaded), secret scrubbing in `compiler.rs` & `worker.rs`, and `validate --probe` support.
+- **Verification:**
+  - `tests/cassandra_write_test.rs`: 2/2 passed (offline schema/noop/redaction/error classification + live Podman Cassandra 5 TLS with auto-generated CA/JKS keystore: `--probe`, untrusted-CA/wrong-password negative checks, parameterized `INSERT`/`UPDATE`/`DELETE`, JSON `text` & `blob` columns, LWT `applied`, `LOGGED BATCH`, `max_rows` cap, invalid table, and 3-VU faker writes).
+  - Docs & Cookbook synced: `DSL_SPECIFICATION.md` (§7.4), `COOKBOOK.md`, `docs/cookbook/06_multi_protocol_orchestration.md`, `cookbook/recipes/06_multi_protocol/16_cassandra_writes_lwt_and_batch.yaml`.
 
 ### 68. Azure Cosmos DB NoSQL Protocol Connector (Read & Write)
 - **Status:** **COMPLETED**

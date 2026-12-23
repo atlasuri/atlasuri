@@ -153,6 +153,8 @@ fn make_http_step(name: &str, endpoint: &str, isolated_client: Option<bool>) -> 
         flight: None,
         cosmos: None,
         solr: None,
+        postgres: None,
+        cassandra: None,
         connection: None,
         query: None,
         r#async: None,

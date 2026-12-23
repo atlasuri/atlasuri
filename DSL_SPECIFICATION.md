@@ -905,11 +905,33 @@ scenario:
 Allows for direct verification or manipulation of database state.
 
 ```yaml
-protocol: database
+protocol: postgres
 connection: postgres://orders-db
-query: "SELECT status FROM orders WHERE id = '${$context.orderId}'"
+postgres:
+  operation: execute # query (default) | execute | transaction | ping | noop
+  query: "INSERT INTO orders (id, status) VALUES ($1, $2) RETURNING id, status"
+  params: ["${$context.orderId}", "PENDING"]
 ```
-For databases, the result set is typically made available under `response.rows` or `result.rows` for extraction or validation.
+
+*   **Uniform Response Shape:** `{ "row_count": <n>, "rows_affected": <n>, "committed": <bool?>, "rows": [ { "<col>": <value> } ] }`. Native PostgreSQL types (`BOOL`, `INT2`/`INT4`/`INT8`, `FLOAT4`/`FLOAT8`, `JSON`/`JSONB`, `UUID`, `TIMESTAMPTZ`/`TIMESTAMP`/`DATE`, `TEXT[]`/`INT4[]`/`INT8[]`) decode to matching JSON values while preserving leading-zero strings.
+*   **Transactions:** Set `postgres.operation: transaction` with `postgres.statements: [{ query, params? }, ...]` (or `postgres.transaction: true` on a single query) to run atomically inside `BEGIN ... COMMIT` with automatic rollback on any failure.
+*   **Guardrails & Defaults:** Configure `config.postgres` (`endpoint`, `max_rows`, `max_bytes`) or step-level `postgres.max_rows` / `postgres.max_bytes` (default `10 MiB`, `1..=1 GiB`), plus `postgres://noop` (`operation: noop`) for offline runs.
+For databases, the result set is made available under `response.body.rows` (`json.rows`) and `response.body.rows_affected` (`json.rows_affected`) for extraction or validation.
+
+```yaml
+protocol: cassandra # or alias: cql
+connection: cassandra_cluster
+cassandra:
+  operation: execute # query (default) | execute | batch | ping | noop
+  query: "INSERT INTO orders_ks.orders (id, code, status) VALUES (?, ?, ?) IF NOT EXISTS"
+  params: ["${$context.orderId}", "00123", "PENDING"]
+  consistency: local_quorum # any | one | two | three | quorum | all | local_quorum | each_quorum | local_one
+  serial_consistency: local_serial # serial | local_serial
+```
+
+*   **Cassandra Uniform Response Shape:** `{ "row_count": <n>, "rows_affected": <n>, "applied": <bool?>, "rows": [ { "<col>": <value> } ] }`. Typed CQL columns (`text`/`ascii`, `boolean`, `tinyint`/`smallint`/`int`/`bigint`/`counter`, `float`/`double`, `uuid`/`timeuuid`, `inet`, `blob`, `date`/`timestamp`/`time`/`duration`, `decimal`/`varint`, `list`/`set`/`map`/`tuple`/`udt`) decode to JSON while preserving leading-zero strings. Lightweight transactions (`IF NOT EXISTS` / `IF`) expose `[applied]` as `response.body.applied`.
+*   **Cassandra Batches:** Set `cassandra.operation: batch` with `cassandra.batch_type` (`logged` [default], `unlogged`, or `counter`) and `cassandra.statements: [{ query, params? }, ...]`.
+*   **Cassandra Guardrails & Defaults:** Configure `config.cassandra` (`endpoint`, `consistency`, `serial_consistency`, `max_rows`, `max_bytes`) or step-level `cassandra.max_rows` / `cassandra.max_bytes` (default `10 MiB`, `1..=1 GiB`), plus `cassandra://noop` (`operation: noop`) for offline runs.
 
 ### 7.5 Generic and Custom Protocols
 
@@ -1157,14 +1179,20 @@ Generic async LDAP/LDAPS client powered by `simple-ldap` and `deadpool` service-
 
 *   `protocol`: `ldap` or `ldaps` (normalized to `ldap`; scheme in `endpoint` selects `ldap://` vs `ldaps://`).
 *   `endpoint` / `connection`: LDAP URL (e.g., `ldap://localhost:389`, `ldaps://proxy.local:636`, or `ldap://noop`). Inherits `config.ldap.endpoint` / `LDAP_URL`.
-*   `ldap.operation` (optional, default `search`; also falls back to `step.method`): `search`, `authenticate`, `bind`, `ping`, or `noop`.
-*   **Search options:** `ldap.base_dn` (fallback `config.ldap.base_dn` / `LDAP_BASE_DN`), `ldap.scope` (`base`, `onelevel`, `subtree`), `ldap.filter` (RFC 4515 filter string, e.g., `"(uid=${$context.uid})"`), `ldap.attributes` (list of attribute names), `ldap.page_size` (server-side paging).
-    *   Returns `{ "entries": [ { "dn": "...", "<attr>": "..." | ["..."] } ], "count": N, "result_code": 0 }`. Single-valued attributes deserialize as strings; multi-valued attributes deserialize as arrays.
+*   `ldap.operation` (optional, default `search`; also falls back to `step.method`): `search`, `authenticate`, `bind`, `add`, `create`, `modify`, `update`, `delete`, `ping`, or `noop`.
+*   **Search options:** `ldap.base_dn` (fallback `config.ldap.base_dn` / `LDAP_BASE_DN`), `ldap.scope` (`base`, `onelevel`, `subtree`), `ldap.filter` (RFC 4515 filter string, e.g., `"(uid=${$context.uid})"`), `ldap.attributes` (list of attribute names), `ldap.page_size` (server-side paging), `ldap.max_entries` (`alias: max_rows`), `ldap.max_bytes` (default `10 MiB`, range `1..=1 GiB`).
+    *   Returns `{ "entries": [ { "dn": "...", "<attr>": "..." | ["..."] } ], "count": N, "rows": [...], "row_count": N, "result_code": 0 }`. Single-valued attributes deserialize as strings; multi-valued attributes deserialize as arrays.
+*   **Write options (`add` / `create`, `modify` / `update`, `delete`):**
+    *   `add` / `create`: requires `ldap.dn` (fallback `ldap.user_dn`) and attributes via `ldap.entry` (map), `ldap.attributes` (map), or `step.body` (map). Values may be scalars or lists of strings.
+    *   `modify` / `update`: requires `ldap.dn` (fallback `ldap.user_dn`) and `ldap.modifications` (`[{ op: "add" | "replace" | "delete" | "increment", attribute, value?, values? }]`), or `ldap.entry` / `ldap.attributes` map / `step.body` map (applied as `replace`).
+    *   `delete`: requires `ldap.dn` (fallback `ldap.user_dn`) for leaf entry deletion.
+    *   Returns `{ "ok": true, "operation": "...", "dn": "...", "result_code": 0, "rows_affected": 1, "row_count": 0, "rows": [], "entries": [], "count": 0 }`.
+    *   `source: ldap` / `ldaps` `data_sources`: streams LDAP search entries into temp NDJSON (`MappedDataSource`) with `base_dn`, `scope`, `filter` (or `query`), `attributes`, `page_size`, `max_rows`, `max_bytes`, `auth_profile`, `tls_profile`, and `iterations: until_eof`.
 *   **Authenticate / Bind options:** `ldap.user_dn` (direct DN bind) OR `ldap.filter` (+ optional `ldap.dn_attribute`) to look up the DN via the service-account pool first, plus `ldap.password`.
     *   User credential verification always opens an isolated bind connection and unbinds cleanly rather than mutating the pooled service-account connection state.
     *   Returns `{ "authenticated": true | false, "user_dn": "...", "result_code": N }`.
-*   **TLS & Pool overrides:** `ldap.bind_dn`, `ldap.bind_password`, `ldap.no_tls_verify`, and `ldap.starttls` override `config.ldap.*`.
-*   **LDAP Result Codes & Redaction:** `response.status` equals the numeric LDAP result code (`0` = `Success`, `32` = `NoSuchObject`, `49` = `InvalidCredentials`, `50` = `InsufficientAccessRights`, etc.). Non-zero codes fail unless `expected_status`, `fail_on_http_error: false`, or a `response.status` `validate` rule accepts them. `password` and `bind_password` are always stored as `"[REDACTED]"` in `StepRequestTrace` and never emitted in `tracing` spans.
+*   **TLS & Pool overrides:** `ldap.bind_dn`, `ldap.bind_password`, `ldap.no_tls_verify`, `ldap.starttls`, `config.ldap.max_entries`, and `config.ldap.max_bytes` override `config.ldap.*`.
+*   **LDAP Result Codes & Redaction:** `response.status` equals the numeric LDAP result code (`0` = `Success`, `19` = `ConstraintViolation`, `32` = `NoSuchObject`, `49` = `InvalidCredentials`, `50` = `InsufficientAccessRights`, `65` = `ObjectClassViolation`, `66` = `NotAllowedOnNonLeaf`, `68` = `EntryAlreadyExists`, etc.). Non-zero codes fail unless `expected_status`, `fail_on_http_error: false`, or a `response.status` `validate` rule accepts them. Result codes `1`, `51`, `52`, and `80..=90` (plus transport/timeout errors) classify as `system` for circuit breaking; all other non-zero LDAP codes classify as `business`. `password`, `bind_password`, `userPassword`, and `unicodePwd` are redacted as `"[REDACTED]"` in stored plans, `StepRequestTrace`, and logs.
 
 ```yaml
 config:
@@ -1211,8 +1239,6 @@ scenario:
       - response.status == 49
       - json.authenticated == false
 ```
-
-`[PLANNED / NOT YET IMPLEMENTED]`: LDAP directory write operations (`add`, `create`, `modify`, `update`, `delete` fail explicitly with `"LDAP write operation '<op>' is not yet implemented"`).
 
 ### 7.8 Apache Arrow Flight & FlightSQL (`protocol: arrow_flight` / `flight_sql`)
 

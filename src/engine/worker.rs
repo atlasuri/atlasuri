@@ -536,6 +536,8 @@ impl VuWorker {
         context.flight_defaults = self.plan.config.arrow_flight.clone();
         context.cosmos_defaults = self.plan.config.cosmos.clone();
         context.solr_defaults = self.plan.config.solr.clone();
+        context.postgres_defaults = self.plan.config.postgres.clone();
+        context.cassandra_defaults = self.plan.config.cassandra.clone();
         context.profile_defaults = PlanProfileDefaults {
             env: self.plan.config.env.clone(),
             connection: self.plan.config.connection.clone(),
@@ -3006,6 +3008,7 @@ fn validate_step_strict_variables(
     if let Some(ldap_cfg) = &step_def.ldap {
         for (field, opt) in [
             ("ldap.operation", ldap_cfg.operation.as_deref()),
+            ("ldap.dn", ldap_cfg.dn.as_deref()),
             ("ldap.base_dn", ldap_cfg.base_dn.as_deref()),
             ("ldap.scope", ldap_cfg.scope.as_deref()),
             ("ldap.filter", ldap_cfg.filter.as_deref()),
@@ -3020,14 +3023,142 @@ fn validate_step_strict_variables(
             }
         }
         if let Some(attrs) = &ldap_cfg.attributes {
-            for (idx, attr) in attrs.iter().enumerate() {
+            match attrs {
+                crate::dsl::dsl_parser::LdapAttributes::List(list) => {
+                    for (idx, attr) in list.iter().enumerate() {
+                        push_str_findings(
+                            ctx,
+                            format!("ldap.attributes[{idx}]"),
+                            attr,
+                            &empty_extras,
+                            &mut findings,
+                        );
+                    }
+                }
+                crate::dsl::dsl_parser::LdapAttributes::Map(map) => {
+                    if let Ok(json_map) = serde_json::to_value(map) {
+                        findings.extend(ctx.find_unresolved_in_json(
+                            &json_map,
+                            "ldap.attributes",
+                            &empty_extras,
+                        ));
+                    }
+                }
+            }
+        }
+        if let Some(entry) = &ldap_cfg.entry
+            && let Ok(json_entry) = serde_json::to_value(entry)
+        {
+            findings.extend(ctx.find_unresolved_in_json(&json_entry, "ldap.entry", &empty_extras));
+        }
+        if let Some(mods) = &ldap_cfg.modifications {
+            for (idx, m) in mods.iter().enumerate() {
                 push_str_findings(
                     ctx,
-                    format!("ldap.attributes[{idx}]"),
-                    attr,
+                    format!("ldap.modifications[{idx}].attribute"),
+                    &m.attribute,
                     &empty_extras,
                     &mut findings,
                 );
+                if let Some(val) = &m.value
+                    && let Ok(json_val) = serde_json::to_value(val)
+                {
+                    findings.extend(ctx.find_unresolved_in_json(
+                        &json_val,
+                        &format!("ldap.modifications[{idx}].value"),
+                        &empty_extras,
+                    ));
+                }
+                if let Some(vals) = &m.values
+                    && let Ok(json_vals) = serde_json::to_value(vals)
+                {
+                    findings.extend(ctx.find_unresolved_in_json(
+                        &json_vals,
+                        &format!("ldap.modifications[{idx}].values"),
+                        &empty_extras,
+                    ));
+                }
+            }
+        }
+    }
+
+    if let Some(pg_cfg) = &step_def.postgres {
+        if let Some(q) = pg_cfg.query.as_deref() {
+            push_str_findings(ctx, "postgres.query", q, &empty_extras, &mut findings);
+        }
+        if let Some(params) = &pg_cfg.params
+            && let Ok(json_params) = serde_json::to_value(params)
+        {
+            findings.extend(ctx.find_unresolved_in_json(
+                &json_params,
+                "postgres.params",
+                &empty_extras,
+            ));
+        }
+        if let Some(stmts) = &pg_cfg.statements {
+            for (idx, stmt) in stmts.iter().enumerate() {
+                push_str_findings(
+                    ctx,
+                    format!("postgres.statements[{idx}].query"),
+                    &stmt.query,
+                    &empty_extras,
+                    &mut findings,
+                );
+                if let Some(params) = &stmt.params
+                    && let Ok(json_params) = serde_json::to_value(params)
+                {
+                    findings.extend(ctx.find_unresolved_in_json(
+                        &json_params,
+                        &format!("postgres.statements[{idx}].params"),
+                        &empty_extras,
+                    ));
+                }
+            }
+        }
+    }
+
+    if let Some(cql_cfg) = &step_def.cassandra {
+        for (field, opt) in [
+            ("cassandra.operation", cql_cfg.operation.as_deref()),
+            ("cassandra.query", cql_cfg.query.as_deref()),
+            ("cassandra.consistency", cql_cfg.consistency.as_deref()),
+            (
+                "cassandra.serial_consistency",
+                cql_cfg.serial_consistency.as_deref(),
+            ),
+            ("cassandra.batch_type", cql_cfg.batch_type.as_deref()),
+        ] {
+            if let Some(val) = opt {
+                push_str_findings(ctx, field, val, &empty_extras, &mut findings);
+            }
+        }
+        if let Some(params) = &cql_cfg.params
+            && let Ok(json_params) = serde_json::to_value(params)
+        {
+            findings.extend(ctx.find_unresolved_in_json(
+                &json_params,
+                "cassandra.params",
+                &empty_extras,
+            ));
+        }
+        if let Some(stmts) = &cql_cfg.statements {
+            for (idx, stmt) in stmts.iter().enumerate() {
+                push_str_findings(
+                    ctx,
+                    format!("cassandra.statements[{idx}].query"),
+                    &stmt.query,
+                    &empty_extras,
+                    &mut findings,
+                );
+                if let Some(params) = &stmt.params
+                    && let Ok(json_params) = serde_json::to_value(params)
+                {
+                    findings.extend(ctx.find_unresolved_in_json(
+                        &json_params,
+                        &format!("cassandra.statements[{idx}].params"),
+                        &empty_extras,
+                    ));
+                }
             }
         }
     }
@@ -3618,12 +3749,77 @@ fn build_request_trace(
                 serde_json::Value::String(ctx.interpolate(filter)),
             );
         }
+        if let Some(dn) = ldap_cfg.and_then(|l| l.dn.as_deref()) {
+            obj.insert(
+                "dn".to_string(),
+                serde_json::Value::String(ctx.interpolate(dn)),
+            );
+        }
         if let Some(attrs) = ldap_cfg.and_then(|l| l.attributes.as_ref()) {
-            let list: Vec<serde_json::Value> = attrs
-                .iter()
-                .map(|a| serde_json::Value::String(ctx.interpolate(a)))
-                .collect();
-            obj.insert("attributes".to_string(), serde_json::Value::Array(list));
+            match attrs {
+                crate::dsl::dsl_parser::LdapAttributes::List(list) => {
+                    let vals: Vec<serde_json::Value> = list
+                        .iter()
+                        .map(|a| serde_json::Value::String(ctx.interpolate(a)))
+                        .collect();
+                    obj.insert("attributes".to_string(), serde_json::Value::Array(vals));
+                }
+                crate::dsl::dsl_parser::LdapAttributes::Map(map) => {
+                    if let Ok(mut json_val) = serde_json::to_value(map) {
+                        json_val = ctx.interpolate_json_value(&json_val, &empty);
+                        redact_json_value_and_text(&mut json_val, &ctx.secret_values);
+                        obj.insert("attributes".to_string(), json_val);
+                    }
+                }
+            }
+        }
+        if let Some(entry) = ldap_cfg.and_then(|l| l.entry.as_ref())
+            && let Ok(mut json_val) = serde_json::to_value(entry)
+        {
+            json_val = ctx.interpolate_json_value(&json_val, &empty);
+            redact_json_value_and_text(&mut json_val, &ctx.secret_values);
+            obj.insert("entry".to_string(), json_val);
+        }
+        if let Some(mods) = ldap_cfg.and_then(|l| l.modifications.as_ref()) {
+            let mut rendered_mods = Vec::with_capacity(mods.len());
+            for m in mods {
+                let attr_name = ctx.interpolate(&m.attribute);
+                let sensitive = is_sensitive_key(&attr_name);
+                let mut m_obj = serde_json::Map::new();
+                m_obj.insert("op".to_string(), serde_json::Value::String(m.op.clone()));
+                m_obj.insert(
+                    "attribute".to_string(),
+                    serde_json::Value::String(attr_name),
+                );
+                if let Some(val) = &m.value {
+                    if sensitive {
+                        m_obj.insert(
+                            "value".to_string(),
+                            serde_json::Value::String("[REDACTED]".to_string()),
+                        );
+                    } else if let Ok(jv) = serde_json::to_value(val) {
+                        m_obj.insert("value".to_string(), ctx.interpolate_json_value(&jv, &empty));
+                    }
+                }
+                if let Some(vals) = &m.values {
+                    if sensitive {
+                        m_obj.insert(
+                            "values".to_string(),
+                            serde_json::Value::String("[REDACTED]".to_string()),
+                        );
+                    } else if let Ok(jv) = serde_json::to_value(vals) {
+                        m_obj.insert(
+                            "values".to_string(),
+                            ctx.interpolate_json_value(&jv, &empty),
+                        );
+                    }
+                }
+                rendered_mods.push(serde_json::Value::Object(m_obj));
+            }
+            obj.insert(
+                "modifications".to_string(),
+                serde_json::Value::Array(rendered_mods),
+            );
         }
         if let Some(user_dn) = ldap_cfg.and_then(|l| l.user_dn.as_deref()) {
             obj.insert(
@@ -3658,6 +3854,104 @@ fn build_request_trace(
                 "bind_password".to_string(),
                 serde_json::Value::String("[REDACTED]".to_string()),
             );
+        }
+        Some(serde_json::Value::Object(obj))
+    } else if protocol == "postgres"
+        && let Some(pg_cfg) = &step_def.postgres
+    {
+        let mut obj = serde_json::Map::new();
+        if let Some(op) = pg_cfg.operation.as_deref() {
+            obj.insert(
+                "operation".to_string(),
+                serde_json::Value::String(ctx.interpolate(op)),
+            );
+        }
+        if let Some(q) = pg_cfg.query.as_deref().or(step_def.query.as_deref()) {
+            obj.insert(
+                "query".to_string(),
+                serde_json::Value::String(crate::profiles::redact_text_secrets(
+                    &ctx.interpolate(q),
+                    &ctx.secret_values,
+                )),
+            );
+        }
+        if let Some(params) = &pg_cfg.params
+            && let Ok(mut json_params) = serde_json::to_value(params)
+        {
+            json_params = ctx.interpolate_json_value(&json_params, &empty);
+            redact_json_value_and_text(&mut json_params, &ctx.secret_values);
+            obj.insert("params".to_string(), json_params);
+        }
+        if let Some(stmts) = &pg_cfg.statements {
+            let mut rendered = Vec::with_capacity(stmts.len());
+            for s in stmts {
+                let mut s_obj = serde_json::Map::new();
+                s_obj.insert(
+                    "query".to_string(),
+                    serde_json::Value::String(crate::profiles::redact_text_secrets(
+                        &ctx.interpolate(&s.query),
+                        &ctx.secret_values,
+                    )),
+                );
+                if let Some(params) = &s.params
+                    && let Ok(mut jp) = serde_json::to_value(params)
+                {
+                    jp = ctx.interpolate_json_value(&jp, &empty);
+                    redact_json_value_and_text(&mut jp, &ctx.secret_values);
+                    s_obj.insert("params".to_string(), jp);
+                }
+                rendered.push(serde_json::Value::Object(s_obj));
+            }
+            obj.insert("statements".to_string(), serde_json::Value::Array(rendered));
+        }
+        Some(serde_json::Value::Object(obj))
+    } else if protocol == "cassandra"
+        && let Some(cql_cfg) = &step_def.cassandra
+    {
+        let mut obj = serde_json::Map::new();
+        if let Some(op) = cql_cfg.operation.as_deref() {
+            obj.insert(
+                "operation".to_string(),
+                serde_json::Value::String(ctx.interpolate(op)),
+            );
+        }
+        if let Some(q) = cql_cfg.query.as_deref().or(step_def.query.as_deref()) {
+            obj.insert(
+                "query".to_string(),
+                serde_json::Value::String(crate::profiles::redact_text_secrets(
+                    &ctx.interpolate(q),
+                    &ctx.secret_values,
+                )),
+            );
+        }
+        if let Some(params) = &cql_cfg.params
+            && let Ok(mut json_params) = serde_json::to_value(params)
+        {
+            json_params = ctx.interpolate_json_value(&json_params, &empty);
+            redact_json_value_and_text(&mut json_params, &ctx.secret_values);
+            obj.insert("params".to_string(), json_params);
+        }
+        if let Some(stmts) = &cql_cfg.statements {
+            let mut rendered = Vec::with_capacity(stmts.len());
+            for s in stmts {
+                let mut s_obj = serde_json::Map::new();
+                s_obj.insert(
+                    "query".to_string(),
+                    serde_json::Value::String(crate::profiles::redact_text_secrets(
+                        &ctx.interpolate(&s.query),
+                        &ctx.secret_values,
+                    )),
+                );
+                if let Some(params) = &s.params
+                    && let Ok(mut jp) = serde_json::to_value(params)
+                {
+                    jp = ctx.interpolate_json_value(&jp, &empty);
+                    redact_json_value_and_text(&mut jp, &ctx.secret_values);
+                    s_obj.insert("params".to_string(), jp);
+                }
+                rendered.push(serde_json::Value::Object(s_obj));
+            }
+            obj.insert("statements".to_string(), serde_json::Value::Array(rendered));
         }
         Some(serde_json::Value::Object(obj))
     } else if let Some(body_yaml) = &step_def.body {
@@ -3713,6 +4007,8 @@ pub(crate) fn inline_step(inline: &crate::dsl::dsl_parser::InlineStepBody, name:
         flight: inline.flight.clone(),
         cosmos: inline.cosmos.clone(),
         solr: inline.solr.clone(),
+        postgres: inline.postgres.clone(),
+        cassandra: inline.cassandra.clone(),
         connection: inline.connection.clone(),
         think_time: inline.think_time.clone(),
         ..Default::default()
@@ -3734,6 +4030,9 @@ pub(crate) fn resolve_protocol_name<'a>(raw: &'a str, step: &Step) -> &'a str {
     }
     if raw == "ldaps" {
         return "ldap";
+    }
+    if raw == "cql" {
+        return "cassandra";
     }
     if raw == "database"
         && let Some(conn) = step.connection.as_deref().or(step.endpoint.as_deref())

@@ -253,6 +253,14 @@ pub struct Config {
     /// Default settings applied to all `solr` / `solrcloud` steps unless overridden on the step.
     #[serde(default, alias = "solrcloud", skip_serializing_if = "Option::is_none")]
     pub solr: Option<SolrDefaults>,
+
+    /// Default settings applied to all `postgres` / `postgresql` steps unless overridden on the step.
+    #[serde(default, alias = "pg", skip_serializing_if = "Option::is_none")]
+    pub postgres: Option<PostgresDefaults>,
+
+    /// Default settings applied to all `cassandra` / `cql` steps unless overridden on the step.
+    #[serde(default, alias = "cql", skip_serializing_if = "Option::is_none")]
+    pub cassandra: Option<CassandraDefaults>,
 }
 
 /// Ramp-up strategy (§3.2).
@@ -533,6 +541,22 @@ pub struct DataSource {
     /// Optional page size (`rows` per `cursorMark` request) for `source: solr` data sources.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_size: Option<usize>,
+
+    /// Optional base Distinguished Name for `source: ldap` data sources.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_dn: Option<String>,
+
+    /// Optional search scope (`base`, `onelevel`, `subtree`) for `source: ldap` data sources.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+
+    /// Optional RFC 4515 filter for `source: ldap` data sources (falls back to `query`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+
+    /// Optional attribute list to fetch for `source: ldap` data sources.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attributes: Option<Vec<String>>,
 }
 
 // =============================================================================
@@ -716,6 +740,14 @@ pub struct Step {
     /// Step-level Apache Solr / SolrCloud configuration.
     #[serde(default, alias = "solrcloud", skip_serializing_if = "Option::is_none")]
     pub solr: Option<SolrStepConfig>,
+
+    /// Step-level PostgreSQL operation configuration (`query`, `execute`, `transaction`, `ping`, `noop`).
+    #[serde(default, alias = "pg", skip_serializing_if = "Option::is_none")]
+    pub postgres: Option<PostgresStepConfig>,
+
+    /// Step-level Cassandra / CQL operation configuration (`query`, `execute`, `batch`, `ping`, `noop`).
+    #[serde(default, alias = "cql", skip_serializing_if = "Option::is_none")]
+    pub cassandra: Option<CassandraStepConfig>,
 
     // --- Database Fields (§7.4) ---
     /// Database connection URI (§7.4).
@@ -1012,14 +1044,55 @@ pub struct LdapDefaults {
     /// Upgrade a plain `ldap://` connection via StartTLS.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub starttls: Option<bool>,
+
+    /// Default maximum entries materialized per LDAP search (alias: `max_rows`).
+    #[serde(default, alias = "max_rows", skip_serializing_if = "Option::is_none")]
+    pub max_entries: Option<usize>,
+
+    /// Default maximum response bytes materialized per LDAP search (default `10 MiB`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
+}
+
+/// Attribute specification for LDAP steps: list of names (`search`) or attribute map (`add`/`create`).
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum LdapAttributes {
+    /// List of attribute names to fetch during `search`.
+    List(Vec<String>),
+    /// Attribute-to-value(s) map for `add` / `create` writes.
+    Map(HashMap<String, serde_yaml::Value>),
+}
+
+/// Single LDAP attribute modification entry for `modify` / `update` operations (§7.7).
+#[derive(Debug, Deserialize, Serialize, Clone, Default, PartialEq, Eq)]
+pub struct LdapModification {
+    /// Modification operation: `add`, `replace`, `delete`, or `increment`.
+    pub op: String,
+
+    /// Target LDAP attribute name (aliases: `attr`, `name`).
+    #[serde(alias = "attr", alias = "name")]
+    pub attribute: String,
+
+    /// Single value for `add`, `replace`, `delete`, or `increment`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<serde_yaml::Value>,
+
+    /// Multi-value list for `add`, `replace`, or `delete`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub values: Option<Vec<serde_yaml::Value>>,
 }
 
 /// Per-step LDAP / LDAPS operation configuration (§7.7).
 #[derive(Debug, Deserialize, Serialize, Clone, Default, PartialEq, Eq)]
 pub struct LdapStepConfig {
-    /// LDAP operation: `search` (default), `authenticate`, `bind`, `ping`, or `noop`.
+    /// LDAP operation: `search` (default), `authenticate`, `bind`, `add`, `create`, `modify`, `update`, `delete`, `ping`, or `noop`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operation: Option<String>,
+
+    /// Target Distinguished Name for `add`, `create`, `modify`, `update`, or `delete`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dn: Option<String>,
 
     /// Base Distinguished Name for searches (overrides `config.ldap.base_dn`).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1033,9 +1106,17 @@ pub struct LdapStepConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filter: Option<String>,
 
-    /// Optional list of attribute names to fetch during search.
+    /// Attribute names to fetch during `search` OR attribute map for `add` / `create`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub attributes: Option<Vec<String>>,
+    pub attributes: Option<LdapAttributes>,
+
+    /// Entry attribute map for `add` / `create` (alternative to `attributes` map or `step.body`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<HashMap<String, serde_yaml::Value>>,
+
+    /// Modification list for `modify` / `update` operations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modifications: Option<Vec<LdapModification>>,
 
     /// User Distinguished Name for direct `authenticate` / `bind` checks.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1068,6 +1149,14 @@ pub struct LdapStepConfig {
     /// Override `config.ldap.starttls` for this step.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub starttls: Option<bool>,
+
+    /// Maximum entries materialized for this search step (alias: `max_rows`).
+    #[serde(default, alias = "max_rows", skip_serializing_if = "Option::is_none")]
+    pub max_entries: Option<usize>,
+
+    /// Maximum response bytes materialized for this search step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
 }
 
 /// Default settings applied to `arrow_flight` / `flight_sql` steps unless overridden on the step.
@@ -1419,6 +1508,181 @@ pub struct InlineStepBody {
     pub cosmos: Option<CosmosStepConfig>,
     #[serde(default, alias = "solrcloud", skip_serializing_if = "Option::is_none")]
     pub solr: Option<SolrStepConfig>,
+    #[serde(default, alias = "pg", skip_serializing_if = "Option::is_none")]
+    pub postgres: Option<PostgresStepConfig>,
+    #[serde(default, alias = "cql", skip_serializing_if = "Option::is_none")]
+    pub cassandra: Option<CassandraStepConfig>,
+}
+
+/// Default settings applied to `cassandra` / `cql` steps unless overridden on the step.
+#[derive(Debug, Deserialize, Serialize, Clone, Default, PartialEq, Eq)]
+pub struct CassandraDefaults {
+    /// Default Cassandra endpoint or connection profile name.
+    #[serde(default, alias = "connection", skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+
+    /// Default CQL keyspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyspace: Option<String>,
+
+    /// Default CQL consistency level (`ONE`, `QUORUM`, `LOCAL_QUORUM`, `ALL`, etc.).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consistency: Option<String>,
+
+    /// Default LWT serial consistency level (`SERIAL`, `LOCAL_SERIAL`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial_consistency: Option<String>,
+
+    /// Prepare CQL statements before execution (default `true` when `params` is set).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepared: Option<bool>,
+
+    /// Default maximum rows materialized per Cassandra step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rows: Option<usize>,
+
+    /// Default maximum response bytes materialized per Cassandra step (default `10 MiB`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
+}
+
+/// Single parameterized CQL statement inside a Cassandra `batch`.
+#[derive(Debug, Deserialize, Serialize, Clone, Default, PartialEq)]
+pub struct CassandraStatement {
+    /// CQL query or DML statement (`INSERT`, `UPDATE`, `DELETE`, `IF ...`).
+    pub query: String,
+
+    /// Optional positional parameters bound to `?` placeholders in order.
+    #[serde(
+        default,
+        alias = "parameters",
+        alias = "bind",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub params: Option<Vec<serde_yaml::Value>>,
+}
+
+/// Per-step Cassandra / CQL operation configuration (§7.4).
+#[derive(Debug, Deserialize, Serialize, Clone, Default, PartialEq)]
+pub struct CassandraStepConfig {
+    /// Operation: `query` (default), `execute`, `batch`, `ping`, or `noop`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
+
+    /// CQL query or DML statement (falls back to `step.query` or `step.body`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+
+    /// Positional parameters bound to `?` placeholders in order.
+    #[serde(
+        default,
+        alias = "parameters",
+        alias = "bind",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub params: Option<Vec<serde_yaml::Value>>,
+
+    /// Ordered CQL statements executed as a `BATCH` (`logged`, `unlogged`, or `counter`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub statements: Option<Vec<CassandraStatement>>,
+
+    /// CQL batch type: `logged` (default), `unlogged`, or `counter`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_type: Option<String>,
+
+    /// CQL consistency level (`ONE`, `QUORUM`, `LOCAL_QUORUM`, `ALL`, etc.).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consistency: Option<String>,
+
+    /// LWT serial consistency level (`SERIAL`, `LOCAL_SERIAL`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial_consistency: Option<String>,
+
+    /// Prepare the CQL statement before execution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepared: Option<bool>,
+
+    /// Maximum rows materialized for this step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rows: Option<usize>,
+
+    /// Maximum response bytes materialized for this step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
+}
+
+/// Default settings applied to `postgres` / `postgresql` steps unless overridden on the step.
+#[derive(Debug, Deserialize, Serialize, Clone, Default, PartialEq, Eq)]
+pub struct PostgresDefaults {
+    /// Default PostgreSQL connection URL or profile name.
+    #[serde(
+        default,
+        alias = "connection",
+        alias = "url",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub endpoint: Option<String>,
+
+    /// Default maximum rows materialized per PostgreSQL step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rows: Option<usize>,
+
+    /// Default maximum response bytes materialized per PostgreSQL step (default `10 MiB`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
+}
+
+/// Single parameterized SQL statement inside a PostgreSQL `transaction` block.
+#[derive(Debug, Deserialize, Serialize, Clone, Default, PartialEq)]
+pub struct PostgresStatement {
+    /// SQL query or DML statement (supports `$1, $2, ...` positional placeholders).
+    pub query: String,
+
+    /// Optional positional parameters bound to `$1, $2, ...` in order.
+    #[serde(
+        default,
+        alias = "parameters",
+        alias = "bind",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub params: Option<Vec<serde_yaml::Value>>,
+}
+
+/// Per-step PostgreSQL operation configuration (§7.4).
+#[derive(Debug, Deserialize, Serialize, Clone, Default, PartialEq)]
+pub struct PostgresStepConfig {
+    /// Operation: `query` (default), `execute`, `transaction`, `ping`, or `noop`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
+
+    /// SQL query or DML statement (falls back to `step.query` or `step.body`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+
+    /// Positional parameters bound to `$1, $2, ...` in order.
+    #[serde(
+        default,
+        alias = "parameters",
+        alias = "bind",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub params: Option<Vec<serde_yaml::Value>>,
+
+    /// Ordered SQL statements executed atomically inside a `BEGIN ... COMMIT` transaction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub statements: Option<Vec<PostgresStatement>>,
+
+    /// Wrap a single `query` in an explicit `BEGIN ... COMMIT` transaction when `true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transaction: Option<bool>,
+
+    /// Maximum rows materialized for this step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rows: Option<usize>,
+
+    /// Maximum response bytes materialized for this step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
 }
 
 /// Default settings applied to `solr` / `solrcloud` steps unless overridden on the step.

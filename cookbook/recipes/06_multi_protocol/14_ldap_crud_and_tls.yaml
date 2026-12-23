@@ -1,0 +1,64 @@
+test: cookbook.multi.ldap_crud_and_tls
+description: "Layer 14: LDAP core CRUD (add, search, modify, authenticate, delete) with uniform rows/row_count/rows_affected aliases"
+config:
+  mode: realtime
+  virtual_users: 1
+  timeout: 15s
+  strict_variables: true
+  trace_mode: full
+  ldap:
+    endpoint: "ldap://noop"
+    bind_dn: "cn=admin,dc=planetexpress,dc=com"
+    bind_password: "GoodNewsEveryone"
+    base_dn: "dc=planetexpress,dc=com"
+
+scenario:
+  - name: create_user
+    protocol: ldap
+    ldap:
+      operation: create
+      dn: "uid=00123,ou=people,dc=planetexpress,dc=com"
+      entry:
+        objectClass: ["top", "person", "organizationalPerson", "inetOrgPerson"]
+        uid: "00123"
+        cn: "Café 日本語"
+        sn: "Tester"
+        mail: "00123@planetexpress.com"
+        userPassword: "initial-password"
+    validate:
+      - response.status == 0
+      - response.body.rows_affected == 1
+
+  - name: search_user
+    protocol: ldap
+    ldap:
+      operation: search
+      filter: "(uid=00123)"
+      attributes: ["uid", "cn", "mail"]
+    validate:
+      - response.status == 0
+
+  - name: update_user
+    protocol: ldap
+    ldap:
+      operation: modify
+      dn: "uid=00123,ou=people,dc=planetexpress,dc=com"
+      modifications:
+        - op: replace
+          attribute: mail
+          value: "updated-00123@planetexpress.com"
+        - op: add
+          attribute: description
+          values: ["atlasuri", "ldap-crud"]
+    validate:
+      - response.status == 0
+      - response.body.rows_affected == 1
+
+  - name: delete_user
+    protocol: ldap
+    ldap:
+      operation: delete
+      dn: "uid=00123,ou=people,dc=planetexpress,dc=com"
+    validate:
+      - response.status == 0
+      - response.body.rows_affected == 1

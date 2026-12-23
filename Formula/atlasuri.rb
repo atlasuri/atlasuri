@@ -3,6 +3,7 @@ class Atlasuri < Formula
   homepage "https://atlasuri.dev"
   url "https://github.com/atlasuri/atlasuri.git", tag: "v0.1.0"
   version "0.1.0"
+  head "https://github.com/atlasuri/atlasuri.git", branch: "master"
   license "Apache-2.0"
 
   depends_on "cmake" => :build

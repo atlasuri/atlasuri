@@ -175,6 +175,9 @@ data_sources:
 | `6.11` | Azure Cosmos DB NoSQL File Feed + Faker Writes | `cosmos`, `data_sources` (`json` + `faker`), `iterations: until_eof`, `upsert_item` | [`11_cosmos_nosql_file_feed_and_faker.yaml`](./cookbook/recipes/06_multi_protocol/11_cosmos_nosql_file_feed_and_faker.yaml) | `Verified` |
 | `6.12` | Apache Solr Search, Facets, JSON Facet & `cursorMark` | `solr`, `select`, `fq`, `fl`, `sort`, `cursor_mark`, `facet_fields`, `json_facet`, `ping` | [`12_solr_search_and_facets.yaml`](./cookbook/recipes/06_multi_protocol/12_solr_search_and_facets.yaml) | `Verified` |
 | `6.13` | Apache Solr File Feed, Faker, Atomic Updates & XML Delete | `solr`, `data_sources` (`json` + `faker`), `soft_commit`, `atomic_update`, XML `/update` | [`13_solr_writes_atomic_and_feed.yaml`](./cookbook/recipes/06_multi_protocol/13_solr_writes_atomic_and_feed.yaml) | `Verified` |
+| `6.14` | LDAP Core CRUD (`add`, `modify`, `delete`) & Uniform Aliases | `ldap`, `create`, `modify`, `delete`, `rows`/`row_count`/`rows_affected`, `userPassword` redaction | [`14_ldap_crud_and_tls.yaml`](./cookbook/recipes/06_multi_protocol/14_ldap_crud_and_tls.yaml) | `Verified` |
+| `6.15` | PostgreSQL Parameterized Writes & Atomic Transactions | `postgres`, `params` (`$1`), `transaction`, `statements`, `rows_affected`, `postgres://noop` | [`15_postgres_writes_and_transactions.yaml`](./cookbook/recipes/06_multi_protocol/15_postgres_writes_and_transactions.yaml) | `Verified` |
+| `6.16` | Cassandra Parameterized Writes, LWT & Batch | `cassandra`, `params` (`?`), `IF NOT EXISTS` (`applied`), `batch`, `consistency`, `cassandra://noop` | [`16_cassandra_writes_lwt_and_batch.yaml`](./cookbook/recipes/06_multi_protocol/16_cassandra_writes_lwt_and_batch.yaml) | `Verified` |
 
 #### gRPC request payload
 

@@ -1,0 +1,34 @@
+test: cookbook.multi.postgres_writes_and_tx
+description: "Layer 15: PostgreSQL parameterized INSERT/UPSERT/DELETE, atomic transaction blocks, and uniform rows_affected/rows"
+config:
+  mode: realtime
+  virtual_users: 1
+  timeout: 15s
+  strict_variables: true
+  trace_mode: full
+  postgres:
+    endpoint: "postgres://noop"
+
+scenario:
+  - name: insert_parameterized
+    protocol: postgres
+    postgres:
+      operation: execute
+      query: "INSERT INTO cookbook_orders (order_id, status, amount) VALUES ($1, $2, $3) RETURNING order_id, status"
+      params: ["00123", "PENDING", 149.95]
+    validate:
+      - response.status == 200
+      - response.body.rows_affected == 0
+
+  - name: atomic_transaction
+    protocol: postgres
+    postgres:
+      operation: transaction
+      statements:
+        - query: "INSERT INTO cookbook_orders (order_id, status) VALUES ($1, $2)"
+          params: ["00124", "NEW"]
+        - query: "UPDATE cookbook_orders SET status = $1 WHERE order_id = $2"
+          params: ["CONFIRMED", "00124"]
+    validate:
+      - response.status == 200
+      - response.body.noop == true

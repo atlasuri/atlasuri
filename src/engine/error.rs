@@ -350,6 +350,14 @@ pub fn classify_anyhow_error(
         Ok(ce) => return ce,
         Err(other) => other,
     };
+    let err = match err.downcast::<sqlx::Error>() {
+        Ok(sqlx_err) => return classify_sqlx_error(sqlx_err),
+        Err(other) => other,
+    };
+    let err = match err.downcast::<scylla::transport::errors::QueryError>() {
+        Ok(cql_err) => return classify_scylla_error(cql_err),
+        Err(other) => other,
+    };
     let message = err.to_string();
     let lower = format!("{err:#}").to_ascii_lowercase();
 
@@ -366,6 +374,9 @@ pub fn classify_anyhow_error(
         && (lower.contains("not found") || lower.contains("missing") || lower.contains("invalid"))
     {
         return ConnectorError::config(message);
+    }
+    if lower.contains("authentication failed") || lower.contains("bad credentials") {
+        return ConnectorError::auth(protocol, false, message);
     }
     if lower.contains("oauth")
         || lower.contains("unauthorized")

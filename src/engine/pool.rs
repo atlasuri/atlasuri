@@ -157,6 +157,7 @@ pub struct PoolManager {
     pub strict_variables: bool,
     pub cosmos_defaults: Option<crate::dsl::dsl_parser::CosmosDefaults>,
     pub solr_defaults: Option<crate::dsl::dsl_parser::SolrDefaults>,
+    pub ldap_defaults: Option<crate::dsl::dsl_parser::LdapDefaults>,
     pub resolver: Arc<CompositeSecretResolver>,
     pub oauth_cache: Arc<OAuthTokenCache>,
     closed: AtomicBool,
@@ -297,6 +298,7 @@ impl PoolManager {
             strict_variables: false,
             cosmos_defaults: None,
             solr_defaults: None,
+            ldap_defaults: None,
             resolver: Arc::new(CompositeSecretResolver::with_defaults()),
             oauth_cache: Arc::new(OAuthTokenCache::new()),
             closed: AtomicBool::new(false),
@@ -342,6 +344,16 @@ impl PoolManager {
         defaults: Option<crate::dsl::dsl_parser::SolrDefaults>,
     ) -> Self {
         self.solr_defaults = defaults;
+        self
+    }
+
+    /// Attaches plan-level LDAP defaults (`config.ldap`) for `source: ldap` data sources.
+    #[must_use]
+    pub fn with_ldap_defaults(
+        mut self,
+        defaults: Option<crate::dsl::dsl_parser::LdapDefaults>,
+    ) -> Self {
+        self.ldap_defaults = defaults;
         self
     }
 
@@ -1023,6 +1035,7 @@ impl PoolManager {
     }
 
     /// Acquires a worker-shared `simple-ldap` `deadpool` pool.
+    #[hotpath::measure]
     pub(crate) async fn get_ldap_pool(
         &self,
         url: &url::Url,

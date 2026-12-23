@@ -23,7 +23,7 @@ When orchestrating flows across disparate protocols, two subtle rules prevent al
 | **`http`** | `200`–`399` | Parsed JSON or wrapped response text | `endpoint`, `method`, `params`, `headers`, `body`, `expected_status` |
 | **`postgres`** | `200` | `{ "row_count": N, "rows": [ { "col": "str" }, ... ] }` | `endpoint` / `connection`, `query` (or string `body`) |
 | **`kafka`** | `200` | `null` (`body_text: "Message produced"`) | `endpoint` / `connection`, `topic` (or `headers.topic`), `body` / `message` |
-| **`cassandra`** | `200` | `{ "row_count": N }` *(note: row values are not projected into `json`)* | `endpoint` / `connection`, `query` (or string `body`) |
+| **`cassandra`** | `200` | `{ "row_count": N, "rows_affected": N, "applied": <bool?>, "rows": [...] }` | `endpoint` / `connection`, `cassandra.{operation, query, params, statements, consistency}` |
 | **`grpc`** | `0` | Decoded ProtoJSON (**camelCase** fields e.g. `json.fString`, `json.fInt32`; or error `{ "grpc_code": N, "grpc_status": "...", "message": "...", "details": [...] }`) | `endpoint`, `service: "pkg.Svc/Method"`, `proto` / `descriptor_set`, `message`, `metadata`, `tls` |
 | **`grpc.server_streaming`** | `0` | `{ "messages": [ {...}, ... ], "count": N }` | Same as `grpc`, verifies method is actually server-streaming |
 | **`ldap` / `ldaps`** | `0` | Search: `{ "entries": [...], "count": N, "result_code": 0 }` · Auth: `{ "authenticated": bool, "user_dn": "...", "result_code": N }` | `endpoint`, `ldap: { operation: search \| authenticate \| ping, filter, base_dn, scope, attributes, user_dn, password, tls }` |
@@ -207,17 +207,35 @@ Demonstrates `config.solr` defaults (`endpoint: solr://noop`, `collection`, `max
 
 Demonstrates pairing `tests/fixtures/solr_input_data.json` with a `faker` synthetic generator under `iterations: until_eof` to index documents (`soft_commit`), apply atomic field updates (`set`, `add`, `inc`), and send raw XML `/update` deletes with explicit `commit: true`.
 
+### Recipe 6.14: LDAP Core CRUD (`add`, `modify`, `delete`) & Uniform Aliases
+- **Status:** `Verified`
+- **Recipe File:** [`14_ldap_crud_and_tls.yaml`](../../cookbook/recipes/06_multi_protocol/14_ldap_crud_and_tls.yaml)
+
+Demonstrates `create`/`add`, `search`, `modify`/`update`, and leaf `delete` with `rows`/`row_count`/`rows_affected` response aliases, leading-zero/Unicode attributes, and automatic `userPassword` redaction.
+
+### Recipe 6.15: PostgreSQL Parameterized Writes & Atomic Transactions
+- **Status:** `Verified`
+- **Recipe File:** [`15_postgres_writes_and_transactions.yaml`](../../cookbook/recipes/06_multi_protocol/15_postgres_writes_and_transactions.yaml)
+
+Demonstrates `config.postgres` defaults (`postgres://noop`), positional `$1` parameter binding (`params`), atomic multi-statement `transaction` blocks, and uniform `row_count`/`rows_affected`/`rows` responses.
+
+### Recipe 6.16: Cassandra Parameterized Writes, LWT & Batch
+- **Status:** `Verified`
+- **Recipe File:** [`16_cassandra_writes_lwt_and_batch.yaml`](../../cookbook/recipes/06_multi_protocol/16_cassandra_writes_lwt_and_batch.yaml)
+
+Demonstrates `config.cassandra` defaults (`cassandra://noop`), positional `?` parameter binding (`params`), lightweight transactions (`IF NOT EXISTS` / `applied`), `LOGGED` `BATCH` mutations, and configurable consistency levels.
+
 ---
 
 ## Fail-Loud Protocol Guardrails & Pitfalls
 
 Verified by `cookbook_chapter_06_protocol_guardrails` in [`tests/cookbook_test.rs`](../../tests/cookbook_test.rs):
 
-1. **LDAP Is Read/Auth-Only:** Write operations (`add`, `create`, `modify`, `update`, `delete`) fail explicitly (`"LDAP write operation '<op>' is not yet implemented"`).
+1. **LDAP Writes Require Explicit Target DN:** `add`/`create`, `modify`/`update`, and `delete` fail explicitly (`"requires 'ldap.dn'"` or `"requires 'ldap.entry'"`) if required fields are omitted.
 2. **gRPC Non-Zero Codes Fail by Default:** Receiving `NotFound` (`5`) or any non-zero status fails immediately unless `expected_status: [5]` is declared.
 3. **Server-Streaming Protocol Check:** Setting `protocol: grpc.server_streaming` on a unary RPC fails immediately (`"is not a server-streaming RPC"`), and client-streaming/bidi RPCs fail with `"Client-streaming and bidirectional gRPC RPCs are not yet supported"`.
 4. **Kafka Requires `topic` (or `headers.topic`):** Omitting `topic` fails step validation cleanly before network dispatch.
-5. **Cassandra Projection Scope:** `CassandraExecutor` populates `json.row_count` only; assert presence via `json.row_count == 1` (use PostgreSQL or HTTP mocks when you need individual column extraction).
+5. **Cassandra Typed Rows & LWT Projection:** `CassandraExecutor` decodes typed CQL rows into `json.rows` (preserving leading-zero strings like `"00123"`), exposes `json.row_count` / `json.rows_affected`, and surfaces LWT `[applied]` as `json.applied`.
 
 ### Cassandra TLS and Cosmos DB
 

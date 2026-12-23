@@ -270,6 +270,18 @@ fn validate_config(value: &Value, path: &str, out: &mut Vec<UnknownKeyDiagnostic
                 fields::<crate::dsl::dsl_parser::SolrDefaults>(),
                 o,
             ),
+            "postgres" | "pg" => validate_flat_mapping(
+                v,
+                child_path,
+                fields::<crate::dsl::dsl_parser::PostgresDefaults>(),
+                o,
+            ),
+            "cassandra" | "cql" => validate_flat_mapping(
+                v,
+                child_path,
+                fields::<crate::dsl::dsl_parser::CassandraDefaults>(),
+                o,
+            ),
             "variables" => {}
             _ => {}
         },
@@ -341,12 +353,7 @@ fn validate_step(value: &Value, path: &str, out: &mut Vec<UnknownKeyDiagnostic>)
                 fields::<crate::dsl::dsl_parser::GrpcTlsConfig>(),
                 o,
             ),
-            "ldap" => validate_flat_mapping(
-                v,
-                child_path,
-                fields::<crate::dsl::dsl_parser::LdapStepConfig>(),
-                o,
-            ),
+            "ldap" => validate_ldap_step(v, child_path, o),
             "flight" => validate_flat_mapping(
                 v,
                 child_path,
@@ -360,6 +367,8 @@ fn validate_step(value: &Value, path: &str, out: &mut Vec<UnknownKeyDiagnostic>)
                 fields::<crate::dsl::dsl_parser::SolrStepConfig>(),
                 o,
             ),
+            "postgres" | "pg" => validate_postgres_step(v, child_path, o),
+            "cassandra" | "cql" => validate_cassandra_step(v, child_path, o),
             "parallel" => {
                 if let Some(branches) = v.as_sequence() {
                     for (b_idx, branch) in branches.iter().enumerate() {
@@ -427,12 +436,7 @@ fn validate_do_block(value: &Value, path: &str, out: &mut Vec<UnknownKeyDiagnost
                         fields::<crate::dsl::dsl_parser::GrpcTlsConfig>(),
                         o,
                     ),
-                    "ldap" => validate_flat_mapping(
-                        v,
-                        child_path,
-                        fields::<crate::dsl::dsl_parser::LdapStepConfig>(),
-                        o,
-                    ),
+                    "ldap" => validate_ldap_step(v, child_path, o),
                     "flight" => validate_flat_mapping(
                         v,
                         child_path,
@@ -446,11 +450,76 @@ fn validate_do_block(value: &Value, path: &str, out: &mut Vec<UnknownKeyDiagnost
                         fields::<crate::dsl::dsl_parser::SolrStepConfig>(),
                         o,
                     ),
+                    "postgres" | "pg" => validate_postgres_step(v, child_path, o),
+                    "cassandra" | "cql" => validate_cassandra_step(v, child_path, o),
                     _ => {}
                 },
             );
         }
     }
+}
+
+fn validate_ldap_step(value: &Value, path: &str, out: &mut Vec<UnknownKeyDiagnostic>) {
+    validate_mapping(
+        value,
+        path,
+        fields::<crate::dsl::dsl_parser::LdapStepConfig>(),
+        out,
+        |key, v, child_path, o| {
+            if key == "modifications" {
+                validate_seq(v, child_path, o, |item, p, o| {
+                    validate_flat_mapping(
+                        item,
+                        p,
+                        fields::<crate::dsl::dsl_parser::LdapModification>(),
+                        o,
+                    );
+                });
+            }
+        },
+    );
+}
+
+fn validate_cassandra_step(value: &Value, path: &str, out: &mut Vec<UnknownKeyDiagnostic>) {
+    validate_mapping(
+        value,
+        path,
+        fields::<crate::dsl::dsl_parser::CassandraStepConfig>(),
+        out,
+        |key, v, child_path, o| {
+            if key == "statements" {
+                validate_seq(v, child_path, o, |item, p, o| {
+                    validate_flat_mapping(
+                        item,
+                        p,
+                        fields::<crate::dsl::dsl_parser::CassandraStatement>(),
+                        o,
+                    );
+                });
+            }
+        },
+    );
+}
+
+fn validate_postgres_step(value: &Value, path: &str, out: &mut Vec<UnknownKeyDiagnostic>) {
+    validate_mapping(
+        value,
+        path,
+        fields::<crate::dsl::dsl_parser::PostgresStepConfig>(),
+        out,
+        |key, v, child_path, o| {
+            if key == "statements" {
+                validate_seq(v, child_path, o, |item, p, o| {
+                    validate_flat_mapping(
+                        item,
+                        p,
+                        fields::<crate::dsl::dsl_parser::PostgresStatement>(),
+                        o,
+                    );
+                });
+            }
+        },
+    );
 }
 
 fn validate_cosmos_step(value: &Value, path: &str, out: &mut Vec<UnknownKeyDiagnostic>) {

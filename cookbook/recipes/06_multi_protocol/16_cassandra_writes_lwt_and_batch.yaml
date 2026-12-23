@@ -1,0 +1,36 @@
+test: cookbook.06.16.cassandra_writes_lwt_and_batch
+description: Demonstrates Cassandra CQL parameterized writes, LWT (IF NOT EXISTS), LOGGED BATCH, and cassandra://noop offline execution.
+config:
+  mock_strategy: disabled
+  trace_mode: full
+  cassandra:
+    endpoint: cassandra://noop
+    consistency: local_quorum
+    serial_consistency: local_serial
+    max_rows: 100
+scenario:
+  - name: insert_order_lwt
+    protocol: cassandra
+    cassandra:
+      operation: execute
+      query: "INSERT INTO orders_ks.orders (id, code, status) VALUES (?, ?, ?) IF NOT EXISTS"
+      params: ["ord-1001", "00123", "PENDING"]
+    validate:
+      - response.status == 200
+      - response.body.noop == true
+      - response.body.rows_affected == 0
+
+  - name: batch_order_events
+    protocol: cassandra
+    cassandra:
+      operation: batch
+      batch_type: logged
+      consistency: quorum
+      statements:
+        - query: "UPDATE orders_ks.orders SET status = ? WHERE id = ?"
+          params: ["CONFIRMED", "ord-1001"]
+        - query: "INSERT INTO orders_ks.order_events (order_id, event) VALUES (?, ?)"
+          params: ["ord-1001", "ORDER_CONFIRMED"]
+    validate:
+      - response.status == 200
+      - response.body.noop == true

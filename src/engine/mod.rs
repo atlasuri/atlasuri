@@ -1,4 +1,5 @@
 pub mod arrow_flight;
+pub mod cassandra;
 pub mod circuit_breaker;
 pub mod compiler;
 pub mod config;
@@ -18,6 +19,7 @@ pub mod ldap;
 pub mod manager;
 pub mod mapped_data_source;
 pub mod pool;
+pub mod postgres;
 pub mod probe;
 pub mod protocol;
 pub mod request_overrides;
