@@ -242,6 +242,7 @@ pub async fn enqueue_distributed_run_with_feed_store(
         resolved_global_variables: resolved_vars.non_secret_snapshot.clone(),
         secret_variable_names: resolved_vars.secret_names.clone(),
         step_traces_truncated: false,
+        circuit_breaker: None,
     };
     if let Ok(meta_json) = serde_json::to_string(&initial_meta) {
         let _ = store.set_run_meta(run_id, &meta_json);
@@ -709,6 +710,7 @@ impl ManagerGrpcService {
                 .map(|m| m.secret_variable_names.clone())
                 .unwrap_or_default(),
             step_traces_truncated,
+            circuit_breaker: None,
         };
 
         let any_cancelled = is_already_cancelled || shards.iter().any(|s| s.status == "Cancelled");

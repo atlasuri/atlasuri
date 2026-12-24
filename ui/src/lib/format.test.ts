@@ -5,6 +5,7 @@ import {
   classifyHealthStatus,
   computeMetricsChartSeries,
   computeStepSuccessPct,
+  computeVuPassFailBreakdown,
   extractBaseNamespace,
   formatBytes,
   formatBytesAsGb,
@@ -12,6 +13,7 @@ import {
   formatUptime,
   parseRunState,
   pickEvenlySpacedTicks,
+  vuStateToBadgeVariant,
 } from './format';
 
 describe('format utilities', () => {
@@ -156,5 +158,59 @@ describe('format utilities', () => {
     expect(buildFailedGradientStyle(0)).toContain('linear-gradient');
     expect(buildFailedGradientStyle(50)).toContain('44%');
     expect(buildFailedGradientStyle(100)).toContain('78%');
+  });
+
+  it('maps circuit-breaker VU states to distinct badge variants and breakdown counts', () => {
+    expect(vuStateToBadgeVariant('Skipped (CB)', 'info')).toBe('secondary');
+    expect(vuStateToBadgeVariant('Aborted (CB)', 'info')).toBe('warning');
+    expect(vuStateToBadgeVariant('Completed', 'info', 0)).toBe('success');
+    expect(vuStateToBadgeVariant('Completed', 'info', 2)).toBe('warning');
+
+    const cbRun: RunDetail = {
+      run_id: 'cb-run-1',
+      state: { Failed: 'Circuit breaker tripped' },
+      vu_stats: [
+        {
+          vu_id: 0,
+          state: 'Failed',
+          started_at: '2026-12-24T19:00:00Z',
+          elapsed_ms: 120,
+          steps_passed: 1,
+          steps_failed: 2,
+          avg_latency_ms: 40,
+        },
+        {
+          vu_id: 1,
+          state: 'Aborted (CB)',
+          started_at: '2026-12-24T19:00:00Z',
+          elapsed_ms: 80,
+          steps_passed: 2,
+          steps_failed: 0,
+          avg_latency_ms: 20,
+        },
+        {
+          vu_id: 2,
+          state: 'Skipped (CB)',
+          started_at: '2026-12-24T19:00:01Z',
+          elapsed_ms: 0,
+          steps_passed: 0,
+          steps_failed: 0,
+          avg_latency_ms: 0,
+        },
+      ],
+    };
+
+    expect(computeVuPassFailBreakdown(cbRun)).toEqual({
+      total: 3,
+      completed: 0,
+      stopped: 0,
+      skippedCb: 1,
+      abortedCb: 1,
+      succeeded: 0,
+      failed: 1,
+      cancelled: 0,
+      active: 0,
+      pending: 0,
+    });
   });
 });

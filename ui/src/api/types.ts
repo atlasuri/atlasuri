@@ -218,6 +218,25 @@ export interface VuProgress {
   failed: number;
   stopped: number;
   cancelled: number;
+  skipped_cb?: number;
+  aborted_cb?: number;
+}
+
+export interface CircuitBreakerThresholdConfig {
+  window_ms: number;
+  min_samples: number;
+  failure_rate_threshold: number;
+  consecutive_failures?: number | null;
+}
+
+export interface CircuitBreakerTripInfo {
+  tripped: boolean;
+  tripped_at?: string | null;
+  reason?: string | null;
+  tripped_vu_id?: number | null;
+  threshold_config?: CircuitBreakerThresholdConfig | null;
+  skipped_vu_count: number;
+  aborted_vu_count: number;
 }
 
 export interface RunProgress {
@@ -264,6 +283,7 @@ export interface RunSummary {
   live_interval?: LiveStatsInterval | string | null;
   rolling_throughput_steps_per_sec?: number | null;
   progress?: RunProgress | null;
+  circuit_breaker?: CircuitBreakerTripInfo | null;
 }
 
 export type StepStatus = 'Success' | { Failed: string } | { Skipped: string };

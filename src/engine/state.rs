@@ -435,6 +435,10 @@ pub struct VuProgress {
     pub failed: u32,
     pub stopped: u32,
     pub cancelled: u32,
+    #[serde(default)]
+    pub skipped_cb: u32,
+    #[serde(default)]
+    pub aborted_cb: u32,
 }
 
 /// Combined live progress, phase, and ETA for a test run.
@@ -452,6 +456,34 @@ pub struct RunProgress {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub data_feeds: Vec<DataFeedProgress>,
     pub vus: VuProgress,
+}
+
+/// Threshold configuration snapshot captured when a circuit breaker trips.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+pub struct CircuitBreakerThresholdConfig {
+    pub window_ms: u64,
+    pub min_samples: usize,
+    pub failure_rate_threshold: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consecutive_failures: Option<usize>,
+}
+
+/// Trip metadata stored on `RunOperationalStats` and `RunSummary` when `SystemFailureCircuitBreaker` trips.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+pub struct CircuitBreakerTripInfo {
+    pub tripped: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tripped_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tripped_vu_id: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threshold_config: Option<CircuitBreakerThresholdConfig>,
+    #[serde(default)]
+    pub skipped_vu_count: usize,
+    #[serde(default)]
+    pub aborted_vu_count: usize,
 }
 
 /// Run-level lifecycle timestamps, resource telemetry, and per-VU statistics persisted in Sled (`run:<id>:meta`).
@@ -474,4 +506,6 @@ pub struct RunOperationalStats {
     pub secret_variable_names: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub step_traces_truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub circuit_breaker: Option<CircuitBreakerTripInfo>,
 }

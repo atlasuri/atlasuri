@@ -766,7 +766,78 @@ export function RunInspector({
       </CardHeader>
 
       <CardContent className="pt-4 space-y-5">
-        {stateInfo.isFailed && (() => {
+        {summary?.circuit_breaker?.tripped && (() => {
+          const cb = summary.circuit_breaker;
+          const cfg = cb.threshold_config;
+          const executedSteps = (summary.passed_steps || 0) + (summary.failed_steps || 0);
+          const executedPassRate =
+            executedSteps > 0 ? ((summary.passed_steps / executedSteps) * 100).toFixed(1) : '0.0';
+          const plannedVus = vuBreakdown?.total ?? vuStatsList?.length ?? 0;
+          const executedVus = Math.max(0, plannedVus - (cb.skipped_vu_count ?? 0));
+          const runCompletionPct =
+            plannedVus > 0 ? ((executedVus / plannedVus) * 100).toFixed(1) : '0.0';
+
+          return (
+            <Alert
+              id="run-circuit-breaker-banner"
+              variant="warning"
+              className="border-amber-500/50 bg-amber-500/10"
+            >
+              <AlertTriangle className="size-4 text-amber-500" />
+              <AlertTitle className="flex flex-wrap items-center gap-2">
+                <span>Circuit Breaker Tripped</span>
+                {cb.tripped_at && (
+                  <span className="text-xs font-normal text-muted-foreground tabular-nums">
+                    at {formatTimestamp(cb.tripped_at)}
+                  </span>
+                )}
+                {cb.tripped_vu_id !== null && cb.tripped_vu_id !== undefined && (
+                  <Badge variant="outline" className="min-h-5 text-ui-10 font-mono">
+                    VU {cb.tripped_vu_id}
+                  </Badge>
+                )}
+              </AlertTitle>
+              <AlertDescription className="space-y-2 pt-1">
+                {cb.reason && (
+                  <p className="text-xs font-mono text-foreground/90 break-words">{cb.reason}</p>
+                )}
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums">
+                  {cfg && (
+                    <span>
+                      Threshold:{' '}
+                      <span className="font-mono font-medium">
+                        {Math.round(cfg.failure_rate_threshold * 100)}% rate / {cfg.min_samples}{' '}
+                        min samples / {cfg.window_ms}ms
+                        {cfg.consecutive_failures != null
+                          ? ` / ${cfg.consecutive_failures} consecutive`
+                          : ''}
+                      </span>
+                    </span>
+                  )}
+                  <span>
+                    Skipped VUs:{' '}
+                    <span className="font-semibold">{cb.skipped_vu_count ?? 0}</span>
+                  </span>
+                  <span>
+                    Aborted VUs:{' '}
+                    <span className="font-semibold">{cb.aborted_vu_count ?? 0}</span>
+                  </span>
+                  <span>
+                    Executed Pass Rate:{' '}
+                    <span className="font-semibold">{executedPassRate}%</span>
+                  </span>
+                  <span>
+                    Run Completion:{' '}
+                    <span className="font-semibold">
+                      {runCompletionPct}% ({executedVus}/{plannedVus} VUs)
+                    </span>
+                  </span>
+                </div>
+              </AlertDescription>
+            </Alert>
+          );
+        })()}
+        {(stateInfo.isFailed || summary?.circuit_breaker?.tripped) && (() => {
           const totalOccurrences = resolvedFailureGroups.reduce((acc, g) => acc + g.count, 0);
           const stepsPassed = summary ? summary.passed_steps : (stepBreakdown?.passed ?? 0);
           const stepsTotal = summary ? summary.total_steps : (stepBreakdown?.total ?? 0);
@@ -857,6 +928,12 @@ export function RunInspector({
                           ({vuBreakdown.total.toLocaleString()} total
                           {vuBreakdown.stopped > 0
                             ? `, ${vuBreakdown.stopped.toLocaleString()} stopped`
+                            : ''}
+                          {vuBreakdown.abortedCb > 0
+                            ? `, ${vuBreakdown.abortedCb.toLocaleString()} aborted (CB)`
+                            : ''}
+                          {vuBreakdown.skippedCb > 0
+                            ? `, ${vuBreakdown.skippedCb.toLocaleString()} skipped (CB)`
                             : ''}
                           )
                         </span>
@@ -1388,15 +1465,20 @@ export function RunInspector({
                 <TableBody id="vu-table-body">
                   {vuStatsList ? (
                     vuStatsList.map((vu) => {
+                      const isSkippedCb = vu.state === 'Skipped (CB)';
+                      const isAbortedCb = vu.state === 'Aborted (CB)';
+                      const isCbStopped = isSkippedCb || isAbortedCb;
                       const totalSteps = (vu.steps_passed || 0) + (vu.steps_failed || 0);
-                      const passPct =
-                        totalSteps > 0
+                      const passPct = isSkippedCb
+                        ? 0
+                        : totalSteps > 0
                           ? (vu.steps_passed / totalSteps) * 100
                           : vu.state === 'Completed'
                             ? 100
                             : 0;
-                      const failPct =
-                        totalSteps > 0
+                      const failPct = isSkippedCb
+                        ? 0
+                        : totalSteps > 0
                           ? (vu.steps_failed / totalSteps) * 100
                           : vu.state === 'Failed' || vu.state === 'TimedOut'
                             ? 100
@@ -1414,12 +1496,24 @@ export function RunInspector({
                             VU {vu.vu_id}
                           </TableCell>
                           <TableCell>
-                            <Badge variant={vuStateToBadgeVariant(vu.state, stateInfo.variant)}>
+                            <Badge
+                              variant={vuStateToBadgeVariant(
+                                vu.state,
+                                stateInfo.variant,
+                                vu.steps_failed,
+                              )}
+                              title={isCbStopped ? 'Stopped: Circuit breaker tripped' : undefined}
+                            >
                               {vu.state}
                             </Badge>
                           </TableCell>
-                          <TableCell className="tabular-nums">
-                            {formatDurationMs(vu.elapsed_ms)}
+                          <TableCell
+                            className={cn(
+                              'tabular-nums',
+                              isSkippedCb && 'text-muted-foreground',
+                            )}
+                          >
+                            {isSkippedCb ? 'N/A' : formatDurationMs(vu.elapsed_ms)}
                           </TableCell>
                           <TableCell className="tabular-nums">
                             <span className="text-emerald-600 dark:text-emerald-400 font-medium">
@@ -1430,8 +1524,15 @@ export function RunInspector({
                               {vu.steps_failed}
                             </span>
                           </TableCell>
-                          <TableCell className="tabular-nums">
-                            {Number(vu.avg_latency_ms || 0).toFixed(1)} ms
+                          <TableCell
+                            className={cn(
+                              'tabular-nums',
+                              isSkippedCb && 'text-muted-foreground',
+                            )}
+                          >
+                            {isSkippedCb
+                              ? 'N/A'
+                              : `${Number(vu.avg_latency_ms || 0).toFixed(1)} ms`}
                           </TableCell>
                           <TableCell>
                             <div className="h-2 w-full rounded-[4px] bg-muted overflow-hidden flex">

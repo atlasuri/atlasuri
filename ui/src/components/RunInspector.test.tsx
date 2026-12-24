@@ -813,4 +813,128 @@ describe('RunInspector & RunsPage Live Telemetry (#27) & Transition Refresh (#30
     expect(screen.getByText('max_attempts (3)')).toBeInTheDocument();
     expect(screen.getByText('within (1s)')).toBeInTheDocument();
   });
+
+  it('renders Circuit Breaker Tripped banner, Executed Pass Rate, Run Completion, and Skipped/Aborted CB VU states (#66)', async () => {
+    const cbRun: RunDetail = {
+      run_id: 'run-cb-0066-1111',
+      state: { Failed: 'Circuit breaker tripped after 2 consecutive system failure(s)' },
+      plan: {
+        run_id: 'run-cb-0066-1111',
+        namespace: 'payments/checkout',
+        config: {
+          virtual_users: 3,
+          timeout_ms: 30_000,
+          step_timeout_ms: 5_000,
+          mock_strategy: 'disabled',
+          trace_mode: 'failures_only',
+          fail_on_http_error: true,
+          strict_variables: false,
+          env: 'prod',
+        },
+        data_sources: [],
+        tasks: [],
+        metadata: { submitted_at: '2026-12-24T12:00:00Z' },
+      },
+      vu_stats: [
+        {
+          vu_id: 0,
+          state: 'Failed',
+          started_at: '2026-12-24T12:00:00Z',
+          completed_at: '2026-12-24T12:00:01Z',
+          elapsed_ms: 150,
+          steps_passed: 2,
+          steps_failed: 2,
+          avg_latency_ms: 37.5,
+        },
+        {
+          vu_id: 1,
+          state: 'Aborted (CB)',
+          started_at: '2026-12-24T12:00:00Z',
+          completed_at: '2026-12-24T12:00:01Z',
+          elapsed_ms: 110,
+          steps_passed: 2,
+          steps_failed: 0,
+          avg_latency_ms: 55.0,
+        },
+        {
+          vu_id: 2,
+          state: 'Skipped (CB)',
+          started_at: '2026-12-24T12:00:01Z',
+          completed_at: '2026-12-24T12:00:01Z',
+          elapsed_ms: 0,
+          steps_passed: 0,
+          steps_failed: 0,
+          avg_latency_ms: 0,
+        },
+      ],
+    };
+
+    const cbSummary: RunSummary = {
+      total_steps: 6,
+      passed_steps: 4,
+      failed_steps: 2,
+      unrecovered_failures: 2,
+      error_rate: 2 / 6,
+      min_latency_ms: 15,
+      avg_latency_ms: 42.0,
+      p50_latency_ms: 40,
+      p95_latency_ms: 60,
+      p99_latency_ms: 65,
+      max_latency_ms: 65,
+      failures: [],
+      vu_stats: cbRun.vu_stats,
+      circuit_breaker: {
+        tripped: true,
+        tripped_at: '2026-12-24T12:00:01Z',
+        reason:
+          "Circuit breaker tripped after 2 consecutive system failure(s) within 10000ms window (step 'charge': HTTP 503)",
+        tripped_vu_id: 0,
+        threshold_config: {
+          window_ms: 10000,
+          min_samples: 3,
+          failure_rate_threshold: 0.5,
+          consecutive_failures: 2,
+        },
+        skipped_vu_count: 1,
+        aborted_vu_count: 1,
+      },
+    };
+
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/summary')) return jsonResponse(cbSummary);
+      if (url.endsWith('/results') || url.endsWith('/shards')) return jsonResponse([]);
+      return jsonResponse({}, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <TooltipProvider>
+        <RunInspector
+          run={cbRun}
+          allRuns={[cbRun]}
+          onClose={vi.fn()}
+          onRunCancelled={vi.fn()}
+          onRefreshRuns={vi.fn()}
+          onSelectRun={vi.fn()}
+          onQuickReplay={vi.fn()}
+          onOpenReplayOverrides={vi.fn()}
+        />
+      </TooltipProvider>,
+    );
+
+    const banner = await screen.findByText('Circuit Breaker Tripped');
+    expect(banner).toBeInTheDocument();
+    expect(
+      screen.getByText(/50% rate \/ 3 min samples \/ 10000ms \/ 2 consecutive/),
+    ).toBeInTheDocument();
+    expect(screen.getByText('66.7%')).toBeInTheDocument();
+    expect(screen.getByText(/66\.7% \(2\/3 VUs\)/)).toBeInTheDocument();
+
+    const skippedBadge = screen.getByText('Skipped (CB)');
+    expect(skippedBadge).toHaveAttribute('title', 'Stopped: Circuit breaker tripped');
+    const abortedBadge = screen.getByText('Aborted (CB)');
+    expect(abortedBadge).toHaveAttribute('title', 'Stopped: Circuit breaker tripped');
+    expect(screen.getAllByText('N/A').length).toBe(2);
+  });
 });

@@ -16,6 +16,8 @@ export interface VuPassFailBreakdown {
   total: number;
   completed: number;
   stopped: number;
+  skippedCb: number;
+  abortedCb: number;
   succeeded: number;
   failed: number;
   cancelled: number;
@@ -258,12 +260,15 @@ export function healthToneToBadgeVariant(tone: HealthTone): BadgeVariant {
 export function vuStateToBadgeVariant(
   vuState: string | null | undefined,
   fallbackVariant: BadgeVariant,
+  stepsFailed?: number | null,
 ): BadgeVariant {
   if (!vuState) return fallbackVariant;
-  if (vuState === 'Completed') return 'success';
-  if (vuState === 'Stopped') return 'secondary';
+  if (vuState === 'Completed') {
+    return (stepsFailed ?? 0) > 0 ? 'warning' : 'success';
+  }
+  if (vuState === 'Stopped' || vuState === 'Skipped (CB)') return 'secondary';
+  if (vuState === 'Aborted (CB)' || vuState === 'Cancelled') return 'warning';
   if (vuState === 'Failed' || vuState === 'TimedOut') return 'destructive';
-  if (vuState === 'Cancelled') return 'warning';
   return 'info';
 }
 
@@ -366,6 +371,8 @@ export function computeVuPassFailBreakdown(
         total: v.total,
         completed: v.completed,
         stopped: v.stopped,
+        skippedCb: v.skipped_cb ?? 0,
+        abortedCb: v.aborted_cb ?? 0,
         succeeded: v.completed + v.stopped,
         failed: v.failed,
         cancelled: v.cancelled,
@@ -378,6 +385,8 @@ export function computeVuPassFailBreakdown(
 
   let completed = 0;
   let stopped = 0;
+  let skippedCb = 0;
+  let abortedCb = 0;
   let failed = 0;
   let cancelled = 0;
   let active = 0;
@@ -385,6 +394,8 @@ export function computeVuPassFailBreakdown(
   for (const vu of vuStats) {
     if (vu.state === 'Completed') completed += 1;
     else if (vu.state === 'Stopped') stopped += 1;
+    else if (vu.state === 'Skipped (CB)') skippedCb += 1;
+    else if (vu.state === 'Aborted (CB)') abortedCb += 1;
     else if (vu.state === 'Failed' || vu.state === 'TimedOut') failed += 1;
     else if (vu.state === 'Cancelled') cancelled += 1;
     else if (vu.state === 'Pending') pending += 1;
@@ -394,6 +405,8 @@ export function computeVuPassFailBreakdown(
     total: vuStats.length,
     completed,
     stopped,
+    skippedCb,
+    abortedCb,
     succeeded: completed + stopped,
     failed,
     cancelled,

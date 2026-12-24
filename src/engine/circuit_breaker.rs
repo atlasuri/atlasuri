@@ -1,6 +1,9 @@
 //! Failure classification (`system` vs `business`) and shared moving-window circuit breaker.
 
-use crate::engine::state::CompiledCircuitBreaker;
+use crate::engine::state::{
+    CircuitBreakerThresholdConfig, CircuitBreakerTripInfo, CompiledCircuitBreaker,
+};
+use chrono::{DateTime, Utc};
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -87,6 +90,8 @@ struct BreakerInner {
     system_failures_in_window: usize,
     consecutive_system_failures: usize,
     tripped_reason: Option<String>,
+    tripped_at: Option<DateTime<Utc>>,
+    tripped_vu_id: Option<u32>,
 }
 
 /// Shared moving-window circuit breaker across all VUs of a test run or worker shard.
@@ -174,6 +179,27 @@ impl SystemFailureCircuitBreaker {
             .clone()
     }
 
+    /// Returns structured trip metadata if the circuit breaker has tripped.
+    #[must_use]
+    pub fn trip_snapshot(&self) -> Option<CircuitBreakerTripInfo> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let reason = guard.tripped_reason.clone()?;
+        Some(CircuitBreakerTripInfo {
+            tripped: true,
+            tripped_at: guard.tripped_at,
+            reason: Some(reason),
+            tripped_vu_id: guard.tripped_vu_id,
+            threshold_config: Some(CircuitBreakerThresholdConfig {
+                window_ms: self.window.as_millis() as u64,
+                min_samples: self.min_samples,
+                failure_rate_threshold: self.failure_rate_threshold,
+                consecutive_failures: self.consecutive_failures,
+            }),
+            skipped_vu_count: 0,
+            aborted_vu_count: 0,
+        })
+    }
+
     /// Records a terminal post-retry step outcome at the current instant (`None` = healthy).
     /// Returns `true` if this outcome tripped the breaker.
     #[hotpath::measure]
@@ -183,7 +209,20 @@ impl SystemFailureCircuitBreaker {
         step_name: &str,
         reason: &str,
     ) -> bool {
-        self.record_outcome_at(Instant::now(), class, step_name, reason)
+        self.record_outcome_at_for_vu(Instant::now(), class, step_name, reason, None)
+    }
+
+    /// Records a terminal post-retry step outcome for a specific VU at the current instant.
+    /// Returns `true` if this outcome tripped the breaker.
+    #[hotpath::measure]
+    pub fn record_outcome_for_vu(
+        &self,
+        class: Option<FailureClass>,
+        step_name: &str,
+        reason: &str,
+        vu_id: Option<u32>,
+    ) -> bool {
+        self.record_outcome_at_for_vu(Instant::now(), class, step_name, reason, vu_id)
     }
 
     /// Deterministic timestamped variant used internally and by unit tests.
@@ -193,6 +232,18 @@ impl SystemFailureCircuitBreaker {
         class: Option<FailureClass>,
         step_name: &str,
         reason: &str,
+    ) -> bool {
+        self.record_outcome_at_for_vu(now, class, step_name, reason, None)
+    }
+
+    /// Deterministic timestamped variant with optional triggering `vu_id`.
+    pub fn record_outcome_at_for_vu(
+        &self,
+        now: Instant,
+        class: Option<FailureClass>,
+        step_name: &str,
+        reason: &str,
+        vu_id: Option<u32>,
     ) -> bool {
         if !self.enabled || self.tripped.load(Ordering::Acquire) {
             return self.tripped.load(Ordering::Acquire);
@@ -234,6 +285,8 @@ impl SystemFailureCircuitBreaker {
                 "Circuit breaker tripped after {} consecutive system failure(s) within {}ms window (step '{}': {})",
                 guard.consecutive_system_failures, window_ms, step_name, reason
             ));
+            guard.tripped_at = Some(Utc::now());
+            guard.tripped_vu_id = vu_id;
             self.tripped.store(true, Ordering::Release);
             self.trip_token.cancel();
             return true;
@@ -254,6 +307,8 @@ impl SystemFailureCircuitBreaker {
                     step_name,
                     reason
                 ));
+                guard.tripped_at = Some(Utc::now());
+                guard.tripped_vu_id = vu_id;
                 self.tripped.store(true, Ordering::Release);
                 self.trip_token.cancel();
                 return true;

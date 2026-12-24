@@ -319,11 +319,11 @@ impl VuWorker {
         };
         match status {
             StepStatus::Success => {
-                cb.record_outcome(None, step_name, "");
+                cb.record_outcome_for_vu(None, step_name, "", Some(self.vu_id));
             }
             StepStatus::Failed(reason) => {
                 let class = self.last_failure_class.unwrap_or(FailureClass::Business);
-                cb.record_outcome(Some(class), step_name, reason);
+                cb.record_outcome_for_vu(Some(class), step_name, reason, Some(self.vu_id));
             }
             StepStatus::Skipped(_) => {}
         }

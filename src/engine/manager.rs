@@ -419,6 +419,7 @@ impl RunManager {
                 .map(|v| v.secret_names.clone())
                 .unwrap_or_default(),
             step_traces_truncated: false,
+            circuit_breaker: None,
         };
         if let Ok(meta_json) = serde_json::to_string(&final_meta) {
             let _ = self.store.set_run_meta(run_id, &meta_json);
@@ -515,6 +516,7 @@ impl RunManager {
                 .map(|v| v.secret_names.clone())
                 .unwrap_or_default(),
             step_traces_truncated: false,
+            circuit_breaker: None,
         };
         if let Ok(meta_json) = serde_json::to_string(&initial_meta) {
             let _ = self.store.set_run_meta(&run_id, &meta_json);
@@ -785,6 +787,7 @@ impl RunManager {
                         let launch_at = run_tokio_start + start_delay;
                         let exit_state = wait_until_vu_launch(
                             &cancel_token_clone,
+                            cb_clone.trip_token(),
                             launch_at,
                             hard_timeout_deadline,
                         )
@@ -813,6 +816,20 @@ impl RunManager {
                         }
                     }
 
+                    if cb_clone.is_tripped() {
+                        let now = Utc::now();
+                        vu_tracker_clone.mark_finished(vu_id, "Skipped (CB)", now, now, 0);
+                        return VuRunOutcome {
+                            vu_id,
+                            state: "Skipped (CB)".to_string(),
+                            started_at: now,
+                            completed_at: now,
+                            elapsed_ms: 0,
+                            is_hard_error: false,
+                            error_msg: None,
+                        };
+                    }
+
                     let vu_started_at = Utc::now();
                     vu_tracker_clone.mark_running(vu_id, vu_started_at);
                     let vu_instant = Instant::now();
@@ -822,9 +839,9 @@ impl RunManager {
                             .with_pool_manager(Some(pool_manager_clone))
                             .with_resolved_variables(Some(resolved_vars_clone))
                             .with_prometheus(prometheus_clone)
-                            .with_collector(Some(collector_clone))
+                            .with_collector(Some(collector_clone.clone()))
                             .with_cancellation(cancel_token_clone)
-                            .with_circuit_breaker(Some(cb_clone));
+                            .with_circuit_breaker(Some(cb_clone.clone()));
 
                     let timeout_duration = hard_timeout_deadline
                         .saturating_duration_since(tokio::time::Instant::now());
@@ -836,7 +853,14 @@ impl RunManager {
                     let vu_outcome = match outcome {
                         Ok(Ok(None)) => VuRunOutcome {
                             vu_id,
-                            state: if worker.stopped_by_exhaustion() {
+                            state: if cb_clone.is_tripped() {
+                                let (passed, failed, _) = collector_clone.vu_step_counts(vu_id);
+                                if passed + failed == 0 {
+                                    "Skipped (CB)".to_string()
+                                } else {
+                                    "Aborted (CB)".to_string()
+                                }
+                            } else if worker.stopped_by_exhaustion() {
                                 "Stopped".to_string()
                             } else {
                                 "Completed".to_string()
@@ -969,6 +993,14 @@ impl RunManager {
         let run_elapsed_ms = run_instant.elapsed().as_millis() as u64;
         let vu_stats = build_vu_stats(outcomes, &collector, is_cancelled);
         let step_traces_truncated = collector.is_truncated();
+        let circuit_breaker_info = circuit_breaker.trip_snapshot().map(|mut info| {
+            info.reason = info
+                .reason
+                .map(|r| scrub_secret_substrings(&r, &resolved_vars.secret_values));
+            info.skipped_vu_count = vu_stats.iter().filter(|v| v.state == "Skipped (CB)").count();
+            info.aborted_vu_count = vu_stats.iter().filter(|v| v.state == "Aborted (CB)").count();
+            info
+        });
 
         let interim_meta = RunOperationalStats {
             started_at: run_started_at,
@@ -981,6 +1013,7 @@ impl RunManager {
             resolved_global_variables: resolved_vars.non_secret_snapshot.clone(),
             secret_variable_names: resolved_vars.secret_names.clone(),
             step_traces_truncated,
+            circuit_breaker: circuit_breaker_info,
         };
 
         let summary_for_rules = collector.to_run_summary(Some(&interim_meta));
@@ -1349,9 +1382,13 @@ async fn execute_shard_stateless_inner(spec: ShardExecutionSpec) -> Result<Shard
         let handle = task::spawn(async move {
             if start_delay > Duration::ZERO {
                 let launch_at = anchor_tokio + start_delay;
-                if let Some(early_state) =
-                    wait_until_vu_launch(&cancel_token_clone, launch_at, hard_timeout_deadline)
-                        .await
+                if let Some(early_state) = wait_until_vu_launch(
+                    &cancel_token_clone,
+                    cb_clone.trip_token(),
+                    launch_at,
+                    hard_timeout_deadline,
+                )
+                .await
                 {
                     let now = Utc::now();
                     vu_tracker_clone.mark_finished(vu_id, &early_state, now, now, 0);
@@ -1376,6 +1413,20 @@ async fn execute_shard_stateless_inner(spec: ShardExecutionSpec) -> Result<Shard
                 }
             }
 
+            if cb_clone.is_tripped() {
+                let now = Utc::now();
+                vu_tracker_clone.mark_finished(vu_id, "Skipped (CB)", now, now, 0);
+                return VuRunOutcome {
+                    vu_id,
+                    state: "Skipped (CB)".to_string(),
+                    started_at: now,
+                    completed_at: now,
+                    elapsed_ms: 0,
+                    is_hard_error: false,
+                    error_msg: None,
+                };
+            }
+
             let vu_started_at = Utc::now();
             vu_tracker_clone.mark_running(vu_id, vu_started_at);
             let vu_instant = Instant::now();
@@ -1383,14 +1434,14 @@ async fn execute_shard_stateless_inner(spec: ShardExecutionSpec) -> Result<Shard
                 vu_id,
                 Arc::clone(&plan_clone),
                 run_deadline,
-                collector_clone,
+                collector_clone.clone(),
                 trace_sink_clone,
             )
             .with_data_sources(data_sources_clone)
             .with_pool_manager(Some(pool_manager_clone))
             .with_resolved_variables(Some(resolved_vars_clone))
             .with_cancellation(cancel_token_clone)
-            .with_circuit_breaker(Some(cb_clone));
+            .with_circuit_breaker(Some(cb_clone.clone()));
 
             let timeout_duration =
                 hard_timeout_deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -1401,7 +1452,14 @@ async fn execute_shard_stateless_inner(spec: ShardExecutionSpec) -> Result<Shard
             let vu_outcome = match outcome {
                 Ok(Ok(None)) => VuRunOutcome {
                     vu_id,
-                    state: if worker.stopped_by_exhaustion() {
+                    state: if cb_clone.is_tripped() {
+                        let (passed, failed, _) = collector_clone.vu_step_counts(vu_id);
+                        if passed + failed == 0 {
+                            "Skipped (CB)".to_string()
+                        } else {
+                            "Aborted (CB)".to_string()
+                        }
+                    } else if worker.stopped_by_exhaustion() {
                         "Stopped".to_string()
                     } else {
                         "Completed".to_string()
@@ -1645,11 +1703,15 @@ pub fn compute_vu_start_delay(
 
 async fn wait_until_vu_launch(
     cancel_token: &CancellationToken,
+    cb_trip_token: &CancellationToken,
     launch_at: tokio::time::Instant,
     hard_timeout_deadline: tokio::time::Instant,
 ) -> Option<String> {
     if cancel_token.is_cancelled() {
         return Some("Cancelled".to_string());
+    }
+    if cb_trip_token.is_cancelled() {
+        return Some("Skipped (CB)".to_string());
     }
     let now = tokio::time::Instant::now();
     if now >= hard_timeout_deadline {
@@ -1663,6 +1725,7 @@ async fn wait_until_vu_launch(
     tokio::select! {
         biased;
         _ = cancel_token.cancelled() => Some("Cancelled".to_string()),
+        _ = cb_trip_token.cancelled() => Some("Skipped (CB)".to_string()),
         _ = tokio::time::sleep_until(wake_at) => {
             if tokio::time::Instant::now() >= hard_timeout_deadline && launch_at > hard_timeout_deadline {
                 Some("TimedOut".to_string())

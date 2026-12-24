@@ -34,8 +34,9 @@ pub use live::{
 
 use crate::dsl::dsl_parser::BusinessRule;
 use crate::engine::state::{
-    BusinessRuleResult, CustomMetricDimensionSummary, CustomMetricSummary, PollTimeoutDiagnostic,
-    ResourceUsageStats, RunOperationalStats, RunProgress, StepResult, StepStatus, VuStats,
+    BusinessRuleResult, CircuitBreakerTripInfo, CustomMetricDimensionSummary, CustomMetricSummary,
+    PollTimeoutDiagnostic, ResourceUsageStats, RunOperationalStats, RunProgress, StepResult,
+    StepStatus, VuStats,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -114,6 +115,8 @@ pub struct RunSummary {
     pub rolling_throughput_steps_per_sec: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<RunProgress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub circuit_breaker: Option<CircuitBreakerTripInfo>,
 }
 
 /// Computes step latency/error metrics without run-level operational metadata.
@@ -151,6 +154,7 @@ pub fn summarize_results_with_meta(
         .map(|m| m.secret_variable_names.clone())
         .unwrap_or_default();
     let step_traces_truncated = meta.is_some_and(|m| m.step_traces_truncated);
+    let circuit_breaker = meta.and_then(|m| m.circuit_breaker.clone());
     let throughput_steps_per_sec = meta.map(|m| {
         if total_steps == 0 {
             0.0
@@ -194,6 +198,7 @@ pub fn summarize_results_with_meta(
             live_interval: None,
             rolling_throughput_steps_per_sec: None,
             progress: None,
+            circuit_breaker,
         };
     }
 
@@ -318,6 +323,7 @@ pub fn summarize_results_with_meta(
         live_interval: None,
         rolling_throughput_steps_per_sec: None,
         progress: None,
+        circuit_breaker,
     }
 }
 
@@ -784,6 +790,7 @@ mod tests {
             resolved_global_variables: BTreeMap::new(),
             secret_variable_names: Vec::new(),
             step_traces_truncated: false,
+            circuit_breaker: None,
         };
 
         let empty_summary = summarize_results_with_meta(&[], Some(&meta));

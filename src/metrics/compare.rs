@@ -800,6 +800,7 @@ fn aggregate_suite_summaries(suite_run: &SuiteRunRecord, members: &[RunSummary])
         live_interval: None,
         rolling_throughput_steps_per_sec: None,
         progress: None,
+        circuit_breaker: None,
     }
 }
 

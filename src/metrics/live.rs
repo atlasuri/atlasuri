@@ -305,6 +305,7 @@ impl LiveRunRegistry {
             resolved_global_variables: handle.resolved_global_variables.clone(),
             secret_variable_names: handle.secret_variable_names.clone(),
             step_traces_truncated: handle.collector.is_truncated(),
+            circuit_breaker: None,
         };
 
         let mut summary = handle.collector.to_run_summary(Some(&meta));
@@ -434,6 +435,8 @@ pub fn summarize_vu_states<'a>(states: impl IntoIterator<Item = &'a str>) -> VuP
             "Completed" => progress.completed += 1,
             "Failed" | "TimedOut" => progress.failed += 1,
             "Stopped" => progress.stopped += 1,
+            "Skipped (CB)" => progress.skipped_cb += 1,
+            "Aborted (CB)" => progress.aborted_cb += 1,
             "Cancelled" => progress.cancelled += 1,
             _ => progress.pending += 1,
         }
@@ -835,6 +838,7 @@ pub async fn build_live_summary_from_store(
             .map(|m| m.secret_variable_names.clone())
             .unwrap_or_default(),
         step_traces_truncated,
+        circuit_breaker: None,
     };
 
     let mut summary = collector.to_run_summary(Some(&op_meta));

@@ -303,7 +303,7 @@ config:
         *   `failure_rate_threshold` (float in `(0.0, 1.0]`, default `0.50`): Trip if `(system_failures_in_window / samples_in_window) >= failure_rate_threshold` once `samples_in_window >= min_samples`.
         *   `consecutive_failures` (optional integer `>= 1`, default `5`; set `0` or omit only if using rate-only or default behavior — validated `>= 1` when specified): Trip immediately after this many consecutive **system** failures even before `min_samples` is reached.
     *   **Classification:** Unrecovered transport/connection/timeout errors, HTTP `>= 500`, gRPC status codes `DEADLINE_EXCEEDED (4)`, `RESOURCE_EXHAUSTED (8)`, `INTERNAL (13)`, `UNAVAILABLE (14)`, `UNKNOWN (2)`, and LDAP server-outage codes classify as `FailureClass::System`. Unrecovered HTTP `4xx`, assertion/validation mismatches, `strict_variables` errors, and script failures classify as `FailureClass::Business`. Steps recovered by `retry` or `on_failure` count as healthy successes against consecutive system failure streaks.
-    *   **Trip Behavior:** Cancels all VUs immediately, marks the run `Failed("Circuit breaker tripped: ...")`, and increments the Prometheus counter `atlasuri_circuit_breaker_trips_total`.
+    *   **Trip Behavior:** Cancels all VUs immediately, marks the run `Failed("Circuit breaker tripped: ...")`, increments the Prometheus counter `atlasuri_circuit_breaker_trips_total`, records `"Skipped (CB)"` (zero steps executed) or `"Aborted (CB)"` (stopped mid-run) on affected `vu_stats` entries, and populates `RunSummary.circuit_breaker` (`tripped`, `tripped_at`, `reason`, `tripped_vu_id`, `threshold_config`, `skipped_vu_count`, `aborted_vu_count`).
 
 ### 3.6 gRPC Defaults (`config.grpc`)
 

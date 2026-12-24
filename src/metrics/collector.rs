@@ -648,6 +648,7 @@ impl StepTelemetryCollector {
             .unwrap_or_default();
         let step_traces_truncated =
             inner.step_traces_truncated || meta.is_some_and(|m| m.step_traces_truncated);
+        let circuit_breaker = meta.and_then(|m| m.circuit_breaker.clone());
 
         let throughput_steps_per_sec = meta.map(|m| {
             if total_steps == 0 {
@@ -698,6 +699,7 @@ impl StepTelemetryCollector {
                 live_interval: None,
                 rolling_throughput_steps_per_sec: None,
                 progress: None,
+                circuit_breaker,
             };
         }
 
@@ -739,6 +741,7 @@ impl StepTelemetryCollector {
             live_interval: None,
             rolling_throughput_steps_per_sec: None,
             progress: None,
+            circuit_breaker,
         }
     }
 

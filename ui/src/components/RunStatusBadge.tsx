@@ -15,8 +15,9 @@ interface RunStatusBadgeProps {
 
 export function RunStatusBadge({ run, summary, className }: RunStatusBadgeProps) {
   const stateInfo = parseRunState(run.state);
+  const cbTripped = summary?.circuit_breaker?.tripped === true;
 
-  if (stateInfo.isFailed) {
+  if (stateInfo.isFailed || cbTripped) {
     const progress = computeStepSuccessPct(run, summary);
     if (progress !== null) {
       const isZeroPct = progress.pct <= 0;
@@ -35,6 +36,13 @@ export function RunStatusBadge({ run, summary, className }: RunStatusBadgeProps)
         >
           {isZeroPct ? 'Failed' : `Failed · ${progress.pct}%`}
         </span>
+      );
+    }
+    if (cbTripped) {
+      return (
+        <Badge variant="destructive" className={cn('min-w-[104px]', className)}>
+          Failed
+        </Badge>
       );
     }
   }

@@ -8,8 +8,6 @@
 - [29. MCP Dataset Upload Tool (`upload_data_source`)](#29-mcp-dataset-upload-tool-upload_data_source)
 - [45. Declarative Run-Level Error Budget / SLA (`config.sla`)](#45-declarative-run-level-error-budget-sla-configsla)
 - [48. Add `config.grpc.preserve_proto_field_names` Option for gRPC JSON Responses](#48-add-configgrpcpreserve_proto_field_names-option-for-grpc-json-responses)
-- [66. Accurate Circuit Breaker Status and VU Display](#66-accurate-circuit-breaker-status-and-vu-display)
-- [67C. Full Write & Mutation Support for Cassandra](#67c-full-write-mutation-support-for-cassandra)
 
 ### Partially completed
 
@@ -26,8 +24,10 @@
 ### Completed
 
 - [59. Profiling with `hotpath-rs` + Prometheus/Grafana Dashboard — COMPLETED](#59-profiling-with-hotpath-rs--prometheusgrafana-dashboard--completed)
+- [66. Accurate Circuit Breaker Status and VU Display — COMPLETED](#66-accurate-circuit-breaker-status-and-vu-display--completed)
 - [67A. Full Write & Mutation Support for LDAP — COMPLETED](#67a-full-write-mutation-support-for-ldap--completed)
 - [67B. Full Write & Mutation Support for PostgreSQL — COMPLETED](#67b-full-write-mutation-support-for-postgresql--completed)
+- [67C. Full Write & Mutation Support for Cassandra — COMPLETED](#67c-full-write-mutation-support-for-cassandra)
 
 - [1. Run-Level Wall-Clock Duration & Lifecycle Timestamps — COMPLETED](#1-run-level-wall-clock-duration-lifecycle-timestamps-completed)
 - [2. Per-Run Resource Utilization Stats (CPU, Memory, Network, Storage) — COMPLETED](#2-per-run-resource-utilization-stats-cpu-memory-network-storage-completed)
@@ -556,22 +556,17 @@ Update the Atlasuri Admin UI page titles, refresh controls, tabs, tables, health
   - Navigating to Test Executions triggers 1 Chrome DevTools accessibility notice (`A form field element should have an id or name attribute` on the search runs input).
 - **Goal:** Add `whitespace-nowrap` to the `VU` cell, align `Class / Kind` badges horizontally (`flex-nowrap` / left-aligned), and add `id` / `name` attributes to the search runs `<Input>`.
 
-### 66. Accurate Circuit Breaker Status and VU Display
-- **Problem:** VUs stopped by `SystemFailureCircuitBreaker` record `state: "Completed"` in `src/engine/manager.rs`, which `vuStateToBadgeVariant` (`ui/src/lib/format.ts`) maps to green (`'success'`) and `RunInspector.tsx` renders as a 100% green progress bar when `totalSteps === 0`.
-- **Requirement 1 — Engine VU State & Trip Metadata (`src/engine/manager.rs`):**
-  - Check `circuit_breaker.is_tripped()` when a VU finishes and emit `"Skipped (CB)"` (zero steps executed) or `"Aborted (CB)"` (started steps, stopped mid-run) instead of `"Completed"`.
-  - Store trip metadata on the run summary: `tripped`, `tripped_at`, `reason` (scrubbed), `tripped_vu_id`, `threshold_config`, `skipped_vu_count`, and `aborted_vu_count`.
-- **Requirement 2 — Run Summary Circuit Breaker Banner (`ui/src/components/RunInspector.tsx`):**
-  - Display an amber **Circuit Breaker Tripped** banner at the top of the run summary with trip timestamp, `reason`, `threshold_config`, `skipped_vu_count`, and `aborted_vu_count`.
-  - Keep overall run state as `Failed` (never green `Completed`) when the circuit breaker trips.
-- **Requirement 3 — VU Table Status & Display (`ui/src/components/RunInspector.tsx`, `ui/src/lib/format.ts`):**
-  - Reuse the existing `State` column: map `"Skipped (CB)"` to neutral gray (`'secondary'`), `"Aborted (CB)"` to amber (`'warning'`), and `"Completed"` to green (`'success'`) only when all executed steps passed.
-  - Add tooltip `"Stopped: Circuit breaker tripped"` on `"Skipped (CB)"` and `"Aborted (CB)"` badges.
-  - Show `N/A` in gray text for latency/duration and a neutral gray progress bar (`0%` pass, `0%` fail) on `"Skipped (CB)"` VUs.
-- **Requirement 4 — Pass Rate & Completion Metrics:**
-  - Keep all executed `system` / `transport` failures (including those that triggered the trip) in the failure count; exclude only `"Skipped (CB)"` VUs from executed step pass rate.
-  - Display **Executed Pass Rate** (`Passed Steps / Executed Steps * 100`) and **Run Completion** (`Executed VUs / Planned VUs * 100`) separately when the circuit breaker trips.
-- **Out of Scope (Deferred):** Auto-resetting (`HALF_OPEN` / `CLOSING` / `CLOSED`) breaker states, `GET /runs/:run_id/circuit-breaker-timeline` endpoint, and export/filter changes.
+### 66. Accurate Circuit Breaker Status and VU Display — COMPLETED
+- **Status:** **COMPLETED**
+- **Goal:** Ensure VUs stopped by `SystemFailureCircuitBreaker` report `"Skipped (CB)"` / `"Aborted (CB)"`, persist structured trip metadata on `RunSummary`, and render accurately in the Admin UI.
+- **Completed Implementation:**
+  - Engine (`src/engine/circuit_breaker.rs`, `src/engine/state.rs`, `src/engine/worker.rs`, `src/engine/manager.rs`, `src/metrics/`): added `CircuitBreakerTripInfo` & `CircuitBreakerThresholdConfig` on `RunOperationalStats`/`RunSummary`, `skipped_cb`/`aborted_cb` on `VuProgress`, immediate `wait_until_vu_launch` wakeup on `cb.trip_token()`, `"Skipped (CB)"` / `"Aborted (CB)"` VU states, and secret scrubbing of `circuit_breaker.reason`.
+  - Admin UI (`ui/src/api/types.ts`, `ui/src/lib/format.ts`, `ui/src/components/RunStatusBadge.tsx`, `ui/src/components/RunInspector.tsx`): added amber **Circuit Breaker Tripped** banner with timestamp, `reason`, `threshold_config`, `skipped_vu_count`, `aborted_vu_count`, **Executed Pass Rate**, **Run Completion**, `Failed` run status enforcement, `"Skipped (CB)"`/`"Aborted (CB)"` badge variants + tooltips, and `N/A` + neutral progress bar for `"Skipped (CB)"` VUs.
+- **Verification:**
+  - `cargo test --lib circuit_breaker`: 3/3 passed; `cargo test --test headerless_csv_and_iterations_test test_circuit_breaker`: 1/1 passed; `cargo test --test connector_error_retry_test`: 6/6 passed.
+  - `tests/circuit_breaker_vu_display_test.rs`: 2/2 passed (in-process HTTP wire test + live Podman `go-httpbin` container `http://127.0.0.1:18089` validating real `503` trip, `"Skipped (CB)"` ramp-up wakeup, and `RunSummary.circuit_breaker`).
+  - Admin UI: `npm --prefix ui run typecheck && npm --prefix ui test && npm --prefix ui run build` passed (14/14 test files, 52/52 tests).
+  - Docs synced: `DSL_SPECIFICATION.md` (§3.5).
 
 ### 67A. Full Write & Mutation Support for LDAP — COMPLETED
 - **Status:** **COMPLETED**
