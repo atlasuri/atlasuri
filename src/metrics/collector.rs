@@ -145,6 +145,32 @@ impl PendingBucketAcc {
     }
 }
 
+/// Point-in-time delta snapshot of a single adaptive-load evaluation window.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AdaptiveWindowSnapshot {
+    pub samples: usize,
+    pub failed_steps: usize,
+    pub unrecovered_failures: usize,
+    pub p99_ms: f64,
+    pub error_rate: f64,
+}
+
+struct AdaptiveWindowAcc {
+    histogram: Histogram<u64>,
+    samples: usize,
+    failed_steps: usize,
+}
+
+impl AdaptiveWindowAcc {
+    fn new() -> Self {
+        Self {
+            histogram: new_histogram(),
+            samples: 0,
+            failed_steps: 0,
+        }
+    }
+}
+
 struct CollectorInner {
     skip_reasons: BTreeMap<String, usize>,
     trace_mode: TraceMode,
@@ -170,6 +196,8 @@ struct CollectorInner {
     stored_trace_count: usize,
     step_traces_truncated: bool,
     pending_buckets: BTreeMap<(String, String), PendingBucketAcc>,
+    adaptive_window: Option<AdaptiveWindowAcc>,
+    adaptive_unrecovered_baseline: usize,
 }
 
 /// Thread-safe streaming telemetry collector backed by mergeable `HDRHistogram`s.
@@ -208,6 +236,8 @@ impl StepTelemetryCollector {
                     stored_trace_count: 0,
                     step_traces_truncated: false,
                     pending_buckets: BTreeMap::new(),
+                    adaptive_window: None,
+                    adaptive_unrecovered_baseline: 0,
                 }),
                 label = "telemetry_collector_inner"
             ),
@@ -222,6 +252,46 @@ impl StepTelemetryCollector {
             inner.max_stored_traces = max_traces;
         }
         self
+    }
+
+    /// Enables isolated windowed delta tracking for closed-loop adaptive load control.
+    #[must_use]
+    pub fn with_adaptive_window(self) -> Self {
+        {
+            let mut inner = self.lock_inner();
+            inner.adaptive_window = Some(AdaptiveWindowAcc::new());
+            inner.adaptive_unrecovered_baseline = compute_total_unrecovered(&inner);
+        }
+        self
+    }
+
+    /// Drains the current adaptive-load evaluation window without mutating cumulative histograms.
+    #[must_use]
+    pub fn take_adaptive_window_snapshot(&self) -> AdaptiveWindowSnapshot {
+        let mut inner = self.lock_inner();
+        let Some(window) = inner.adaptive_window.replace(AdaptiveWindowAcc::new()) else {
+            return AdaptiveWindowSnapshot::default();
+        };
+        let total_unrecovered = compute_total_unrecovered(&inner);
+        let unrecovered_failures =
+            total_unrecovered.saturating_sub(inner.adaptive_unrecovered_baseline);
+        inner.adaptive_unrecovered_baseline =
+            inner.adaptive_unrecovered_baseline.max(total_unrecovered);
+        let (p99_ms, error_rate) = if window.samples == 0 {
+            (0.0, 0.0)
+        } else {
+            (
+                window.histogram.value_at_quantile(0.99) as f64,
+                unrecovered_failures as f64 / window.samples as f64,
+            )
+        };
+        AdaptiveWindowSnapshot {
+            samples: window.samples,
+            failed_steps: window.failed_steps,
+            unrecovered_failures,
+            p99_ms,
+            error_rate: error_rate.clamp(0.0, 1.0),
+        }
     }
 
     fn lock_inner(&self) -> hotpath::wrap::std::sync::MutexGuard<'_, CollectorInner> {
@@ -273,6 +343,13 @@ impl StepTelemetryCollector {
         };
         let _ = inner.overall_histogram.record(result.latency_ms);
         inner.total_steps += 1;
+        if let Some(window) = inner.adaptive_window.as_mut() {
+            let _ = window.histogram.record(result.latency_ms);
+            window.samples += 1;
+            if is_failed {
+                window.failed_steps += 1;
+            }
+        }
         inner.min_latency_ms = Some(
             inner
                 .min_latency_ms
@@ -700,6 +777,7 @@ impl StepTelemetryCollector {
                 rolling_throughput_steps_per_sec: None,
                 progress: None,
                 circuit_breaker,
+                adaptive_load: None,
             };
         }
 
@@ -742,6 +820,7 @@ impl StepTelemetryCollector {
             rolling_throughput_steps_per_sec: None,
             progress: None,
             circuit_breaker,
+            adaptive_load: None,
         }
     }
 

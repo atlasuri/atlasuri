@@ -385,6 +385,9 @@ scenario:
         trace_sink: Arc::new(BoundedTraceBuffer::new(1024 * 1024)),
         cancellation: CancellationToken::new(),
         live_handle_slot: None,
+        active_vu_limit: None,
+        graceful_stop: None,
+        active_vu_counter: None,
     })
     .await
     .unwrap();

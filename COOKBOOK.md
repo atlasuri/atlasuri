@@ -3,7 +3,7 @@
 The built-in `atl` command accepts the same options as `atlasuri` in every CLI example.
 
 > **Audience:** Autonomous AI Agents (via MCP / CLI / REST) and Software / QA / SRE Engineers.  
-> **Status:** Complete Verified Library — **12 Chapters** (`102` Runnable Recipes + `1` Module Schema Fixture + `9` Negative Compile/Schema/Guardrail Fixtures + `2` Profiles References across Chapters 1–12).
+> **Status:** Complete Verified Library — **12 Chapters** (`103` Runnable Recipes + `1` Module Schema Fixture + `9` Negative Compile/Schema/Guardrail Fixtures + `2` Profiles References across Chapters 1–12).
 > **Companion Reference:** [DSL_SPECIFICATION.md](./DSL_SPECIFICATION.md)  
 > **Automated Harness:** [`tests/cookbook_test.rs`](./tests/cookbook_test.rs)
 
@@ -307,7 +307,7 @@ Worker availability, such as busy or saturated, describes capacity.
 The ordering uses node liveness and heartbeat time.
 The same ordering applies to associated and unassigned workers.
 
-### [Chapter 7 — Load Pacing, Custom Metrics & Business SLA Gates](./docs/cookbook/07_load_metrics_and_sla.md) *(10/10 Verified)*
+### [Chapter 7 — Load Pacing, Custom Metrics & Business SLA Gates](./docs/cookbook/07_load_metrics_and_sla.md) *(11/11 Verified)*
 
 | ID | Recipe | Features Combined | YAML Fixture | Status |
 |----|--------|-------------------|--------------|--------|
@@ -321,6 +321,7 @@ The same ordering applies to associated and unassigned workers.
 | `7.8` | Production Load Profile & Multi-SLA Gate | 6 VUs `step`, `shuffle` JSON + `csv`, chaos retries, 6 concurrent SLA gates | [`08_production_load_profile_with_multi_sla_gate.yaml`](./cookbook/recipes/07_load_metrics_sla/08_production_load_profile_with_multi_sla_gate.yaml) | `Verified` |
 | `7.9` | Fixed `iterations` & System `circuit_breaker` | `config.iterations: 3`, `circuit_breaker`, expected `404` tolerance, SLA | [`09_fixed_iterations_and_system_circuit_breaker.yaml`](./cookbook/recipes/07_load_metrics_sla/09_fixed_iterations_and_system_circuit_breaker.yaml) | `Verified` |
 | `7.10` | Run Metadata & Think Time | VU and run metadata, typed JSON, per-step pacing override | [`10_run_metadata_and_think_time.yaml`](./cookbook/recipes/07_load_metrics_sla/10_run_metadata_and_think_time.yaml) | `Verified` |
+| `7.11` | Closed-Loop Adaptive Load & Breakpoint Finder | `config.adaptive`, AIMD + binary narrowing, `slo` ceilings, `timeline` telemetry | [`11_adaptive_load_breakpoint_finder.yaml`](./cookbook/recipes/07_load_metrics_sla/11_adaptive_load_breakpoint_finder.yaml) | `Verified` |
 
 ### [Chapter 8 — Modularity & Composition](./docs/cookbook/08_modularity_and_composition.md) *(5/5 Verified + 1 Module Fixture)*
 

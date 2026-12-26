@@ -22,3 +22,4 @@ scratch_*
 /test_file.txt
 /tests/azure/functions-sut/node_modules/
 .idea/
+specs

@@ -103,6 +103,10 @@ struct ActiveShardEntry {
     collector: Arc<StepTelemetryCollector>,
     trace_sink: Arc<BoundedTraceBuffer>,
     cancel_token: CancellationToken,
+    graceful_stop: CancellationToken,
+    target_vu_tx: Option<tokio::sync::watch::Sender<usize>>,
+    active_vu_counter: Arc<std::sync::atomic::AtomicUsize>,
+    is_adaptive: bool,
     live_handle_slot: Arc<Mutex<Option<Arc<crate::metrics::LiveShardHandle>>>>,
 }
 
@@ -733,6 +737,8 @@ impl WorkerAgent {
                             shard_id: String,
                             collector: Arc<StepTelemetryCollector>,
                             trace_sink: Arc<BoundedTraceBuffer>,
+                            active_vu_counter: Arc<std::sync::atomic::AtomicUsize>,
+                            is_adaptive: bool,
                             live_opt: Option<Arc<crate::metrics::LiveShardHandle>>,
                         }
 
@@ -751,6 +757,8 @@ impl WorkerAgent {
                                         shard_id: e.shard_id.clone(),
                                         collector: Arc::clone(&e.collector),
                                         trace_sink: Arc::clone(&e.trace_sink),
+                                        active_vu_counter: Arc::clone(&e.active_vu_counter),
+                                        is_adaptive: e.is_adaptive,
                                         live_opt,
                                     }
                                 })
@@ -778,6 +786,8 @@ impl WorkerAgent {
                             shard_id,
                             collector,
                             trace_sink,
+                            active_vu_counter,
+                            is_adaptive,
                             live_opt,
                         } in snapshot
                         {
@@ -791,6 +801,15 @@ impl WorkerAgent {
                             }
                             if let Some(live) = live_opt {
                                 let art = live.capture_artifact(now_dt);
+                                let shard_active_vus = if is_adaptive {
+                                    u32::try_from(
+                                        active_vu_counter
+                                            .load(std::sync::atomic::Ordering::Acquire),
+                                    )
+                                    .unwrap_or(u32::MAX)
+                                } else {
+                                    live.vu_tracker.vu_progress().active
+                                };
                                 shard_live_states.push(ShardLiveStateProto {
                                     run_id,
                                     shard_id,
@@ -802,6 +821,7 @@ impl WorkerAgent {
                                     step_traces_truncated: art.step_traces_truncated,
                                     failure_groups_json: serde_json::to_string(&art.failure_groups)
                                         .unwrap_or_else(|_| "[]".to_string()),
+                                    active_vus: shard_active_vus,
                                 });
                             }
                         }
@@ -837,12 +857,38 @@ impl WorkerAgent {
                             Ok(Ok(resp)) => {
                                 *hb_last_contact.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
                                 let inner = resp.into_inner();
-                                for cmd in inner.commands {
-                                    if cmd.should_cancel {
-                                        let guard = hb_shards.lock().unwrap_or_else(|e| e.into_inner());
+                                let mut applied_cmd_target = false;
+                                {
+                                    let guard = hb_shards.lock().unwrap_or_else(|e| e.into_inner());
+                                    for cmd in inner.commands {
                                         if let Some(entry) = guard.get(&cmd.shard_id) {
-                                            info!(worker_id = %hb_cfg.worker_id, shard_id = %cmd.shard_id, "cancelling active shard per manager directive");
-                                            entry.cancel_token.cancel();
+                                            if cmd.should_cancel {
+                                                info!(worker_id = %hb_cfg.worker_id, shard_id = %cmd.shard_id, "cancelling active shard per manager directive");
+                                                entry.cancel_token.cancel();
+                                            }
+                                            if cmd.graceful_stop {
+                                                info!(worker_id = %hb_cfg.worker_id, shard_id = %cmd.shard_id, "gracefully stopping adaptive shard per manager directive");
+                                                entry.graceful_stop.cancel();
+                                            }
+                                            if let Some(target) = cmd.target_active_vus {
+                                                applied_cmd_target = true;
+                                                if let Some(tx) = &entry.target_vu_tx {
+                                                    let _ = tx.send(target as usize);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if !applied_cmd_target
+                                        && let Some(worker_target) = inner.target_active_vus
+                                    {
+                                        let adaptive_entries: Vec<&ActiveShardEntry> = guard
+                                            .values()
+                                            .filter(|e| e.is_adaptive)
+                                            .collect();
+                                        if adaptive_entries.len() == 1
+                                            && let Some(tx) = &adaptive_entries[0].target_vu_tx
+                                        {
+                                            let _ = tx.send(worker_target as usize);
                                         }
                                     }
                                 }
@@ -981,6 +1027,22 @@ impl WorkerAgent {
                             );
                             let trace_sink = Arc::new(BoundedTraceBuffer::new(self.config.trace_buffer_max_bytes));
                             let shard_cancel = CancellationToken::new();
+                            let graceful_stop = CancellationToken::new();
+                            let active_vu_counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                            let (is_adaptive, target_vu_tx, target_vu_rx) =
+                                if let Some(adaptive_cfg) = &plan.config.adaptive {
+                                    let shard_cap = u64::from(vu_count.max(1));
+                                    let total_cap = u64::from(claim.total_vus.max(1));
+                                    let initial_share = ((u64::from(adaptive_cfg.initial_vus)
+                                        * shard_cap)
+                                        / total_cap)
+                                        .clamp(1, shard_cap)
+                                        as usize;
+                                    let (tx, rx) = tokio::sync::watch::channel(initial_share);
+                                    (true, Some(tx), Some(rx))
+                                } else {
+                                    (false, None, None)
+                                };
                             let live_handle_slot = Arc::new(Mutex::new(None));
 
                             active_vus.fetch_add(vu_count, Ordering::SeqCst);
@@ -994,6 +1056,10 @@ impl WorkerAgent {
                                         collector: Arc::clone(&collector),
                                         trace_sink: Arc::clone(&trace_sink),
                                         cancel_token: shard_cancel.clone(),
+                                        graceful_stop: graceful_stop.clone(),
+                                        target_vu_tx,
+                                        active_vu_counter: Arc::clone(&active_vu_counter),
+                                        is_adaptive,
                                         live_handle_slot: Arc::clone(&live_handle_slot),
                                     },
                                 );
@@ -1101,6 +1167,17 @@ impl WorkerAgent {
                                         trace_sink: Arc::clone(&trace_sink),
                                         cancellation: shard_cancel,
                                         live_handle_slot: Some(Arc::clone(&live_handle_slot)),
+                                        active_vu_limit: target_vu_rx,
+                                        graceful_stop: if is_adaptive {
+                                            Some(graceful_stop)
+                                        } else {
+                                            None
+                                        },
+                                        active_vu_counter: if is_adaptive {
+                                            Some(Arc::clone(&active_vu_counter))
+                                        } else {
+                                            None
+                                        },
                                     };
                                     execute_shard_stateless(spec).await
                                 };

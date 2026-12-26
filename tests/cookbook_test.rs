@@ -1140,7 +1140,7 @@ fn cookbook_doc_index_consistency() {
 
     // Every recipe YAML under cookbook/recipes/07_load_metrics_sla must be linked in both COOKBOOK.md and ch7_md
     let ch7_recipes = collect_yaml_files(&root.join("cookbook/recipes/07_load_metrics_sla"));
-    assert_eq!(ch7_recipes.len(), 10, "Expected 10 Chapter 7 recipe files");
+    assert_eq!(ch7_recipes.len(), 11, "Expected 11 Chapter 7 recipe files");
 
     for recipe_path in &ch7_recipes {
         let fname = recipe_path.file_name().unwrap().to_str().unwrap();
@@ -4047,6 +4047,22 @@ async fn cookbook_chapter_07_recipes_execute_and_assert() {
         assert_eq!(body["environment"], "staging");
     }
 
+    // Recipe 11: Closed-loop adaptive load breakpoint finder (offline mock)
+    let (state, _results, summary) = run_recipe_with_summary(
+        "cookbook/recipes/07_load_metrics_sla/11_adaptive_load_breakpoint_finder.yaml",
+        None,
+    )
+    .await;
+    assert_eq!(state, RunState::Completed);
+    let adaptive = summary
+        .adaptive_load
+        .expect("Expected adaptive_load summary on Recipe 7.11");
+    assert_eq!(adaptive.strategy, "breakpoint");
+    assert!(
+        !adaptive.timeline.is_empty(),
+        "Expected at least one adaptive evaluation tick"
+    );
+
     server_handle.stop(true).await;
 }
 
@@ -4135,6 +4151,44 @@ validation:
 "#;
     let plan4 = TestPlan::from_yaml_str(op_no_thresh_yaml).unwrap();
     assert!(Compiler::compile(&plan4).is_err());
+
+    // 3b. Compile guardrails: adaptive mutual exclusion with ramp_up & missing SLO
+    let adaptive_ramp_yaml = r#"
+test: cookbook.load.adaptive_with_ramp
+config:
+  virtual_users: 10
+  ramp_up: 2s
+  adaptive:
+    slo:
+      max_p99_ms: 200.0
+scenario:
+  - name: step1
+    protocol: script
+    script: |
+      context.ok = "true";
+"#;
+    let err_ar = Compiler::compile(&TestPlan::from_yaml_str(adaptive_ramp_yaml).unwrap())
+        .unwrap_err()
+        .to_string();
+    assert!(err_ar.contains("mutually exclusive"), "{err_ar}");
+
+    let adaptive_no_slo_yaml = r#"
+test: cookbook.load.adaptive_no_slo
+config:
+  virtual_users: 10
+  adaptive:
+    slo:
+      max_client_cpu: 0.85
+scenario:
+  - name: step1
+    protocol: script
+    script: |
+      context.ok = "true";
+"#;
+    let err_ns = Compiler::compile(&TestPlan::from_yaml_str(adaptive_no_slo_yaml).unwrap())
+        .unwrap_err()
+        .to_string();
+    assert!(err_ns.contains("max_p99_ms"), "{err_ns}");
 
     // 4. Runtime guardrail: SLA breach fails run even when every individual step passed
     let sla_breach_yaml = r#"

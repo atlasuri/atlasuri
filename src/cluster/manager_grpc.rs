@@ -15,6 +15,7 @@ use crate::cluster::{
     HEARTBEAT_INTERVAL_SECS, SHARD_LEASE_TIMEOUT_SECS, SOFT_AFFINITY_RECLAIM_SECS,
     WORKER_OVERLOAD_THRESHOLD_PCT,
 };
+use crate::engine::adaptive_controller::{AdaptiveController, WindowSample};
 use crate::engine::compiler::scrub_plan_for_storage;
 use crate::engine::context::{VuContext, scrub_secret_substrings};
 use crate::engine::data_source::{
@@ -26,8 +27,8 @@ use crate::engine::feed_store::{
 };
 use crate::engine::mapped_data_source::MappedSchedule;
 use crate::engine::state::{
-    CompiledIterations, ExecutionPlan, ResourceUsageStats, RunOperationalStats, RunState,
-    StepResult, StepStatus, VuStats,
+    CompiledAdaptiveConfig, CompiledIterations, ExecutionPlan, ResourceUsageStats,
+    RunOperationalStats, RunState, StepResult, StepStatus, VuStats,
 };
 use crate::engine::storage::{
     ArtifactStore, ControlPlaneStore, DataFeedLeaseRecord, MetricBucketRecord, MetricsStore,
@@ -258,6 +259,155 @@ struct CachedScheduleEntry {
     schedule: Arc<MappedSchedule>,
 }
 
+struct AdaptiveShardInfo {
+    worker_id: String,
+    capacity: u32,
+    shard_index: u32,
+    active_vus: u32,
+}
+
+struct DistributedAdaptiveRun {
+    config: CompiledAdaptiveConfig,
+    controller: AdaptiveController,
+    started_at: DateTime<Utc>,
+    last_eval_at: DateTime<Utc>,
+    window_histogram: hdrhistogram::Histogram<u64>,
+    window_samples: usize,
+    window_unrecovered_failures: usize,
+    shards: HashMap<String, AdaptiveShardInfo>,
+    shard_targets: HashMap<String, u32>,
+    worker_cpu_fractions: HashMap<String, f64>,
+    graceful_stop: bool,
+    effective_max_vus: u32,
+}
+
+impl DistributedAdaptiveRun {
+    fn new(
+        config: CompiledAdaptiveConfig,
+        effective_max_vus: u32,
+        now: DateTime<Utc>,
+    ) -> Self {
+        let controller = AdaptiveController::new(config.clone(), effective_max_vus);
+        Self {
+            config,
+            controller,
+            started_at: now,
+            last_eval_at: now,
+            window_histogram: new_adaptive_histogram(),
+            window_samples: 0,
+            window_unrecovered_failures: 0,
+            shards: HashMap::new(),
+            shard_targets: HashMap::new(),
+            worker_cpu_fractions: HashMap::new(),
+            graceful_stop: false,
+            effective_max_vus: effective_max_vus.max(1),
+        }
+    }
+
+    fn recompute_targets(&mut self, total_target: u32) {
+        let clamped = total_target.min(self.effective_max_vus).max(1);
+        let specs: Vec<(String, u32, u32)> = self
+            .shards
+            .iter()
+            .map(|(id, info)| (id.clone(), info.capacity, info.shard_index))
+            .collect();
+        self.shard_targets = distribute_target_vus(clamped, &specs);
+    }
+
+    fn record_bucket(&mut self, bucket: &MetricBucketProto) {
+        let count = usize::try_from(bucket.passed_count.saturating_add(bucket.failed_count))
+            .unwrap_or(usize::MAX);
+        if count == 0 {
+            return;
+        }
+        if !bucket.histogram_v2_deflate.is_empty() {
+            let mut cursor = std::io::Cursor::new(&bucket.histogram_v2_deflate);
+            match hdrhistogram::serialization::Deserializer::new().deserialize(&mut cursor) {
+                Ok(hist) => {
+                    let _ = self.window_histogram.add(&hist);
+                }
+                Err(e) => {
+                    warn!(
+                        run_id = %bucket.run_id,
+                        shard_id = %bucket.shard_id,
+                        error = %e,
+                        "failed to deserialize adaptive window histogram bucket"
+                    );
+                }
+            }
+        }
+        self.window_samples = self.window_samples.saturating_add(count);
+        let unrec = usize::try_from(bucket.unrecovered_failures).unwrap_or(usize::MAX);
+        self.window_unrecovered_failures = self.window_unrecovered_failures.saturating_add(unrec);
+    }
+}
+
+fn new_adaptive_histogram() -> hdrhistogram::Histogram<u64> {
+    hdrhistogram::Histogram::<u64>::new_with_bounds(1, 3_600_000, 3)
+        .unwrap_or_else(|_| hdrhistogram::Histogram::<u64>::new(3).expect("valid histogram"))
+}
+
+/// Splits `total_target` VUs proportionally across shards `(shard_id, capacity, shard_index)`.
+///
+/// Allocates integer floor shares clamped to each shard's capacity, then assigns any
+/// remainder `+1` round-robin in ascending `shard_index` order.
+#[must_use]
+pub fn distribute_target_vus(
+    total_target: u32,
+    shards: &[(String, u32, u32)],
+) -> HashMap<String, u32> {
+    let mut out = HashMap::with_capacity(shards.len());
+    if shards.is_empty() {
+        return out;
+    }
+
+    let mut ordered: Vec<(&str, u32, u32)> = shards
+        .iter()
+        .map(|(id, cap, idx)| (id.as_str(), *cap, *idx))
+        .collect();
+    ordered.sort_by_key(|(_, _, idx)| *idx);
+
+    let total_cap: u64 = ordered.iter().map(|(_, cap, _)| u64::from(*cap)).sum();
+    if total_cap == 0 {
+        for (id, _, _) in ordered {
+            out.insert(id.to_string(), 0);
+        }
+        return out;
+    }
+
+    let capped_total = u64::from(total_target).min(total_cap);
+    let mut allocated: u64 = 0;
+    let mut assigned: Vec<(String, u32, u32)> = Vec::with_capacity(ordered.len());
+
+    for (id, cap, _) in &ordered {
+        let cap64 = u64::from(*cap);
+        let share = ((capped_total * cap64) / total_cap).min(cap64) as u32;
+        allocated += u64::from(share);
+        assigned.push(((*id).to_string(), share, *cap));
+    }
+
+    let mut remainder = capped_total.saturating_sub(allocated);
+    let mut made_progress = true;
+    while remainder > 0 && made_progress {
+        made_progress = false;
+        for (_, share, cap) in &mut assigned {
+            if remainder == 0 {
+                break;
+            }
+            if *share < *cap {
+                *share += 1;
+                remainder -= 1;
+                made_progress = true;
+            }
+        }
+    }
+
+    for (id, share, _) in assigned {
+        out.insert(id, share);
+    }
+    out
+}
+
 /// Manager-side gRPC `ClusterService` implementation backing remote and embedded workers.
 #[derive(Clone)]
 pub struct ManagerGrpcService {
@@ -269,6 +419,8 @@ pub struct ManagerGrpcService {
     pub max_stored_traces: usize,
     pub feed_store: Arc<FeedStore>,
     pub live_registry: Option<Arc<crate::metrics::LiveRunRegistry>>,
+    pub limiter: Option<Arc<crate::admin::server::RunLimiter>>,
+    adaptive_runs: Arc<std::sync::Mutex<HashMap<String, DistributedAdaptiveRun>>>,
     schedule_cache: Arc<tokio::sync::RwLock<HashMap<(String, String), CachedScheduleEntry>>>,
 }
 
@@ -305,8 +457,17 @@ impl ManagerGrpcService {
             max_stored_traces,
             feed_store: Arc::new(feed_store),
             live_registry: None,
+            limiter: None,
+            adaptive_runs: Arc::new(std::sync::Mutex::new(HashMap::new())),
             schedule_cache: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
         }
+    }
+
+    /// Attaches a [`crate::admin::server::RunLimiter`] so distributed adaptive targets clamp to `max_active_vus`.
+    #[must_use]
+    pub fn with_limiter(mut self, limiter: Arc<crate::admin::server::RunLimiter>) -> Self {
+        self.limiter = Some(limiter);
+        self
     }
 
     /// Overrides the [`FeedStore`] used for dataset hydration and gRPC streaming.
@@ -714,7 +875,23 @@ impl ManagerGrpcService {
         };
 
         let any_cancelled = is_already_cancelled || shards.iter().any(|s| s.status == "Cancelled");
-        let summary_for_rules = collector.to_run_summary(Some(&interim_meta));
+        let adaptive_load_summary = {
+            let mut guard = self
+                .adaptive_runs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.remove(run_id).map(|mut run| {
+                let fallback = if any_cancelled {
+                    "cancelled"
+                } else {
+                    "run_completed"
+                };
+                run.controller.finalize(fallback);
+                run.controller.summary()
+            })
+        };
+        let mut summary_for_rules = collector.to_run_summary(Some(&interim_meta));
+        summary_for_rules.adaptive_load = adaptive_load_summary.clone();
         let business_rules = if !any_cancelled
             && let Some(rules) = plan
                 .validation
@@ -755,8 +932,9 @@ impl ManagerGrpcService {
             })
             .collect();
 
-        let sla_gates_duration =
-            plan.config.run_duration_ms.is_some() && !business_rules.is_empty();
+        let sla_gates_duration = (plan.config.run_duration_ms.is_some()
+            && !business_rules.is_empty())
+            || adaptive_load_summary.is_some();
         let mut combined_errors = if sla_gates_duration {
             shard_hard_errors.clone()
         } else {
@@ -821,6 +999,7 @@ impl ManagerGrpcService {
             let _ = self.store.set_run_meta(run_id, &meta_json);
         }
         let mut final_summary = collector.to_run_summary(Some(&final_meta));
+        final_summary.adaptive_load = adaptive_load_summary;
         if final_summary.failures.is_empty() && !trace_failures.is_empty() {
             final_summary.failures = trace_failures;
         }
@@ -1101,6 +1280,37 @@ impl ClusterService for ManagerGrpcService {
                 |m| m.started_at.timestamp_millis(),
             );
 
+        if let Some(adaptive_cfg) = &plan.config.adaptive {
+            let effective_max_vus = self
+                .limiter
+                .as_ref()
+                .map_or(plan.config.virtual_users, |l| {
+                    plan.config.virtual_users.min(l.max_active_vus())
+                })
+                .max(1);
+            let mut guard = self
+                .adaptive_runs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let run = guard
+                .entry(shard.run_id.clone())
+                .or_insert_with(|| {
+                    DistributedAdaptiveRun::new(adaptive_cfg.clone(), effective_max_vus, now)
+                });
+            let cap = shard.vu_end.saturating_sub(shard.vu_start);
+            run.shards.insert(
+                shard.shard_id.clone(),
+                AdaptiveShardInfo {
+                    worker_id: worker_id.to_string(),
+                    capacity: cap,
+                    shard_index: shard.shard_index,
+                    active_vus: 0,
+                },
+            );
+            let current_target = run.controller.current_target_vus();
+            run.recompute_targets(current_target);
+        }
+
         Ok(Response::new(ClaimShardResponse {
             has_shard: true,
             shard_id: shard.shard_id,
@@ -1258,11 +1468,155 @@ impl ClusterService for ManagerGrpcService {
             .renew_shard_leases(&worker_id, &req.active_shard_ids, lease_expires_at, now)
             .await
             .map_err(|e| Status::internal(format!("renew_shard_leases failed: {e}")))?;
+
+        let worker_cpu_fraction = (sanitize_pct(req.cpu_pct) / 100.0).clamp(0.0, 1.0);
+        let limiter_cap = self.limiter.as_ref().map(|l| l.max_active_vus());
+        let mut live_summaries_to_persist: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut shard_adaptive_directives: HashMap<String, (Option<u32>, bool)> = HashMap::new();
+        let mut worker_adaptive_sum: Option<u32> = None;
+
+        {
+            let mut guard = self
+                .adaptive_runs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for bucket in &req.metric_buckets {
+                if let Some(run) = guard.get_mut(&bucket.run_id) {
+                    run.record_bucket(bucket);
+                }
+            }
+            for live in &req.shard_live_states {
+                if let Some(run) = guard.get_mut(&live.run_id) {
+                    run.worker_cpu_fractions
+                        .insert(worker_id.clone(), worker_cpu_fraction);
+                    if let Some(info) = run.shards.get_mut(&live.shard_id) {
+                        info.active_vus = live.active_vus;
+                    }
+                }
+            }
+
+            let eval_run_ids: Vec<String> = guard
+                .iter()
+                .filter(|(_, run)| {
+                    !run.graceful_stop
+                        && (now - run.last_eval_at).num_milliseconds()
+                            >= i64::try_from(run.config.evaluation_interval_ms).unwrap_or(i64::MAX)
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+
+            for run_id in eval_run_ids {
+                if let Some(run) = guard.get_mut(&run_id) {
+                    if let Some(cap) = limiter_cap {
+                        run.effective_max_vus = run.effective_max_vus.min(cap).max(1);
+                    }
+                    let window_duration_ms =
+                        u64::try_from((now - run.last_eval_at).num_milliseconds().max(1))
+                            .unwrap_or(1);
+                    let elapsed_ms =
+                        u64::try_from((now - run.started_at).num_milliseconds().max(0))
+                            .unwrap_or(0);
+                    let p99_ms = if run.window_samples == 0 {
+                        0.0
+                    } else {
+                        run.window_histogram.value_at_quantile(0.99) as f64
+                    };
+                    let error_rate = if run.window_samples == 0 {
+                        0.0
+                    } else {
+                        (run.window_unrecovered_failures as f64 / run.window_samples as f64)
+                            .clamp(0.0, 1.0)
+                    };
+                    let active_vus: u32 = run
+                        .shards
+                        .values()
+                        .map(|s| s.active_vus)
+                        .fold(0u32, u32::saturating_add);
+                    let max_worker_cpu = run
+                        .worker_cpu_fractions
+                        .values()
+                        .copied()
+                        .fold(0.0f64, f64::max);
+
+                    let sample = WindowSample {
+                        elapsed_ms,
+                        window_duration_ms,
+                        active_vus,
+                        window_samples: run.window_samples,
+                        p99_ms,
+                        error_rate,
+                        max_worker_cpu,
+                    };
+                    run.window_histogram = new_adaptive_histogram();
+                    run.window_samples = 0;
+                    run.window_unrecovered_failures = 0;
+                    run.last_eval_at = now;
+
+                    let decision = run.controller.evaluate(sample);
+                    let clamped_target = decision.target_vus.min(run.effective_max_vus).max(1);
+                    run.recompute_targets(clamped_target);
+                    if decision.should_stop {
+                        run.graceful_stop = true;
+                    }
+                    info!(
+                        run_id = %run_id,
+                        elapsed_ms,
+                        target_vus = clamped_target,
+                        active_vus,
+                        window_samples = sample.window_samples,
+                        p99_ms,
+                        error_rate,
+                        client_cpu = max_worker_cpu,
+                        action = ?decision.action,
+                        status = ?decision.status,
+                        reason = %decision.reason,
+                        "distributed adaptive load tick"
+                    );
+                    if let Ok(bytes) = serde_json::to_vec(&run.controller.summary()) {
+                        live_summaries_to_persist.push((run_id, bytes));
+                    }
+                }
+            }
+
+            let mut total_for_worker = 0u32;
+            let mut has_adaptive_for_worker = false;
+            for run in guard.values() {
+                for (shard_id, info) in &run.shards {
+                    if info.worker_id == worker_id && req.active_shard_ids.contains(shard_id) {
+                        has_adaptive_for_worker = true;
+                        let target = run.shard_targets.get(shard_id).copied();
+                        if let Some(t) = target {
+                            total_for_worker = total_for_worker.saturating_add(t);
+                        }
+                        shard_adaptive_directives
+                            .insert(shard_id.clone(), (target, run.graceful_stop));
+                    }
+                }
+            }
+            if has_adaptive_for_worker {
+                worker_adaptive_sum = Some(total_for_worker);
+            }
+        }
+
+        for (run_id, bytes) in live_summaries_to_persist {
+            let _ = self
+                .store
+                .put_run_artifact(&run_id, "adaptive_live", "application/json", &bytes)
+                .await;
+        }
+
         let commands = decisions
             .into_iter()
-            .map(|(shard_id, should_cancel)| ShardCommand {
-                shard_id,
-                should_cancel,
+            .map(|(shard_id, should_cancel)| {
+                let (target_active_vus, graceful_stop) = shard_adaptive_directives
+                    .remove(&shard_id)
+                    .unwrap_or((None, false));
+                ShardCommand {
+                    shard_id,
+                    should_cancel,
+                    target_active_vus,
+                    graceful_stop,
+                }
             })
             .collect();
 
@@ -1270,6 +1624,7 @@ impl ClusterService for ManagerGrpcService {
             manager_id: self.coordinator.manager_id.clone(),
             server_time_ms: now.timestamp_millis(),
             commands,
+            target_active_vus: worker_adaptive_sum,
         }))
     }
 
@@ -1575,4 +1930,39 @@ pub fn bundle_contains_forbidden_keys(bundle_json: &str) -> bool {
         .into_iter()
         .collect();
     forbidden.iter().any(|k| bundle_json.contains(k))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distribute_target_vus_splits_evenly_and_handles_remainders() {
+        let equal = vec![
+            ("s0".to_string(), 40, 0),
+            ("s1".to_string(), 40, 1),
+        ];
+        let split = distribute_target_vus(20, &equal);
+        assert_eq!(split.get("s0"), Some(&10));
+        assert_eq!(split.get("s1"), Some(&10));
+
+        let odd = distribute_target_vus(15, &equal);
+        assert_eq!(odd.get("s0"), Some(&8));
+        assert_eq!(odd.get("s1"), Some(&7));
+
+        let clamped = distribute_target_vus(120, &equal);
+        assert_eq!(clamped.get("s0"), Some(&40));
+        assert_eq!(clamped.get("s1"), Some(&40));
+    }
+
+    #[test]
+    fn distribute_target_vus_proportional_unequal_capacities() {
+        let unequal = vec![
+            ("s0".to_string(), 30, 0),
+            ("s1".to_string(), 10, 1),
+        ];
+        let split = distribute_target_vus(20, &unequal);
+        assert_eq!(split.get("s0"), Some(&15));
+        assert_eq!(split.get("s1"), Some(&5));
+    }
 }

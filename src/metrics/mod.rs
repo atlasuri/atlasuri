@@ -10,15 +10,15 @@ pub use ai_provider::{
     resolve_ai_provider_candidate, save_ai_provider_settings, test_ai_provider_connection,
 };
 pub use collector::{
-    CustomMetricDelta, CustomMetricDimensionDelta, MAX_CUSTOM_METRIC_DIMENSIONS,
-    MAX_FAILURE_SAMPLES_PER_SIGNATURE, MAX_STORED_TRACES_PER_RUN, SerializedMetricBucket,
-    StepTelemetryCollector, TraceMode,
+    AdaptiveWindowSnapshot, CustomMetricDelta, CustomMetricDimensionDelta,
+    MAX_CUSTOM_METRIC_DIMENSIONS, MAX_FAILURE_SAMPLES_PER_SIGNATURE, MAX_STORED_TRACES_PER_RUN,
+    SerializedMetricBucket, StepTelemetryCollector, TraceMode,
 };
 pub use compare::{
-    AiNarrativeSummary, BusinessRuleDiff, CompareError, CompareRequest, ComparisonInference,
-    ComparisonKind, ComparisonTargetMeta, ComparisonThresholds, ConfigDiffEntry, CustomMetricDiff,
-    MetricClassification, MetricDelta, RunComparisonReport, SuiteMemberComparison,
-    VuComparisonSummary, compare_targets, render_comparison_markdown,
+    AdaptiveLoadComparison, AiNarrativeSummary, BusinessRuleDiff, CompareError, CompareRequest,
+    ComparisonInference, ComparisonKind, ComparisonTargetMeta, ComparisonThresholds,
+    ConfigDiffEntry, CustomMetricDiff, MetricClassification, MetricDelta, RunComparisonReport,
+    SuiteMemberComparison, VuComparisonSummary, compare_targets, render_comparison_markdown,
 };
 pub use failure_summary::{
     FailureGroup, FailureGroupAggregator, MAX_FAILURE_GROUPS, MAX_FAILURE_SIGNATURE_LEN,
@@ -117,6 +117,8 @@ pub struct RunSummary {
     pub progress: Option<RunProgress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub circuit_breaker: Option<CircuitBreakerTripInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adaptive_load: Option<crate::engine::adaptive_controller::AdaptiveLoadSummary>,
 }
 
 /// Computes step latency/error metrics without run-level operational metadata.
@@ -199,6 +201,7 @@ pub fn summarize_results_with_meta(
             rolling_throughput_steps_per_sec: None,
             progress: None,
             circuit_breaker,
+            adaptive_load: None,
         };
     }
 
@@ -324,6 +327,7 @@ pub fn summarize_results_with_meta(
         rolling_throughput_steps_per_sec: None,
         progress: None,
         circuit_breaker,
+        adaptive_load: None,
     }
 }
 

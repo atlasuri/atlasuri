@@ -327,4 +327,72 @@ scenario:
         );
         assert!(resolved_ast["config"].get("extra_key").is_none());
     }
+
+    #[test]
+    fn test_adaptive_config_typed_globals_and_strict_missing() {
+        let yaml = r#"
+test: adaptive-globals
+config:
+  env: prod
+  strict_variables: true
+  virtual_users: "{{max_vus}}"
+  adaptive:
+    strategy: "{{strategy}}"
+    initial_vus: "{{init_vus}}"
+    step_vus: "{{step_vus}}"
+    min_step_vus: 2
+    backoff_factor: "{{backoff}}"
+    evaluation_interval: "{{eval_iv}}"
+    settle_window: "0s"
+    min_window_samples: "{{min_samples}}"
+    confirm_breaches: 2
+    stop_on_breakpoint: "{{stop_bp}}"
+    slo:
+      max_p99_ms: "{{p99_cap}}"
+      max_error_rate: 0.02
+      max_client_cpu: "{{cpu_cap}}"
+scenario:
+  - name: hit
+    protocol: http
+    endpoint: "http://example.local"
+    method: GET
+"#;
+        let vars = make_vars(vec![
+            ("max_vus", VariableValue::Integer(80)),
+            ("strategy", VariableValue::String("breakpoint".to_string())),
+            ("init_vus", VariableValue::Integer(10)),
+            ("step_vus", VariableValue::Integer(15)),
+            ("backoff", VariableValue::Float(0.5)),
+            ("eval_iv", VariableValue::String("2s".to_string())),
+            ("min_samples", VariableValue::Integer(25)),
+            ("stop_bp", VariableValue::Bool(true)),
+            ("p99_cap", VariableValue::Float(250.0)),
+            ("cpu_cap", VariableValue::Float(0.85)),
+        ]);
+
+        let plan = TestPlan::from_yaml_str_with_globals(yaml, &vars, None).unwrap();
+        let adaptive = plan
+            .config
+            .expect("config present")
+            .adaptive
+            .expect("adaptive present");
+        assert_eq!(adaptive.strategy.as_deref(), Some("breakpoint"));
+        assert_eq!(adaptive.initial_vus, Some(10));
+        assert_eq!(adaptive.step_vus, Some(15));
+        assert_eq!(adaptive.backoff_factor, Some(0.5));
+        assert_eq!(adaptive.evaluation_interval.as_deref(), Some("2s"));
+        assert_eq!(adaptive.min_window_samples, Some(25));
+        assert_eq!(adaptive.stop_on_breakpoint, Some(true));
+        assert_eq!(adaptive.slo.max_p99_ms, Some(250.0));
+        assert_eq!(adaptive.slo.max_client_cpu, Some(0.85));
+
+        let missing_yaml = yaml.replace("\"{{p99_cap}}\"", "\"{{missing_p99}}\"");
+        let err = TestPlan::from_yaml_str_with_globals(&missing_yaml, &vars, None).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("missing_p99"), "unexpected error: {msg}");
+        assert!(
+            msg.contains("config.adaptive.slo.max_p99_ms"),
+            "unexpected error: {msg}"
+        );
+    }
 }

@@ -159,6 +159,27 @@ Runs 2 VUs for `iterations: 3` (`6` total iterations) with explicit `config.circ
 The recipe waits 20 milliseconds after each request. The script overrides the wait with `think_time: 0ms`.
 The wait does not create a step result or increase step latency. Elapsed run time includes the wait.
 
+---
+
+## Layer 11 — Closed-Loop Adaptive Load & Breakpoint Finder
+
+### Recipe 7.11: Automatic Capacity Ceiling Discovery (`config.adaptive`)
+- **Status:** `Verified`
+- **Recipe File:** [`11_adaptive_load_breakpoint_finder.yaml`](../../cookbook/recipes/07_load_metrics_sla/11_adaptive_load_breakpoint_finder.yaml)
+
+Replaces static `ramp_up` with a closed-loop AIMD + binary-search controller that modulates active Virtual Users at iteration boundaries using live windowed `HDRHistogram` latency, unrecovered error rate, and client CPU utilization. The recipe ramps from `initial_vus: 3` up to `virtual_users: 12` under `max_p99_ms: 250.0`, `max_error_rate: 0.02`, and `max_client_cpu: 0.98`, recording per-window actions in `RunSummary.adaptive_load.timeline` without resetting cumulative latency statistics.
+
+**Inspect Adaptive Load Telemetry JSON:**
+```bash
+atlasuri run --plan cookbook/recipes/07_load_metrics_sla/11_adaptive_load_breakpoint_finder.yaml --format json | jq '{
+  status: .summary.adaptive_load.status,
+  breakpoint_vus: .summary.adaptive_load.breakpoint_vus,
+  peak_healthy_vus: .summary.adaptive_load.peak_healthy_vus,
+  peak_achieved_rps: .summary.adaptive_load.peak_achieved_rps,
+  timeline: .summary.adaptive_load.timeline
+}'
+```
+
 ## Compile & Runtime Guardrails
 
 Verified by `cookbook_chapter_07_load_and_sla_guardrails` in [`tests/cookbook_test.rs`](../../tests/cookbook_test.rs):
@@ -167,3 +188,4 @@ Verified by `cookbook_chapter_07_load_and_sla_guardrails` in [`tests/cookbook_te
 2. **Invalid Ramp-Up Strategy Rejected:** Unknown `ramp_up.strategy` values fail compilation explicitly.
 3. **Rule Schema Guards:** Unknown comparison operators (`~=`) and `operator` without `threshold` fail compilation.
 4. **Runtime SLA Failure Semantics:** Even when 100% of scenario steps succeed (`StepStatus::Success`), failing any `validation.business_rules` gate transitions the overall run to `RunState::Failed("Business rule '<name>' failed: ...")`.
+5. **Adaptive Load Mutual Exclusion & SLO Guards:** Pairing `config.adaptive` with `config.ramp_up` or omitting both `slo.max_p99_ms` and `slo.max_error_rate` fails compilation explicitly.

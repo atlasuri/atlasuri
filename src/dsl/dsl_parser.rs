@@ -194,6 +194,10 @@ pub struct Config {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ramp_up: Option<RampUp>,
 
+    /// Closed-loop adaptive load control configuration (§3.2). Mutually exclusive with `ramp_up`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adaptive: Option<AdaptiveConfig>,
+
     /// Maximum allowed time for the entire scenario (§3.3). Default: "1m".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout: Option<String>,
@@ -316,6 +320,57 @@ pub struct CircuitBreakerConfig {
     /// Optional consecutive system failures across the run that trips immediately (default: 5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consecutive_failures: Option<usize>,
+}
+
+/// Closed-loop adaptive load configuration (`config.adaptive`, §3.2).
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
+pub struct AdaptiveConfig {
+    /// Control strategy: `"breakpoint"` (default). `"target_p99"` and `"target_rps"` are planned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy: Option<String>,
+    /// Starting active Virtual Users (`1..=virtual_users`, default: `min(10, virtual_users)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_vus: Option<u32>,
+    /// Initial additive VU increment per healthy window (default: `min(15, virtual_users)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_vus: Option<u32>,
+    /// Minimum binary-narrowing step resolution (default: `min(2, step_vus)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_step_vus: Option<u32>,
+    /// Multiplicative VU reduction factor on SLO breach (`0.1..=0.9`, default: `0.5`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backoff_factor: Option<f64>,
+    /// Control-loop tick cadence (`1s..=60s`, default: `"5s"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluation_interval: Option<String>,
+    /// Optional post-scale-up cooldown duration before evaluating SLO (default: `"0s"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settle_window: Option<String>,
+    /// Minimum completed steps in a window before evaluating SLO (default: `20`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_window_samples: Option<usize>,
+    /// Consecutive breaches at the same narrow ceiling required to lock breakpoint (default: `2`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_breaches: Option<u32>,
+    /// Terminate run cleanly once breakpoint is locked (default: `true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_on_breakpoint: Option<bool>,
+    /// Service-level objective ceilings and self-bottleneck guardrail.
+    pub slo: AdaptiveSloConfig,
+}
+
+/// Service-level objective thresholds for closed-loop adaptive load (`config.adaptive.slo`, §3.2).
+#[derive(Debug, Deserialize, Serialize, Clone, Default, PartialEq)]
+pub struct AdaptiveSloConfig {
+    /// Optional P99 latency ceiling in milliseconds (`> 0.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_p99_ms: Option<f64>,
+    /// Optional unrecovered error rate ceiling (`0.0..=1.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_error_rate: Option<f64>,
+    /// Hard client CPU self-bottleneck cap across workers (`0.1..=0.98`, default: `0.85`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_client_cpu: Option<f64>,
 }
 
 /// Headerless CSV column mapping specification (`data_sources[].columns`, §4.2).

@@ -244,6 +244,52 @@ config:
     steps: 5
 ```
 
+*   `adaptive` (object): Closed-loop adaptive load controller that dynamically modulates active Virtual Users (`target_vus`) at iteration boundaries using windowed `HDRHistogram` latency, unrecovered error rate, and worker CPU utilization. Mutually exclusive with `ramp_up`.
+    *   `strategy` (enum, default: `"breakpoint"`): Control objective.
+        *   `breakpoint`: AIMD ramp with binary-search narrowing to locate and confirm the SUT capacity ceiling (`breakpoint_vus`).
+        *   `target_p99`: `[PLANNED / NOT YET IMPLEMENTED]` (rejected at compile time).
+        *   `target_rps`: `[PLANNED / NOT YET IMPLEMENTED]` (rejected at compile time).
+    *   `initial_vus` (integer, default: `min(10, virtual_users)`, must be in `1..=virtual_users`): Starting active VUs.
+    *   `step_vus` (integer, default: `min(15, virtual_users)`, must be `>= 1`): Initial additive VU increment per healthy window.
+    *   `min_step_vus` (integer, default: `min(2, step_vus)`, must be in `1..=step_vus`): Minimum binary-narrowing step resolution.
+    *   `backoff_factor` (float, default: `0.5`, must be in `0.1..=0.9`): Multiplicative VU reduction factor on SLO breach.
+    *   `evaluation_interval` (duration string, default: `"5s"`, must be in `1s..=60s`): Control-loop evaluation cadence.
+    *   `settle_window` (duration string, default: `"0s"`): Optional post-scale-up cooldown before evaluating SLO (for autoscaler warm-up).
+    *   `min_window_samples` (integer, default: `20`, must be `>= 1`): Minimum completed steps in a window before evaluating SLO (prevents noisy transitions).
+    *   `confirm_breaches` (integer, default: `2`, must be `>= 1`): Consecutive breaches at the same narrowed ceiling required to lock `breakpoint_vus`.
+    *   `stop_on_breakpoint` (boolean, default: `true`): Gracefully stop all VUs at iteration boundaries once `breakpoint_vus` is locked.
+    *   `slo` (object, **required**):
+        *   `max_p99_ms` (float, optional, must be finite and `> 0.0`): Window P99 latency ceiling in milliseconds.
+        *   `max_error_rate` (float, optional, must be finite and in `0.0..=1.0`): Window unrecovered error-rate ceiling.
+        *   `max_client_cpu` (float, default: `0.85`, must be finite and in `0.1..=0.98`): Hard client CPU self-bottleneck cap; holds `target_vus` and sets status `"client_resource_capped"` when reached.
+    *   **Compile-Time Guardrails:** Rejects `adaptive` + `ramp_up` together, `initial_vus > virtual_users`, `min_step_vus > step_vus`, omitting both `slo.max_p99_ms` and `slo.max_error_rate`, out-of-range numeric/interval values, unimplemented strategies, and `iterations: until_eof` with `stop_on_breakpoint: false` when `duration` is omitted.
+    *   **Telemetry (`RunSummary.adaptive_load`):** Reports `status` (`"probing" | "breakpoint_found" | "client_resource_capped" | "max_vus_reached" | "completed"`), `strategy`, `breakpoint_vus`, `peak_healthy_vus`, `peak_achieved_rps`, `stop_reason`, `slo`, and `timeline[]` (`elapsed_ms`, `target_vus`, `active_vus`, `window_samples`, `achieved_rps`, `p99_ms`, `error_rate`, `client_cpu`, `action`: `"increase" | "hold" | "backoff" | "converged"`, `reason`). Live snapshots stream `adaptive_load` without resetting cumulative `HDRHistogram` metrics.
+    *   **Global Variables:** `config.adaptive.*` and `config.adaptive.slo.*` participate in typed `{{var}}` parameterization and `strict_variables` checks.
+    *   **Scope:** Both single-node `RunManager` runs and distributed gRPC multi-worker clusters execute the closed-loop adaptive controller (clamped to `min(config.virtual_users, RunLimiter.max_active_vus())`). The Manager aggregates windowed `HDRHistogram` buckets and worker `sysinfo` CPU telemetry across heartbeats and splits `target_vus` proportionally across active worker shards via `ShardCommand.target_active_vus` / `HeartbeatAndReportResponse.target_active_vus`.
+    *   **MCP & Run Comparison:** MCP `get_run_results` returns `adaptive_load` (`breakpoint_vus`, `peak_achieved_rps`, `stop_reason`, `timeline`) at top level and inside `summary`. `RunComparisonReport` includes `adaptive_load` deltas (`breakpoint_vus`, `peak_healthy_vus`, `peak_achieved_rps`), deterministic breakpoint regression/improvement inferences, and a Markdown comparison table.
+    *   **Circuit Breaker Interaction:** `SystemFailureCircuitBreaker` remains active and unmodified; catastrophic `5xx` outages still trip and abort immediately.
+
+```yaml
+config:
+  virtual_users: 200
+  duration: 10m
+  adaptive:
+    strategy: breakpoint
+    initial_vus: 10
+    step_vus: 15
+    min_step_vus: 2
+    backoff_factor: 0.5
+    evaluation_interval: 5s
+    settle_window: 0s
+    min_window_samples: 20
+    confirm_breaches: 2
+    stop_on_breakpoint: true
+    slo:
+      max_p99_ms: 250.0
+      max_error_rate: 0.02
+      max_client_cpu: 0.85
+```
+
 ### 3.3 Timeouts and Limits
 
 Global safety rails MUST be defined to prevent runaway processes.

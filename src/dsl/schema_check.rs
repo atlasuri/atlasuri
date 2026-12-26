@@ -244,6 +244,7 @@ fn validate_config(value: &Value, path: &str, out: &mut Vec<UnknownKeyDiagnostic
                 fields::<crate::dsl::dsl_parser::RampUpConfig>(),
                 o,
             ),
+            "adaptive" => validate_adaptive_config(v, child_path, o),
             "circuit_breaker" => validate_flat_mapping(
                 v,
                 child_path,
@@ -284,6 +285,25 @@ fn validate_config(value: &Value, path: &str, out: &mut Vec<UnknownKeyDiagnostic
             ),
             "variables" => {}
             _ => {}
+        },
+    );
+}
+
+fn validate_adaptive_config(value: &Value, path: &str, out: &mut Vec<UnknownKeyDiagnostic>) {
+    validate_mapping(
+        value,
+        path,
+        fields::<crate::dsl::dsl_parser::AdaptiveConfig>(),
+        out,
+        |key, v, child_path, o| {
+            if key == "slo" {
+                validate_flat_mapping(
+                    v,
+                    child_path,
+                    fields::<crate::dsl::dsl_parser::AdaptiveSloConfig>(),
+                    o,
+                );
+            }
         },
     );
 }

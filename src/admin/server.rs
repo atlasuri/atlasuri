@@ -801,7 +801,8 @@ pub async fn start_admin_server(
         Some(prometheus.clone()),
     )
     .with_feed_store(Arc::clone(&feed_store))
-    .with_live_registry(Arc::clone(&live_registry));
+    .with_live_registry(Arc::clone(&live_registry))
+    .with_limiter(Arc::clone(&limiter));
     let grpc_cancel_task = grpc_cancel.clone();
     let grpc_handle = tokio::spawn(async move {
         if let Err(e) = serve_manager_grpc(grpc_listener, grpc_service, grpc_cancel_task).await {

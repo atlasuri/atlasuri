@@ -243,6 +243,20 @@ pub struct AiNarrativeSummary {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AdaptiveLoadComparison {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<crate::engine::adaptive_controller::AdaptiveLoadSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<crate::engine::adaptive_controller::AdaptiveLoadSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breakpoint_vus_delta: Option<MetricDelta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_healthy_vus_delta: Option<MetricDelta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_achieved_rps_delta: Option<MetricDelta>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RunComparisonReport {
     pub kind: ComparisonKind,
     pub generated_at: DateTime<Utc>,
@@ -266,6 +280,8 @@ pub struct RunComparisonReport {
     pub warnings: Vec<String>,
     #[serde(default)]
     pub inferences: Vec<ComparisonInference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adaptive_load: Option<AdaptiveLoadComparison>,
     pub ai_summary: AiNarrativeSummary,
 }
 
@@ -801,7 +817,73 @@ fn aggregate_suite_summaries(suite_run: &SuiteRunRecord, members: &[RunSummary])
         rolling_throughput_steps_per_sec: None,
         progress: None,
         circuit_breaker: None,
+        adaptive_load: None,
     }
+}
+
+fn build_adaptive_load_comparison(
+    left: &RunSummary,
+    right: &RunSummary,
+    thresholds: &ComparisonThresholds,
+) -> Option<AdaptiveLoadComparison> {
+    if left.adaptive_load.is_none() && right.adaptive_load.is_none() {
+        return None;
+    }
+    let bp_delta = build_metric_delta(
+        MetricDeltaSpec {
+            key: "breakpoint_vus",
+            label: "Breakpoint VUs",
+            unit: Some("vus"),
+            direction: Direction::HigherIsBetter,
+            reg_pct: thresholds.throughput_regression_pct,
+            imp_pct: thresholds.throughput_improvement_pct,
+        },
+        left.adaptive_load
+            .as_ref()
+            .and_then(|a| a.breakpoint_vus)
+            .map(f64::from),
+        right
+            .adaptive_load
+            .as_ref()
+            .and_then(|a| a.breakpoint_vus)
+            .map(f64::from),
+    );
+    let peak_vus_delta = build_metric_delta(
+        MetricDeltaSpec {
+            key: "peak_healthy_vus",
+            label: "Peak Healthy VUs",
+            unit: Some("vus"),
+            direction: Direction::HigherIsBetter,
+            reg_pct: thresholds.throughput_regression_pct,
+            imp_pct: thresholds.throughput_improvement_pct,
+        },
+        left.adaptive_load
+            .as_ref()
+            .map(|a| f64::from(a.peak_healthy_vus)),
+        right
+            .adaptive_load
+            .as_ref()
+            .map(|a| f64::from(a.peak_healthy_vus)),
+    );
+    let peak_rps_delta = build_metric_delta(
+        MetricDeltaSpec {
+            key: "peak_achieved_rps",
+            label: "Peak Achieved RPS",
+            unit: Some("rps"),
+            direction: Direction::HigherIsBetter,
+            reg_pct: thresholds.throughput_regression_pct,
+            imp_pct: thresholds.throughput_improvement_pct,
+        },
+        left.adaptive_load.as_ref().map(|a| a.peak_achieved_rps),
+        right.adaptive_load.as_ref().map(|a| a.peak_achieved_rps),
+    );
+    Some(AdaptiveLoadComparison {
+        left: left.adaptive_load.clone(),
+        right: right.adaptive_load.clone(),
+        breakpoint_vus_delta: Some(bp_delta),
+        peak_healthy_vus_delta: Some(peak_vus_delta),
+        peak_achieved_rps_delta: Some(peak_rps_delta),
+    })
 }
 
 fn pct_change(left: Option<f64>, right: Option<f64>) -> Option<f64> {
@@ -1656,6 +1738,23 @@ fn build_redacted_llm_prompt(report: &RunComparisonReport) -> String {
             let _ = writeln!(prompt, "- {}: {:?} -> {:?}", d.field, d.left, d.right);
         }
     }
+    if let Some(ref alc) = report.adaptive_load {
+        let _ = writeln!(prompt, "\nAdaptive Load Comparison:");
+        for m in [
+            alc.breakpoint_vus_delta.as_ref(),
+            alc.peak_healthy_vus_delta.as_ref(),
+            alc.peak_achieved_rps_delta.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let _ = writeln!(
+                prompt,
+                "- {}: {:?} -> {:?} ({:?})",
+                m.label, m.left, m.right, m.classification
+            );
+        }
+    }
     if !report.inferences.is_empty() {
         let _ = writeln!(prompt, "\nRule Diagnostics:");
         for inf in &report.inferences {
@@ -2057,7 +2156,9 @@ pub async fn compare_targets(
     let config_diffs = diff_plan_configs(left.plan.as_ref(), right.plan.as_ref());
     let custom_metrics = diff_custom_metrics(&left.summary, &right.summary, &thresholds);
     let business_rules = diff_business_rules(&left.summary, &right.summary);
-    let inferences = generate_deterministic_inferences(DeterministicInferenceInput {
+    let adaptive_load =
+        build_adaptive_load_comparison(&left.summary, &right.summary, &thresholds);
+    let mut inferences = generate_deterministic_inferences(DeterministicInferenceInput {
         kind,
         left: &left,
         right: &right,
@@ -2069,6 +2170,41 @@ pub async fn compare_targets(
         suite_members: &suite_members,
         thresholds: &thresholds,
     });
+    if let Some(ref alc) = adaptive_load
+        && let Some(ref bp_delta) = alc.breakpoint_vus_delta
+    {
+        match bp_delta.classification {
+            MetricClassification::Regressed => {
+                inferences.push(ComparisonInference {
+                    category: "adaptive_breakpoint_regression".to_string(),
+                    severity: "critical".to_string(),
+                    title: "Adaptive Breakpoint Capacity Regressed".to_string(),
+                    detail: format!(
+                        "breakpoint_vus changed from {:?} to {:?} ({:+.1}%).",
+                        bp_delta.left,
+                        bp_delta.right,
+                        bp_delta.percent_change.unwrap_or(0.0)
+                    ),
+                    evidence: vec![],
+                });
+            }
+            MetricClassification::Improved => {
+                inferences.push(ComparisonInference {
+                    category: "adaptive_breakpoint_improvement".to_string(),
+                    severity: "info".to_string(),
+                    title: "Adaptive Breakpoint Capacity Improved".to_string(),
+                    detail: format!(
+                        "breakpoint_vus increased from {:?} to {:?} ({:+.1}%).",
+                        bp_delta.left,
+                        bp_delta.right,
+                        bp_delta.percent_change.unwrap_or(0.0)
+                    ),
+                    evidence: vec![],
+                });
+            }
+            _ => {}
+        }
+    }
     let overall_verdict = determine_overall_verdict(
         &headline_metrics,
         &latency_metrics,
@@ -2096,6 +2232,7 @@ pub async fn compare_targets(
         suite_members,
         warnings,
         inferences,
+        adaptive_load,
         ai_summary: AiNarrativeSummary {
             status: "deterministic_only".to_string(),
             provider_mode: ai_cfg.mode.as_str().to_string(),
@@ -2200,6 +2337,47 @@ pub fn render_comparison_markdown(report: &RunComparisonReport) -> String {
             "| {} | {} | {} | {} | {:?} |",
             m.label, lv, rv, pc, m.classification
         );
+    }
+    if let Some(ref alc) = report.adaptive_load {
+        let _ = writeln!(out, "\n## Adaptive Load Comparison\n");
+        let _ = writeln!(out, "| Metric | Left | Right | Change | Status |");
+        let _ = writeln!(out, "| --- | ---: | ---: | ---: | --- |");
+        for m in [
+            alc.breakpoint_vus_delta.as_ref(),
+            alc.peak_healthy_vus_delta.as_ref(),
+            alc.peak_achieved_rps_delta.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let lv = m
+                .left
+                .map(|v| format!("{v:.2}"))
+                .unwrap_or_else(|| "—".to_string());
+            let rv = m
+                .right
+                .map(|v| format!("{v:.2}"))
+                .unwrap_or_else(|| "—".to_string());
+            let pc = m
+                .percent_change
+                .map(|p| format!("{p:+.1}%"))
+                .unwrap_or_else(|| "—".to_string());
+            let _ = writeln!(
+                out,
+                "| {} | {} | {} | {} | {:?} |",
+                m.label, lv, rv, pc, m.classification
+            );
+        }
+        if let Some(ref l) = alc.left
+            && let Some(ref reason) = l.stop_reason
+        {
+            let _ = writeln!(out, "- **Left stop reason:** {reason}");
+        }
+        if let Some(ref r) = alc.right
+            && let Some(ref reason) = r.stop_reason
+        {
+            let _ = writeln!(out, "- **Right stop reason:** {reason}");
+        }
     }
     if !report.inferences.is_empty() {
         let _ = writeln!(out, "\n## Bottleneck Inferences\n");

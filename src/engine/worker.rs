@@ -36,10 +36,34 @@ use crate::profiles::{
 use anyhow::{Result, anyhow};
 use chrono::Utc;
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::time::{Duration, sleep};
 use tokio_util::sync::CancellationToken;
+
+struct ActiveVuGuard {
+    counter: Option<Arc<AtomicUsize>>,
+}
+
+impl ActiveVuGuard {
+    fn acquire(counter: Option<&Arc<AtomicUsize>>) -> Self {
+        let counter = counter.cloned();
+        if let Some(c) = &counter {
+            c.fetch_add(1, Ordering::AcqRel);
+        }
+        Self { counter }
+    }
+}
+
+impl Drop for ActiveVuGuard {
+    fn drop(&mut self) {
+        if let Some(c) = &self.counter {
+            c.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
 
 /// Default bounded trace ring-buffer size (`50 MiB`) held on each remote worker before dropping oldest entries.
 pub const DEFAULT_WORKER_TRACE_BUFFER_BYTES: usize = 50 * 1024 * 1024;
@@ -145,6 +169,10 @@ pub struct VuWorker {
     pub collector: Option<Arc<StepTelemetryCollector>>,
     pub cancellation: CancellationToken,
     pub circuit_breaker: Option<Arc<SystemFailureCircuitBreaker>>,
+    pub active_vu_limit: Option<watch::Receiver<usize>>,
+    pub graceful_stop: Option<CancellationToken>,
+    pub active_vu_counter: Option<Arc<AtomicUsize>>,
+    pub shard_vu_offset: u32,
     last_failure_class: Option<FailureClass>,
     stopped_by_exhaustion: bool,
     skip_pacing_task: Option<String>,
@@ -178,6 +206,10 @@ impl VuWorker {
             collector: None,
             cancellation: CancellationToken::new(),
             circuit_breaker: None,
+            active_vu_limit: None,
+            graceful_stop: None,
+            active_vu_counter: None,
+            shard_vu_offset: 0,
             last_failure_class: None,
             stopped_by_exhaustion: false,
             skip_pacing_task: None,
@@ -210,6 +242,10 @@ impl VuWorker {
             collector: Some(collector),
             cancellation: CancellationToken::new(),
             circuit_breaker: None,
+            active_vu_limit: None,
+            graceful_stop: None,
+            active_vu_counter: None,
+            shard_vu_offset: 0,
             last_failure_class: None,
             stopped_by_exhaustion: false,
             skip_pacing_task: None,
@@ -283,6 +319,34 @@ impl VuWorker {
         self
     }
 
+    /// Attaches a watch receiver limiting active VUs at iteration boundaries.
+    #[must_use]
+    pub fn with_active_vu_limit(mut self, active_vu_limit: Option<watch::Receiver<usize>>) -> Self {
+        self.active_vu_limit = active_vu_limit;
+        self
+    }
+
+    /// Attaches a graceful stop token checked only at iteration boundaries.
+    #[must_use]
+    pub fn with_graceful_stop(mut self, graceful_stop: Option<CancellationToken>) -> Self {
+        self.graceful_stop = graceful_stop;
+        self
+    }
+
+    /// Attaches a shared counter tracking VUs currently executing an iteration.
+    #[must_use]
+    pub fn with_active_vu_counter(mut self, active_vu_counter: Option<Arc<AtomicUsize>>) -> Self {
+        self.active_vu_counter = active_vu_counter;
+        self
+    }
+
+    /// Sets the starting VU ID of this shard so `active_vu_limit` checks shard-local slots.
+    #[must_use]
+    pub fn with_shard_vu_offset(mut self, shard_vu_offset: u32) -> Self {
+        self.shard_vu_offset = shard_vu_offset;
+        self
+    }
+
     fn clone_for_subtask(&self) -> Self {
         Self {
             vu_id: self.vu_id,
@@ -298,6 +362,10 @@ impl VuWorker {
             collector: self.collector.clone(),
             cancellation: self.cancellation.clone(),
             circuit_breaker: self.circuit_breaker.clone(),
+            active_vu_limit: None,
+            graceful_stop: None,
+            active_vu_counter: None,
+            shard_vu_offset: 0,
             last_failure_class: None,
             stopped_by_exhaustion: false,
             skip_pacing_task: None,
@@ -559,9 +627,10 @@ impl VuWorker {
         let max_iterations = match &self.plan.config.iterations {
             Some(CompiledIterations::Fixed(n)) => Some(*n),
             Some(CompiledIterations::UntilEof) => None,
-            None => (self.run_deadline.is_none()).then_some(1),
+            None => (self.run_deadline.is_none() && self.plan.config.adaptive.is_none()).then_some(1),
         };
         let continue_on_vu_failure = self.run_deadline.is_some()
+            || self.plan.config.adaptive.is_some()
             || matches!(
                 self.plan.config.iterations,
                 Some(CompiledIterations::UntilEof)
@@ -577,11 +646,68 @@ impl VuWorker {
             {
                 break;
             }
-            if self.iteration > 0
-                && (self.is_cancelled() || self.is_cb_tripped() || self.deadline_expired())
-            {
+            if self.graceful_stop.as_ref().is_some_and(CancellationToken::is_cancelled) {
                 break;
             }
+            if self.is_cancelled() || self.is_cb_tripped() || self.deadline_expired() {
+                break;
+            }
+            if let Some(ref mut limit_rx) = self.active_vu_limit {
+                let mut should_exit = false;
+                let local_slot = (self.vu_id.saturating_sub(self.shard_vu_offset) as usize)
+                    .saturating_add(1);
+                while *limit_rx.borrow_and_update() < local_slot {
+                    let graceful_token = self.graceful_stop.clone();
+                    let cb_token = self
+                        .circuit_breaker
+                        .as_ref()
+                        .map(|cb| cb.trip_token().clone());
+                    let deadline = self.run_deadline;
+                    tokio::select! {
+                        changed = limit_rx.changed() => {
+                            if changed.is_err() {
+                                should_exit = true;
+                                break;
+                            }
+                        }
+                        _ = self.cancellation.cancelled() => {
+                            should_exit = true;
+                            break;
+                        }
+                        _ = async {
+                            match graceful_token {
+                                Some(tok) => tok.cancelled().await,
+                                None => std::future::pending::<()>().await,
+                            }
+                        } => {
+                            should_exit = true;
+                            break;
+                        }
+                        _ = async {
+                            match cb_token {
+                                Some(tok) => tok.cancelled().await,
+                                None => std::future::pending::<()>().await,
+                            }
+                        } => {
+                            should_exit = true;
+                            break;
+                        }
+                        _ = async {
+                            match deadline {
+                                Some(dl) => tokio::time::sleep_until(dl).await,
+                                None => std::future::pending::<()>().await,
+                            }
+                        } => {
+                            should_exit = true;
+                            break;
+                        }
+                    }
+                }
+                if should_exit {
+                    break;
+                }
+            }
+            let _active_guard = ActiveVuGuard::acquire(self.active_vu_counter.as_ref());
             if self.iteration > 0 {
                 context.reset_for_next_iteration();
                 self.mock_call_counts.clear();
@@ -869,7 +995,11 @@ impl VuWorker {
             completed_iterations += 1;
 
             let hit_fixed_limit = max_iterations.is_some_and(|limit| completed_iterations >= limit);
-            if hit_fixed_limit || self.deadline_expired() || self.is_cb_tripped() {
+            if hit_fixed_limit
+                || self.deadline_expired()
+                || self.is_cb_tripped()
+                || self.graceful_stop.as_ref().is_some_and(CancellationToken::is_cancelled)
+            {
                 break;
             }
             self.iteration += 1;

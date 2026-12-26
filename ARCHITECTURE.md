@@ -1,4 +1,4 @@
-# <img src="./atlasuri-asset-library/assets/icons/adaptive/control-flow-dag.svg" width="26" height="26" alt="atlasuri architecture" /> atlasuri: System Architecture (C1 Level)
+# <img src="./atlasuri-asset-library/assets/icons/adaptive/control-flow-dag.svg" width="26" height="26" alt="atlas-uri architecture" /> atlas-uri: System Architecture (C1 Level)
 
 ## Date: July 18, 2026
 
@@ -6,7 +6,7 @@
 
 ## Overview
 
-<img src="./atlasuri-asset-library/assets/icons/adaptive/atlasuri-mark.svg" width="18" height="18" alt="atlasuri" /> atlasuri is an AI-first distributed testing and validation platform designed for agentic software development. This document provides the C1 (Context Level 1) architecture showing the major system components and their interactions.
+<img src="./atlasuri-asset-library/assets/icons/adaptive/atlasuri-mark.svg" width="18" height="18" alt="atlas-uri" /> atlas-uri is an AI-first distributed testing and validation platform designed for agentic software development. This document provides the C1 (Context Level 1) architecture showing the major system components and their interactions.
 
 ### Core Subsystems at a Glance
 

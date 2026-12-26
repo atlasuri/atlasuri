@@ -1,0 +1,39 @@
+test: cookbook.load.adaptive_load_breakpoint_finder
+description: "Closed-loop adaptive load ramp with SLO ceilings and offline mock latency"
+config:
+  virtual_users: 12
+  duration: 2s
+  timeout: 15s
+  strict_variables: true
+  mock_strategy: required
+  trace_mode: off
+  adaptive:
+    strategy: breakpoint
+    initial_vus: 3
+    step_vus: 4
+    min_step_vus: 2
+    backoff_factor: 0.5
+    evaluation_interval: 1s
+    settle_window: 0s
+    min_window_samples: 10
+    confirm_breaches: 2
+    stop_on_breakpoint: true
+    slo:
+      max_p99_ms: 250.0
+      max_error_rate: 0.02
+      max_client_cpu: 0.98
+scenario:
+  - name: probe_checkout
+    protocol: http
+    method: GET
+    endpoint: "https://adaptive.example.test/api/checkout"
+    mock:
+      behavior:
+        latency: 15ms
+      response:
+        status: 200
+        body:
+          ok: true
+    validate:
+      - response.status == 200
+      - json.ok == true

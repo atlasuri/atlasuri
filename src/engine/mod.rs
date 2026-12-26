@@ -1,3 +1,4 @@
+pub mod adaptive_controller;
 pub mod arrow_flight;
 pub mod cassandra;
 pub mod circuit_breaker;

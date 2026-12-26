@@ -18,6 +18,10 @@ use tracing::warn;
 /// Callback returning a point-in-time [`ResourceUsageStats`] snapshot without stopping sampling.
 pub type ResourceSnapshotFn = Arc<dyn Fn() -> ResourceUsageStats + Send + Sync>;
 
+/// Callback returning a point-in-time [`AdaptiveLoadSummary`] snapshot for live telemetry.
+pub type AdaptiveSnapshotFn =
+    Arc<dyn Fn() -> crate::engine::adaptive_controller::AdaptiveLoadSummary + Send + Sync>;
+
 /// Live per-shard / per-run metadata serialized inside `shard_live:<shard_id>` run artifacts.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ShardLiveMetaArtifact {
@@ -146,6 +150,7 @@ pub struct LiveShardHandle {
     pub collector: Arc<StepTelemetryCollector>,
     pub vu_tracker: Arc<LiveVuTracker>,
     pub resource_snapshot: ResourceSnapshotFn,
+    pub active_vu_counter: Option<Arc<std::sync::atomic::AtomicUsize>>,
 }
 
 impl LiveShardHandle {
@@ -174,6 +179,7 @@ pub struct ActiveLiveRun {
     pub replayed_from_run_id: Option<String>,
     pub resolved_global_variables: BTreeMap<String, serde_json::Value>,
     pub secret_variable_names: Vec<String>,
+    pub adaptive_snapshot: Option<AdaptiveSnapshotFn>,
 }
 
 #[derive(Debug, Clone)]
@@ -338,6 +344,7 @@ impl LiveRunRegistry {
         summary.live_interval = Some(interval.as_str().to_string());
         summary.rolling_throughput_steps_per_sec = Some(rolling_tps);
         summary.progress = Some(progress);
+        summary.adaptive_load = handle.adaptive_snapshot.as_ref().map(|f| f());
         Some(summary)
     }
 
@@ -842,6 +849,14 @@ pub async fn build_live_summary_from_store(
     };
 
     let mut summary = collector.to_run_summary(Some(&op_meta));
+    if let Ok(Some(rec)) = store.get_run_artifact(run_id, "adaptive_live").await
+        && let Ok(adaptive) =
+            serde_json::from_slice::<crate::engine::adaptive_controller::AdaptiveLoadSummary>(
+                &rec.bytes,
+            )
+    {
+        summary.adaptive_load = Some(adaptive);
+    }
     let progress = compute_run_progress(
         state_label,
         &plan,

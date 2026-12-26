@@ -758,6 +758,7 @@ impl McpBackend {
                     "resources": summary.resources,
                     "vu_stats": summary.vu_stats,
                     "poll_diagnostics": summary.poll_diagnostics,
+                    "adaptive_load": summary.adaptive_load,
                     "summary": summary,
                     "results": parsed
                 }))
@@ -800,6 +801,7 @@ impl McpBackend {
                     "resources": summary_val.get("resources").or_else(|| run_val.get("resources")).cloned().unwrap_or(Value::Null),
                     "vu_stats": summary_val.get("vu_stats").or_else(|| run_val.get("vu_stats")).cloned().unwrap_or_else(|| Value::Array(Vec::new())),
                     "poll_diagnostics": summary_val.get("poll_diagnostics").or_else(|| run_val.get("poll_diagnostics")).cloned().unwrap_or_else(|| Value::Array(Vec::new())),
+                    "adaptive_load": summary_val.get("adaptive_load").cloned().unwrap_or(Value::Null),
                     "summary": summary_val,
                     "results": results_val
                 }))
@@ -2486,7 +2488,7 @@ impl McpServer {
 
         let get_run_results_tool = Tool {
             name: "get_run_results".to_string(),
-            description: Some("Fetch state, latency/error summary, and step-level context_before/context_after results for a test run.".to_string()),
+            description: Some("Fetch state, latency/error summary, adaptive_load (breakpoint_vus, peak_achieved_rps, stop_reason, timeline), and step-level context_before/context_after results for a test run.".to_string()),
             input_schema: json!({
                 "type": "object",
                 "properties": {

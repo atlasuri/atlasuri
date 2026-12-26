@@ -152,6 +152,7 @@ message ShardLiveStateProto {
   map<string, uint64> skip_reasons = 5;
   bool step_traces_truncated = 6;
   string failure_groups_json = 7;
+  uint32 active_vus = 12;
 }
 
 message HeartbeatAndReportRequest {
@@ -174,12 +175,15 @@ message HeartbeatAndReportRequest {
 message ShardCommand {
   string shard_id = 1;
   bool should_cancel = 2;
+  optional uint32 target_active_vus = 3;
+  bool graceful_stop = 4;
 }
 
 message HeartbeatAndReportResponse {
   string manager_id = 1;
   int64 server_time_ms = 2;
   repeated ShardCommand commands = 3;
+  optional uint32 target_active_vus = 10;
 }
 
 message CompleteShardRequest {

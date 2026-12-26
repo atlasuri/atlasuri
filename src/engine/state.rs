@@ -57,6 +57,49 @@ pub struct CompiledRampUp {
     pub steps: Option<u32>,
 }
 
+/// Strategy used by the closed-loop adaptive load controller.
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AdaptiveStrategy {
+    Breakpoint,
+}
+
+impl AdaptiveStrategy {
+    /// Returns the canonical wire string for this strategy.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Breakpoint => "breakpoint",
+        }
+    }
+}
+
+/// Compiled SLO thresholds and client CPU cap for closed-loop adaptive load.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+pub struct CompiledAdaptiveSlo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_p99_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_error_rate: Option<f64>,
+    pub max_client_cpu: f64,
+}
+
+/// Compiled adaptive load control configuration validated from `config.adaptive`.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
+pub struct CompiledAdaptiveConfig {
+    pub strategy: AdaptiveStrategy,
+    pub initial_vus: u32,
+    pub step_vus: u32,
+    pub min_step_vus: u32,
+    pub backoff_factor: f64,
+    pub evaluation_interval_ms: u64,
+    pub settle_window_ms: u64,
+    pub min_window_samples: usize,
+    pub confirm_breaches: u32,
+    pub stop_on_breakpoint: bool,
+    pub slo: CompiledAdaptiveSlo,
+}
+
 /// The overall execution plan for a given TestPlan
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct ExecutionPlan {
@@ -111,6 +154,8 @@ pub struct ExecutionConfig {
     pub circuit_breaker: Option<CompiledCircuitBreaker>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ramp_up: Option<CompiledRampUp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adaptive: Option<CompiledAdaptiveConfig>,
     #[serde(default = "default_step_timeout_ms")]
     pub step_timeout_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]

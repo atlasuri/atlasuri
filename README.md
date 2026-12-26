@@ -1,6 +1,6 @@
 <div align="center">
 <h1>
-  <img src="./atlasuri-asset-library/assets/icons/adaptive/atlasuri-mark.svg" alt="atlasuri logo" /> atlasuri
+  <img src="./atlasuri-asset-library/assets/icons/adaptive/atlasuri-mark.svg" alt="atlas-uri logo" /> atlas-uri
 </h1>
 </div>
 <div class="title-block" style="text-align:center;" align="center">
@@ -15,11 +15,11 @@
 
 </div>
 
-`atlasuri` is an open-source, AI-first integration, chaos, and load testing platform built in Rust. Model multi-protocol workflows in declarative YAML, simulate unbuilt services with step-level mocks, and run tests from your CLI, Admin UI, or AI agent via MCP — all from a single binary.
+`atlas-uri` (pronounced "atlas U-R-I") is an open-source, AI-first integration, chaos, and load testing platform built in Rust. Model multi-protocol workflows in declarative YAML, simulate unbuilt services with step-level mocks, and run tests from your CLI, Admin UI, or AI agent via MCP — all from a single binary.
 
-## Why atlasuri?
+## Why atlas-uri?
 
-Purpose-built for modern distributed systems, `atlasuri` replaces fragmented test scripts, mock servers, and load generators with one unified tool.
+Purpose-built for modern distributed systems, `atlas-uri` replaces fragmented test scripts, mock servers, and load generators with one unified tool.
 
 - **[Pre-implementation & chaos testing](./COOKBOOK.md):** Simulate unbuilt or flaky dependencies using step-level `mock` responses, `$faker.*` data, latency distributions, and `error_rate` chaos injection.
 - **[Multi-protocol orchestration](./DSL_SPECIFICATION.md):** Combine HTTP/HTTPS, gRPC, LDAP, PostgreSQL, Cassandra, Kafka, and embedded Rhai scripts in one scenario with branching, loops, retries, and polling.
@@ -114,7 +114,7 @@ Connect an MCP client to Streamable HTTP:
 }
 ```
 
-For stdio, configure the client to start Atlasuri as a child process:
+For stdio, configure the client to start atlas-uri as a child process:
 
 ```json
 {
@@ -144,7 +144,7 @@ command = "/absolute/path/to/atlasuri"
 args = ["mcp", "--transport", "stdio", "--server", "http://127.0.0.1:8080"]
 ```
 
-`atlasuri mcp --transport streamable-http --host 127.0.0.1 --port 8090` also serves `/mcp`. The older `/sse` endpoint remains available. The `sse` transport option is a compatibility alias. Both HTTP modes serve both endpoints. The HTTP transport uses JSON responses, does not assign session IDs, and does not provide a standalone SSE stream at `/mcp`. Atlasuri negotiates MCP version `2025-03-26`. For `/mcp`, browser origins are restricted to the matching loopback host and port. Requests without an Origin header are supported. Configure authentication before exposing the server beyond localhost.
+`atlasuri mcp --transport streamable-http --host 127.0.0.1 --port 8090` also serves `/mcp`. The older `/sse` endpoint remains available. The `sse` transport option is a compatibility alias. Both HTTP modes serve both endpoints. The HTTP transport uses JSON responses, does not assign session IDs, and does not provide a standalone SSE stream at `/mcp`. atlas-uri negotiates MCP version `2025-03-26`. For `/mcp`, browser origins are restricted to the matching loopback host and port. Requests without an Origin header are supported. Configure authentication before exposing the server beyond localhost.
 
 ## Supported Protocols
 

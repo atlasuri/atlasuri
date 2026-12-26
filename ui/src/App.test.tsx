@@ -1458,12 +1458,12 @@ describe('Atlasuri Admin UI App', () => {
 
     // Compare breadcrumb + no duplicate body h2 title
     await user.click(screen.getByRole('button', { name: 'Compare' }));
-    expect(document.querySelector('#topbar-page-title')).toHaveTextContent('Atlasuri / Compare');
+    expect(document.querySelector('#topbar-page-title')).toHaveTextContent('atlas-uri / Compare');
     expect(screen.queryByRole('heading', { name: /Compare Runs/i })).not.toBeInTheDocument();
 
     // Test Cases breadcrumb, single global Refresh, underline tabs
     await user.click(screen.getByRole('button', { name: 'Test Cases' }));
-    expect(document.querySelector('#topbar-page-title')).toHaveTextContent('Atlasuri / Test Cases');
+    expect(document.querySelector('#topbar-page-title')).toHaveTextContent('atlas-uri / Test Cases');
     expect(screen.queryByRole('heading', { name: /Test Cases, Suites/i })).not.toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: /Refresh/i })).toHaveLength(1);
     const tcTabsList = document.querySelector('[data-slot="tabs-list"]');
@@ -1479,12 +1479,12 @@ describe('Atlasuri Admin UI App', () => {
 
     // Cluster breadcrumb
     await user.click(screen.getByRole('button', { name: 'Cluster' }));
-    expect(document.querySelector('#topbar-page-title')).toHaveTextContent('Atlasuri / Cluster');
+    expect(document.querySelector('#topbar-page-title')).toHaveTextContent('atlas-uri / Cluster');
     expect(document.querySelector('#topbar-page-title')).not.toHaveTextContent('Test Executions');
 
     // Data Sources breadcrumb, single global Refresh, preserves dataset:// guidance
     await user.click(screen.getByRole('button', { name: 'Data Sources' }));
-    expect(document.querySelector('#topbar-page-title')).toHaveTextContent('Atlasuri / Data Sources');
+    expect(document.querySelector('#topbar-page-title')).toHaveTextContent('atlas-uri / Data Sources');
     expect(document.querySelector('#topbar-page-title')).not.toHaveTextContent('Test Executions');
     expect(screen.queryByRole('heading', { name: 'Data Sources' })).not.toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: /Refresh/i })).toHaveLength(1);

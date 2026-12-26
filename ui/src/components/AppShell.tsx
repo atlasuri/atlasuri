@@ -149,7 +149,7 @@ export function AppShell({
             </div>
             {!sidebarCollapsed && (
               <div className="truncate">
-                <span className="text-base font-bold tracking-tight">Atlasuri</span>
+                <span className="text-base font-bold tracking-tight">atlas-uri</span>
                 <span className="ml-1.5 text-ui-10 font-medium uppercase tracking-wider text-muted-foreground">
                   Admin
                 </span>
@@ -287,13 +287,13 @@ export function AppShell({
               'text-ui-11 font-mono text-muted-foreground tabular-nums px-1',
               sidebarCollapsed ? 'text-center' : 'flex items-center justify-between',
             )}
-            title={`Atlasuri v${version}`}
+            title={`atlas-uri v${version}`}
           >
             {sidebarCollapsed ? (
               <span>v{version}</span>
             ) : (
               <>
-                <span>Atlasuri</span>
+                <span>atlas-uri</span>
                 <span>v{version}</span>
               </>
             )}
@@ -321,22 +321,22 @@ export function AppShell({
                 'Profiles & Connections'
               ) : activeTab === 'cluster' ? (
                 <>
-                  <span className="font-normal text-[var(--text-muted)]">Atlasuri / </span>
+                  <span className="font-normal text-[var(--text-muted)]">atlas-uri / </span>
                   <span>Cluster</span>
                 </>
               ) : activeTab === 'compare' ? (
                 <>
-                  <span className="font-normal text-[var(--text-muted)]">Atlasuri / </span>
+                  <span className="font-normal text-[var(--text-muted)]">atlas-uri / </span>
                   <span>Compare</span>
                 </>
               ) : activeTab === 'testcases' ? (
                 <>
-                  <span className="font-normal text-[var(--text-muted)]">Atlasuri / </span>
+                  <span className="font-normal text-[var(--text-muted)]">atlas-uri / </span>
                   <span>Test Cases</span>
                 </>
               ) : activeTab === 'datasources' ? (
                 <>
-                  <span className="font-normal text-[var(--text-muted)]">Atlasuri / </span>
+                  <span className="font-normal text-[var(--text-muted)]">atlas-uri / </span>
                   <span>Data Sources</span>
                 </>
               ) : (
@@ -374,7 +374,7 @@ export function AppShell({
               <AlertTitle>Backend Connection Degraded</AlertTitle>
               <AlertDescription>
                 Unable to reach `/api/status` ({statusError}). Previously loaded telemetry remains
-                visible while Atlasuri retries automatically.
+                visible while atlas-uri retries automatically.
               </AlertDescription>
             </Alert>
           )}

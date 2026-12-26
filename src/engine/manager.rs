@@ -1,3 +1,4 @@
+use crate::engine::adaptive_controller::{AdaptiveController, WindowSample};
 use crate::engine::circuit_breaker::SystemFailureCircuitBreaker;
 use crate::engine::config::LiveStatsInterval;
 use crate::engine::context::scrub_secret_substrings;
@@ -39,6 +40,7 @@ pub struct RunManager {
     pub max_stored_traces: Option<usize>,
     pub live_registry: Option<Arc<LiveRunRegistry>>,
     pub live_stats_interval: LiveStatsInterval,
+    pub max_active_vus_cap: Option<u32>,
 }
 
 struct VuRunOutcome {
@@ -114,6 +116,15 @@ impl ResourceSamplerHandle {
         Arc::new(move || acc.lock().unwrap_or_else(|e| e.into_inner()).snapshot())
     }
 
+    fn latest_cpu_fraction_fn(&self) -> Arc<dyn Fn() -> f64 + Send + Sync> {
+        let acc = Arc::clone(&self.acc);
+        Arc::new(move || {
+            acc.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .last_normalized_cpu
+        })
+    }
+
     async fn stop(self) -> ResourceUsageStats {
         let _ = self.stop_tx.send(true);
         self.join_handle.await.unwrap_or_default()
@@ -129,6 +140,7 @@ struct ResourceAccumulator {
     net_rx_bytes: u64,
     net_tx_bytes: u64,
     samples: usize,
+    last_normalized_cpu: f64,
 }
 
 impl ResourceAccumulator {
@@ -162,6 +174,8 @@ impl ResourceAccumulator {
 
         self.cpu_sum += safe_cpu;
         self.peak_cpu_pct = self.peak_cpu_pct.max(safe_cpu);
+        let num_cpus = sys.cpus().len().max(1) as f64;
+        self.last_normalized_cpu = (safe_cpu / (100.0 * num_cpus)).clamp(0.0, 1.0);
         self.rss_sum_mb += safe_rss;
         self.peak_rss_mb = self.peak_rss_mb.max(safe_rss);
         self.samples += 1;
@@ -315,7 +329,15 @@ impl RunManager {
             max_stored_traces: None,
             live_registry: None,
             live_stats_interval: LiveStatsInterval::OneMinute,
+            max_active_vus_cap: None,
         }
+    }
+
+    /// Clamps adaptive active Virtual Users to the server-level concurrency ceiling.
+    #[must_use]
+    pub fn with_max_active_vus_cap(mut self, cap: u32) -> Self {
+        self.max_active_vus_cap = Some(cap.max(1));
+        self
     }
 
     /// Attaches a [`LiveRunRegistry`] for live in-run telemetry snapshots and SSE streaming.
@@ -385,7 +407,16 @@ impl RunManager {
         let sanitized_reason =
             sanitize_single_line_headline(&scrub_secret_substrings(&reason, secret_values));
         let run_id = &self.plan.run_id;
-        let vus = self.plan.config.virtual_users;
+        let adaptive_cfg = self.plan.config.adaptive.clone();
+        let vus = if adaptive_cfg.is_some() {
+            self.max_active_vus_cap
+                .map_or(self.plan.config.virtual_users, |cap| {
+                    self.plan.config.virtual_users.min(cap)
+                })
+                .max(1)
+        } else {
+            self.plan.config.virtual_users
+        };
 
         let failed_state = serde_json::to_string(&RunState::Failed(sanitized_reason.clone()))?;
         self.store.set_run_state(run_id, &failed_state)?;
@@ -468,7 +499,16 @@ impl RunManager {
         let run_id = self.plan.run_id.clone();
         let run_started_at = Utc::now();
         let run_instant = Instant::now();
-        let vus = self.plan.config.virtual_users;
+        let adaptive_cfg = self.plan.config.adaptive.clone();
+        let vus = if adaptive_cfg.is_some() {
+            self.max_active_vus_cap
+                .map_or(self.plan.config.virtual_users, |cap| {
+                    self.plan.config.virtual_users.min(cap)
+                })
+                .max(1)
+        } else {
+            self.plan.config.virtual_users
+        };
 
         // 1. Mark as Running and persist initial operational metadata
         let running_state = serde_json::to_string(&RunState::Running)?;
@@ -522,10 +562,15 @@ impl RunManager {
             let _ = self.store.set_run_meta(&run_id, &meta_json);
         }
 
-        let collector = Arc::new(
-            StepTelemetryCollector::new(&self.plan.config.trace_mode)
-                .with_max_stored_traces(self.resolved_max_stored_traces()),
-        );
+        let collector = {
+            let base = StepTelemetryCollector::new(&self.plan.config.trace_mode)
+                .with_max_stored_traces(self.resolved_max_stored_traces());
+            if adaptive_cfg.is_some() {
+                Arc::new(base.with_adaptive_window())
+            } else {
+                Arc::new(base)
+            }
+        };
         let cancel_token = CancellationToken::new();
         let watcher = CancellationWatcherHandle::start(
             Arc::clone(&self.store),
@@ -640,6 +685,7 @@ impl RunManager {
             Some(CompiledIterations::UntilEof)
         );
         let is_multi_iteration = self.plan.config.run_duration_ms.is_some()
+            || adaptive_cfg.is_some()
             || is_until_eof
             || matches!(
                 self.plan.config.iterations,
@@ -703,7 +749,24 @@ impl RunManager {
             }
         };
 
-        // 2. Spawn VU Workers with ramp-up pacing and steady-state run deadline
+        // 2. Spawn VU Workers with ramp-up pacing or closed-loop adaptive control
+        let adaptive_runtime = adaptive_cfg.as_ref().map(|cfg| {
+            let initial_target = cfg.initial_vus.min(vus).max(1) as usize;
+            let (target_vu_tx, _target_vu_rx) = watch::channel(initial_target);
+            let active_vu_counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let graceful_stop = CancellationToken::new();
+            let controller = Arc::new(std::sync::Mutex::new(AdaptiveController::new(
+                cfg.clone(),
+                vus,
+            )));
+            (target_vu_tx, active_vu_counter, graceful_stop, controller)
+        });
+        let adaptive_snapshot = adaptive_runtime.as_ref().map(|(_, _, _, ctrl)| {
+            let ctrl = Arc::clone(ctrl);
+            Arc::new(move || ctrl.lock().unwrap_or_else(|e| e.into_inner()).summary())
+                as crate::metrics::live::AdaptiveSnapshotFn
+        });
+
         if let Some(registry) = &self.live_registry {
             registry.register_run(Arc::new(ActiveLiveRun {
                 run_id: run_id.clone(),
@@ -716,6 +779,7 @@ impl RunManager {
                 replayed_from_run_id: self.plan.metadata.replayed_from_run_id.clone(),
                 resolved_global_variables: resolved_vars.non_secret_snapshot.clone(),
                 secret_variable_names: resolved_vars.secret_names.clone(),
+                adaptive_snapshot,
             }));
         }
 
@@ -764,6 +828,93 @@ impl RunManager {
         let hard_timeout_deadline =
             run_tokio_start + Duration::from_millis(self.plan.config.timeout_ms);
 
+        let adaptive_loop_task = adaptive_runtime.as_ref().map(|(tx, active_counter, stop_tok, ctrl)| {
+            let cfg = adaptive_cfg
+                .as_ref()
+                .expect("adaptive_cfg present when adaptive_runtime is Some");
+            let interval_dur = Duration::from_millis(cfg.evaluation_interval_ms.max(100));
+            let tx = tx.clone();
+            let active_counter = Arc::clone(active_counter);
+            let stop_tok = stop_tok.clone();
+            let ctrl = Arc::clone(ctrl);
+            let collector_loop = Arc::clone(&collector);
+            let cancel_loop = cancel_token.clone();
+            let cb_token_loop = circuit_breaker.trip_token().clone();
+            let cpu_fn = sampler.latest_cpu_fraction_fn();
+            let run_id_loop = run_id.clone();
+
+            task::spawn(async move {
+                let mut ticker = tokio::time::interval(interval_dur);
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                // Consume initial immediate tick so first evaluation happens after one window.
+                ticker.tick().await;
+                let mut last_tick = run_tokio_start;
+
+                loop {
+                    tokio::select! {
+                        _ = cancel_loop.cancelled() => break,
+                        _ = stop_tok.cancelled() => break,
+                        _ = cb_token_loop.cancelled() => break,
+                        _ = async {
+                            match run_deadline {
+                                Some(dl) => tokio::time::sleep_until(dl).await,
+                                None => std::future::pending::<()>().await,
+                            }
+                        } => break,
+                        _ = tokio::time::sleep_until(hard_timeout_deadline) => break,
+                        _ = ticker.tick() => {
+                            let now = tokio::time::Instant::now();
+                            let elapsed_ms = u64::try_from(
+                                now.saturating_duration_since(run_tokio_start).as_millis()
+                            ).unwrap_or(u64::MAX);
+                            let window_duration_ms = u64::try_from(
+                                now.saturating_duration_since(last_tick).as_millis()
+                            ).unwrap_or(1).max(1);
+                            last_tick = now;
+
+                            let snap = collector_loop.take_adaptive_window_snapshot();
+                            let active_vus = active_counter.load(std::sync::atomic::Ordering::Acquire) as u32;
+                            let max_worker_cpu = cpu_fn();
+
+                            let decision = {
+                                let mut guard = ctrl.lock().unwrap_or_else(|e| e.into_inner());
+                                guard.evaluate(WindowSample {
+                                    elapsed_ms,
+                                    window_duration_ms,
+                                    active_vus,
+                                    window_samples: snap.samples,
+                                    p99_ms: snap.p99_ms,
+                                    error_rate: snap.error_rate,
+                                    max_worker_cpu,
+                                })
+                            };
+
+                            let _ = tx.send(decision.target_vus as usize);
+                            info!(
+                                run_id = %run_id_loop,
+                                elapsed_ms,
+                                target_vus = decision.target_vus,
+                                active_vus,
+                                window_samples = snap.samples,
+                                p99_ms = snap.p99_ms,
+                                error_rate = snap.error_rate,
+                                client_cpu = max_worker_cpu,
+                                action = ?decision.action,
+                                status = ?decision.status,
+                                reason = %decision.reason,
+                                "adaptive load tick"
+                            );
+
+                            if decision.should_stop {
+                                stop_tok.cancel();
+                                break;
+                            }
+                        }
+                    }
+                }
+            })
+        });
+
         let mut handles = Vec::with_capacity(vus as usize);
 
         for vu_id in 0..vus {
@@ -777,6 +928,13 @@ impl RunManager {
             let cancel_token_clone = cancel_token.clone();
             let cb_clone = Arc::clone(&circuit_breaker);
             let vu_tracker_clone = Arc::clone(&vu_tracker);
+            let adaptive_limit_rx = adaptive_runtime.as_ref().map(|(tx, _, _, _)| tx.subscribe());
+            let adaptive_active_counter = adaptive_runtime
+                .as_ref()
+                .map(|(_, counter, _, _)| Arc::clone(counter));
+            let adaptive_graceful_stop = adaptive_runtime
+                .as_ref()
+                .map(|(_, _, stop_tok, _)| stop_tok.clone());
             let parent_span = tracing::Span::current();
             let start_delay =
                 compute_vu_start_delay(vu_id, vus, plan_clone.config.ramp_up.as_ref());
@@ -841,7 +999,10 @@ impl RunManager {
                             .with_prometheus(prometheus_clone)
                             .with_collector(Some(collector_clone.clone()))
                             .with_cancellation(cancel_token_clone)
-                            .with_circuit_breaker(Some(cb_clone.clone()));
+                            .with_circuit_breaker(Some(cb_clone.clone()))
+                            .with_active_vu_limit(adaptive_limit_rx)
+                            .with_graceful_stop(adaptive_graceful_stop)
+                            .with_active_vu_counter(adaptive_active_counter);
 
                     let timeout_duration = hard_timeout_deadline
                         .saturating_duration_since(tokio::time::Instant::now());
@@ -971,6 +1132,12 @@ impl RunManager {
             }
         }
 
+        if let Some((_, _, stop_tok, _)) = &adaptive_runtime {
+            stop_tok.cancel();
+        }
+        if let Some(handle) = adaptive_loop_task {
+            let _ = handle.await;
+        }
         if let Some(handle) = live_snapshot_task {
             handle.abort();
         }
@@ -988,6 +1155,19 @@ impl RunManager {
             || current_state
                 .as_deref()
                 .is_some_and(|s| s.contains("Cancelled"));
+
+        let adaptive_load_summary = adaptive_runtime.as_ref().map(|(_, _, _, ctrl)| {
+            let mut guard = ctrl.lock().unwrap_or_else(|e| e.into_inner());
+            let fallback = if is_cancelled {
+                "cancelled"
+            } else if circuit_breaker.is_tripped() {
+                "circuit_breaker_tripped"
+            } else {
+                "run_completed"
+            };
+            guard.finalize(fallback);
+            guard.summary()
+        });
 
         let run_completed_at = Utc::now();
         let run_elapsed_ms = run_instant.elapsed().as_millis() as u64;
@@ -1016,7 +1196,8 @@ impl RunManager {
             circuit_breaker: circuit_breaker_info,
         };
 
-        let summary_for_rules = collector.to_run_summary(Some(&interim_meta));
+        let mut summary_for_rules = collector.to_run_summary(Some(&interim_meta));
+        summary_for_rules.adaptive_load = adaptive_load_summary.clone();
         let business_rules = if !is_cancelled
             && let Some(rules) = self
                 .plan
@@ -1070,7 +1251,8 @@ impl RunManager {
             })
             .collect();
 
-        let sla_gates_run = is_multi_iteration && !business_rules.is_empty();
+        let sla_gates_run = (is_multi_iteration && !business_rules.is_empty())
+            || adaptive_load_summary.is_some();
         let mut priority_msgs = Vec::new();
         if let Some(cb_reason) = &cb_tripped_reason {
             priority_msgs.push(cb_reason.clone());
@@ -1135,7 +1317,8 @@ impl RunManager {
         if let Ok(meta_json) = serde_json::to_string(&final_meta) {
             self.store.set_run_meta(&run_id, &meta_json)?;
         }
-        let final_summary = collector.to_run_summary(Some(&final_meta));
+        let mut final_summary = collector.to_run_summary(Some(&final_meta));
+        final_summary.adaptive_load = adaptive_load_summary;
         if let Ok(summary_json) = serde_json::to_string(&final_summary) {
             self.store.set_run_summary(&run_id, &summary_json)?;
         }
@@ -1185,6 +1368,9 @@ pub struct ShardExecutionSpec {
     pub trace_sink: Arc<BoundedTraceBuffer>,
     pub cancellation: CancellationToken,
     pub live_handle_slot: Option<Arc<std::sync::Mutex<Option<Arc<LiveShardHandle>>>>>,
+    pub active_vu_limit: Option<watch::Receiver<usize>>,
+    pub graceful_stop: Option<CancellationToken>,
+    pub active_vu_counter: Option<Arc<std::sync::atomic::AtomicUsize>>,
 }
 
 /// Terminal outcome returned from [`execute_shard_stateless`] for gRPC completion reporting.
@@ -1264,6 +1450,7 @@ async fn execute_shard_stateless_inner(spec: ShardExecutionSpec) -> Result<Shard
         Some(CompiledIterations::UntilEof)
     );
     let is_multi_iteration = spec.plan.config.run_duration_ms.is_some()
+        || spec.plan.config.adaptive.is_some()
         || is_until_eof
         || matches!(
             spec.plan.config.iterations,
@@ -1359,6 +1546,7 @@ async fn execute_shard_stateless_inner(spec: ShardExecutionSpec) -> Result<Shard
             collector: Arc::clone(&spec.collector),
             vu_tracker: Arc::clone(&shard_vu_tracker),
             resource_snapshot: sampler.snapshot_fn(),
+            active_vu_counter: spec.active_vu_counter.clone(),
         });
         *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(live_handle);
     }
@@ -1375,6 +1563,10 @@ async fn execute_shard_stateless_inner(spec: ShardExecutionSpec) -> Result<Shard
         let cancel_token_clone = spec.cancellation.clone();
         let cb_clone = Arc::clone(&circuit_breaker);
         let vu_tracker_clone = Arc::clone(&shard_vu_tracker);
+        let adaptive_limit_rx = spec.active_vu_limit.clone();
+        let adaptive_graceful_stop = spec.graceful_stop.clone();
+        let adaptive_active_counter = spec.active_vu_counter.clone();
+        let shard_vu_offset = spec.vu_start;
         let start_delay =
             compute_vu_start_delay(vu_id, spec.total_vus, plan_clone.config.ramp_up.as_ref())
                 .saturating_sub(elapsed_since_start);
@@ -1441,7 +1633,11 @@ async fn execute_shard_stateless_inner(spec: ShardExecutionSpec) -> Result<Shard
             .with_pool_manager(Some(pool_manager_clone))
             .with_resolved_variables(Some(resolved_vars_clone))
             .with_cancellation(cancel_token_clone)
-            .with_circuit_breaker(Some(cb_clone.clone()));
+            .with_circuit_breaker(Some(cb_clone.clone()))
+            .with_active_vu_limit(adaptive_limit_rx)
+            .with_graceful_stop(adaptive_graceful_stop)
+            .with_active_vu_counter(adaptive_active_counter)
+            .with_shard_vu_offset(shard_vu_offset);
 
             let timeout_duration =
                 hard_timeout_deadline.saturating_duration_since(tokio::time::Instant::now());

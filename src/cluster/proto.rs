@@ -274,6 +274,8 @@ pub struct ShardLiveStateProto {
     pub step_traces_truncated: bool,
     #[prost(string, tag = "7")]
     pub failure_groups_json: String,
+    #[prost(uint32, tag = "12")]
+    pub active_vus: u32,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -314,6 +316,10 @@ pub struct ShardCommand {
     pub shard_id: String,
     #[prost(bool, tag = "2")]
     pub should_cancel: bool,
+    #[prost(uint32, optional, tag = "3")]
+    pub target_active_vus: Option<u32>,
+    #[prost(bool, tag = "4")]
+    pub graceful_stop: bool,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -324,6 +330,8 @@ pub struct HeartbeatAndReportResponse {
     pub server_time_ms: i64,
     #[prost(message, repeated, tag = "3")]
     pub commands: Vec<ShardCommand>,
+    #[prost(uint32, optional, tag = "10")]
+    pub target_active_vus: Option<u32>,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]

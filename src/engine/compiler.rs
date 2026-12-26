@@ -1,12 +1,14 @@
 use crate::dsl::dsl_parser::{
-    DelayConfig, DoBlock, IterationsConfig, PollConfig, RampUp, Step, TestPlan, ValidationBlock,
+    AdaptiveConfig, DelayConfig, DoBlock, IterationsConfig, PollConfig, RampUp, Step, TestPlan,
+    ValidationBlock,
 };
 use crate::dsl::globals::inspect_yaml_header;
 use crate::engine::config::parse_duration;
 use crate::engine::context::redact_map;
 use crate::engine::state::{
-    CompiledCircuitBreaker, CompiledIterations, CompiledRampUp, ExecutionConfig, ExecutionPlan,
-    ExecutionTask, PlanMetadata, RampUpStrategy,
+    AdaptiveStrategy, CompiledAdaptiveConfig, CompiledAdaptiveSlo, CompiledCircuitBreaker,
+    CompiledIterations, CompiledRampUp, ExecutionConfig, ExecutionPlan, ExecutionTask,
+    PlanMetadata, RampUpStrategy,
 };
 use crate::profiles::{CompositeSecretResolver, ProfileRegistry, ResolvedVariables, normalize_env};
 use anyhow::{Result, bail};
@@ -133,7 +135,28 @@ impl Compiler {
             }
         }
 
+        let has_adaptive = plan.config.as_ref().and_then(|c| c.adaptive.as_ref()).is_some();
+        let adaptive = match plan.config.as_ref().and_then(|c| c.adaptive.as_ref()) {
+            None => None,
+            Some(ac) => {
+                if plan.config.as_ref().and_then(|c| c.ramp_up.as_ref()).is_some() {
+                    bail!("config.adaptive and config.ramp_up are mutually exclusive");
+                }
+                let compiled = compile_adaptive_config(ac, virtual_users)?;
+                if matches!(iterations, Some(CompiledIterations::UntilEof))
+                    && !compiled.stop_on_breakpoint
+                    && run_duration_ms.is_none()
+                {
+                    bail!(
+                        "config.iterations 'until_eof' with config.adaptive.stop_on_breakpoint=false requires config.duration"
+                    );
+                }
+                Some(compiled)
+            }
+        };
+
         let is_multi_iteration = run_duration_ms.is_some()
+            || has_adaptive
             || matches!(iterations, Some(CompiledIterations::UntilEof))
             || matches!(iterations, Some(CompiledIterations::Fixed(n)) if n > 1);
         let default_cb_enabled = is_multi_iteration && mock_strategy != "required";
@@ -283,7 +306,11 @@ impl Compiler {
                     Some(CompiledIterations::Fixed(n)) => *n <= 20,
                     Some(CompiledIterations::UntilEof) => false,
                 };
-                if virtual_users <= 5 && run_duration_ms.is_none() && small_fixed_iters {
+                if virtual_users <= 5
+                    && run_duration_ms.is_none()
+                    && adaptive.is_none()
+                    && small_fixed_iters
+                {
                     "full".to_string()
                 } else {
                     "failures_only".to_string()
@@ -359,6 +386,7 @@ impl Compiler {
             iterations,
             circuit_breaker,
             ramp_up,
+            adaptive,
             step_timeout_ms,
             think_time,
             mock_strategy,
@@ -554,6 +582,146 @@ fn planned_field_warnings(plan: &TestPlan) -> Vec<crate::engine::state::PlanWarn
     }
     visit(&plan.scenario, &mut out);
     out
+}
+
+fn compile_adaptive_config(
+    ac: &AdaptiveConfig,
+    virtual_users: u32,
+) -> Result<CompiledAdaptiveConfig> {
+    let strategy = match ac
+        .strategy
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        None | Some("breakpoint") => AdaptiveStrategy::Breakpoint,
+        Some("target_p99") | Some("target_rps") => bail!(
+            "config.adaptive.strategy '{}' is planned and not yet implemented; use 'breakpoint'",
+            ac.strategy.as_deref().unwrap_or("")
+        ),
+        Some(other) => bail!(
+            "Invalid config.adaptive.strategy '{}': expected 'breakpoint'",
+            other
+        ),
+    };
+
+    let initial_vus = match ac.initial_vus {
+        Some(0) => bail!("Invalid config.adaptive.initial_vus '0': must be >= 1"),
+        Some(v) if v > virtual_users => bail!(
+            "Invalid config.adaptive.initial_vus ({v}): must be <= config.virtual_users ({virtual_users})"
+        ),
+        Some(v) => v,
+        None => 10.min(virtual_users).max(1),
+    };
+
+    let step_vus = match ac.step_vus {
+        Some(0) => bail!("Invalid config.adaptive.step_vus '0': must be >= 1"),
+        Some(v) => v,
+        None => 15.min(virtual_users).max(1),
+    };
+
+    let min_step_vus = match ac.min_step_vus {
+        Some(0) => bail!("Invalid config.adaptive.min_step_vus '0': must be >= 1"),
+        Some(v) if v > step_vus => bail!(
+            "Invalid config.adaptive.min_step_vus ({v}): must be <= config.adaptive.step_vus ({step_vus})"
+        ),
+        Some(v) => v,
+        None => 2.min(step_vus).max(1),
+    };
+
+    let backoff_factor = match ac.backoff_factor {
+        Some(f) if !f.is_finite() || !(0.1..=0.9).contains(&f) => bail!(
+            "Invalid config.adaptive.backoff_factor '{f}': must be finite and in [0.1, 0.9]"
+        ),
+        Some(f) => f,
+        None => 0.5,
+    };
+
+    let evaluation_interval_ms = match ac.evaluation_interval.as_deref() {
+        Some(raw) => match parse_duration(raw.trim()) {
+            Some(d) => {
+                let ms = u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
+                if !(1_000..=60_000).contains(&ms) {
+                    bail!(
+                        "Invalid config.adaptive.evaluation_interval '{raw}': must be between 1s and 60s"
+                    );
+                }
+                ms
+            }
+            None => bail!("Invalid config.adaptive.evaluation_interval '{raw}'"),
+        },
+        None => 5_000,
+    };
+
+    let settle_window_ms = match ac.settle_window.as_deref() {
+        Some(raw) => match parse_duration(raw.trim()) {
+            Some(d) => u64::try_from(d.as_millis()).unwrap_or(u64::MAX),
+            None => bail!("Invalid config.adaptive.settle_window '{raw}'"),
+        },
+        None => 0,
+    };
+
+    let min_window_samples = match ac.min_window_samples {
+        Some(0) => bail!("Invalid config.adaptive.min_window_samples '0': must be >= 1"),
+        Some(n) => n,
+        None => 20,
+    };
+
+    let confirm_breaches = match ac.confirm_breaches {
+        Some(0) => bail!("Invalid config.adaptive.confirm_breaches '0': must be >= 1"),
+        Some(n) => n,
+        None => 2,
+    };
+
+    let stop_on_breakpoint = ac.stop_on_breakpoint.unwrap_or(true);
+
+    if ac.slo.max_p99_ms.is_none() && ac.slo.max_error_rate.is_none() {
+        bail!(
+            "config.adaptive.slo must specify at least one of 'max_p99_ms' or 'max_error_rate'"
+        );
+    }
+
+    let max_p99_ms = match ac.slo.max_p99_ms {
+        Some(v) if !v.is_finite() || v <= 0.0 => {
+            bail!("Invalid config.adaptive.slo.max_p99_ms '{v}': must be finite and > 0.0")
+        }
+        Some(v) => Some(v),
+        None => None,
+    };
+
+    let max_error_rate = match ac.slo.max_error_rate {
+        Some(v) if !v.is_finite() || !(0.0..=1.0).contains(&v) => bail!(
+            "Invalid config.adaptive.slo.max_error_rate '{v}': must be finite and in [0.0, 1.0]"
+        ),
+        Some(v) => Some(v),
+        None => None,
+    };
+
+    let max_client_cpu = match ac.slo.max_client_cpu {
+        Some(v) if !v.is_finite() || !(0.1..=0.98).contains(&v) => bail!(
+            "Invalid config.adaptive.slo.max_client_cpu '{v}': must be finite and in [0.1, 0.98]"
+        ),
+        Some(v) => v,
+        None => 0.85,
+    };
+
+    Ok(CompiledAdaptiveConfig {
+        strategy,
+        initial_vus,
+        step_vus,
+        min_step_vus,
+        backoff_factor,
+        evaluation_interval_ms,
+        settle_window_ms,
+        min_window_samples,
+        confirm_breaches,
+        stop_on_breakpoint,
+        slo: CompiledAdaptiveSlo {
+            max_p99_ms,
+            max_error_rate,
+            max_client_cpu,
+        },
+    })
 }
 
 fn validate_grpc_request_fields(step: &Step) -> Result<()> {
