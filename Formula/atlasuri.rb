@@ -1,8 +1,8 @@
 class Atlasuri < Formula
   desc "AI-first multi-protocol integration, chaos, and load testing platform"
   homepage "https://atlasuri.dev"
-  url "https://github.com/atlasuri/atlasuri.git", tag: "v0.1.0"
-  version "0.1.0"
+  url "https://github.com/atlasuri/atlasuri.git", tag: "v0.1.1"
+  version "0.1.1"
   head "https://github.com/atlasuri/atlasuri.git", branch: "master"
   license "Apache-2.0"
 
