@@ -691,6 +691,7 @@ scenario:
         resource_override: Some(Arc::new(|| (5.0, 256.0, 4096.0))),
         debug_host: "127.0.0.1".to_string(),
         debug_port: None,
+        tags: std::collections::HashMap::new(),
     });
     let worker_handle = tokio::spawn(async move {
         let _ = worker.run(worker_cancel_bg).await;
