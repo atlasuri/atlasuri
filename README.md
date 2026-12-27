@@ -104,6 +104,55 @@ atlasuri server --port 8080 --mcp-port 8090
 
 Open the Admin UI at `http://localhost:8080` to inspect runs, manage test cases, upload CSV/JSON datasets, and compare results.
 
+#### `atlasuri server` Options
+
+| Flag | Default | Env Override | Purpose |
+|---|---|---|---|
+| `--host <ADDR>` | `0.0.0.0` | — | Bind address for Admin UI and REST API |
+| `--port <PORT>` (`-p`) | `8080` | — | REST API and Admin UI port (Simulator runs on `port + 1`) |
+| `--mcp-port <PORT>` | `8090` | — | Embedded MCP HTTP server port |
+| `--no-mcp` | `false` | — | Disable the embedded MCP HTTP server |
+| `--database-url <URL>` | SQLite | `DATABASE_URL` | PostgreSQL or SQLite connection URL (alias `--postgres-url`) |
+| `--db-max-connections <N>` | `20` | `ATLASURI_DB_MAX_CONNECTIONS` | PostgreSQL pool size per Manager (`1..=1000`) |
+| `--data-dir <DIR>` | `~/.atlasuri/data` | — | Persistent data directory (SQLite DB and master key) |
+| `--max-concurrent-runs <N>` | — | — | Maximum concurrent test runs |
+| `--max-active-vus <N>` | — | — | Maximum concurrent active Virtual Users |
+| `--profiles <FILE>` | — | — | YAML profiles file to seed on startup |
+| `--auth-token <TOKEN>` | — | `ATLASURI_AUTH_TOKEN` | Opt-in Bearer token(s), comma-separated for rotation |
+| `--oidc-issuer <URL>` | — | `ATLASURI_OIDC_ISSUER` | OIDC issuer base URL for RS256/ES256 JWT validation |
+| `--oidc-audience <AUD>` | — | `ATLASURI_OIDC_AUDIENCE` | Expected OIDC JWT audience claim |
+| `--retention-ttl <DURATION>` | — | `ATLASURI_RETENTION_TTL` | Run retention TTL (e.g. `30d`, `72h`, or `0` to disable) |
+| `--retention-max-runs <COUNT>` | — | `ATLASURI_RETENTION_MAX_RUNS` | Maximum completed runs kept |
+| `--retention-sweep-interval <DURATION>` | — | `ATLASURI_RETENTION_SWEEP_INTERVAL` | Background retention sweep interval (e.g. `10m`) |
+| `--live-stats-interval <INTERVAL>` | `1m` | `ATLASURI_LIVE_STATS_INTERVAL` | Live telemetry snapshot interval (`1m`, `5m`, or `10m`) |
+| `--manager-only` | `false` | — | Run as stateless API/gRPC control-plane Manager without an embedded VU worker pool |
+| `--grpc-port <PORT>` | `50051` | — | gRPC cluster service port for worker registration and shard streaming |
+| `--worker-token <TOKEN>` | — | `ATLASURI_WORKER_TOKEN` | Shared bearer token required on Worker gRPC RPCs |
+| `--manager-id <ID>` | `<host>-<uuid>` | `ATLASURI_MANAGER_ID` | Explicit Manager node identifier |
+
+#### `atlasuri worker` Options
+
+Run stateless distributed VU Workers that register with a Manager over gRPC:
+
+```bash
+atlasuri worker --manager http://atlasuri-manager:50051 --max-vus 100
+```
+
+| Flag | Default | Env Override | Purpose |
+|---|---|---|---|
+| `--manager <URL>` | — | `ATLASURI_MANAGER_URL` | Manager gRPC endpoint URL (e.g. `http://atlasuri-manager:50051`) |
+| `--max-vus <N>` | — | `ATLASURI_WORKER_MAX_VUS` | Maximum concurrent Virtual Users this worker will execute |
+| `--worker-token <TOKEN>` | — | `ATLASURI_WORKER_TOKEN` | Shared bearer token matching the Manager `--worker-token` |
+| `--worker-id <ID>` | `<host>-worker-<uuid>` | `ATLASURI_WORKER_ID` | Explicit Worker node identifier |
+| `--debug-port <PORT>` | — | `ATLASURI_WORKER_DEBUG_PORT` | Opt-in HTTP port exposing `/health`, `/metrics`, and `/debug/pprof/*` |
+| `--debug-host <HOST>` | `127.0.0.1` | `ATLASURI_WORKER_DEBUG_HOST` | Bind host for `--debug-port` listener |
+
+#### Managing Server & Workers
+
+- **Cluster Topology:** `GET /api/v1/cluster/topology` lists active Managers and Workers (`status`, `max_vus`, `active_vus`, `cpu_pct`, `mem_pct`).
+- **Run Shards:** `GET /api/v1/tests/runs/{run_id}/shards` inspects how VUs are split across Workers.
+- **Runtime Concurrency Limits:** `GET` / `PUT /api/v1/admin/settings/concurrency` (or MCP `get_concurrency_limits` / `update_concurrency_limits`) updates `max_concurrent_runs` and `max_active_vus` without restarting.
+
 Connect an MCP client to Streamable HTTP:
 
 ```json

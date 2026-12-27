@@ -4,10 +4,11 @@
 
 ### Open
 
-- [17. Packaging & Developer Experience](#17-packaging-developer-experience)
 - [29. MCP Dataset Upload Tool (`upload_data_source`)](#29-mcp-dataset-upload-tool-upload_data_source)
-- [45. Declarative Run-Level Error Budget / SLA (`config.sla`)](#45-declarative-run-level-error-budget-sla-configsla)
 - [48. Add `config.grpc.preserve_proto_field_names` Option for gRPC JSON Responses](#48-add-configgrpcpreserve_proto_field_names-option-for-grpc-json-responses)
+- [77. Decoupled Distributed Adaptive Control-Loop Timer & Smooth RPS Aggregation](#77-decoupled-distributed-adaptive-control-loop-timer-smooth-rps-aggregation)
+- [78. Dynamic Worker Rebalancing & Resilient Shard Failover (Functional + Load)](#78-dynamic-worker-rebalancing-resilient-shard-failover-functional-load)
+- [79. Elastic Worker Autoscaling (KEDA/Prometheus, Scale Webhook & Local Podman Provisioner)](#79-elastic-worker-autoscaling-kedaprometheus-scale-webhook-local-podman-provisioner)
 
 ### Partially completed
 
@@ -17,8 +18,10 @@
 
 ### Deferred
 
+- [17. Packaging & Developer Experience](#17-packaging-developer-experience)
 - [28. Time-Series Graphs for Load Tests in Admin UI — DEFERRED](#28-time-series-graphs-for-load-tests-in-admin-ui-deferred)
 - [35. Geometric / Exponential Skip Reservoir Sampling for Streaming Feeds — DEFERRED](#35-geometric-exponential-skip-reservoir-sampling-for-streaming-feeds-deferred)
+- [45. Declarative Run-Level Error Budget / SLA (`config.sla`)](#45-declarative-run-level-error-budget-sla-configsla)
 - [63. Unified Validation, `UnknownFields` Enforcement, and Hot-Reload Runtime Contract (PR 4)](#63-unified-validation-unknownfields-enforcement-and-hot-reload-runtime-contract-pr-4)
 
 ### Completed
@@ -96,11 +99,6 @@
 
 ## Open
 
-### 17. Packaging & Developer Experience
-- Add an in-browser YAML editor (`Validate` + `Run Now`) and report export (`JSON` / `JUnit`) to the `shadcn/ui` Admin UI (`ui/`).
-- Publish `atlasuri` to `crates.io` (`cargo install atlasuri`).
-- Add `x86_64-apple-darwin` cross-compiled binary target on `ubuntu-latest` or `macos-latest` so Intel Macs also get pre-built Homebrew binaries.
-
 ### 29. MCP Dataset Upload Tool (`upload_data_source`)
 - **Problem:** MCP has `list_data_sources`, `inspect_data_source`, and `suggest_data_feed_config`, but no upload tool. Agents must call `POST /api/v1/data-sources` (REST) to register a dataset.
 - Add MCP tool `upload_data_source` with arguments `name`, `path` (file on the server host) or `content` (inline, small files only), `format` (`csv` | `json`, inferred from extension), `namespace`, `tags`, and optional `sha256`.
@@ -110,14 +108,34 @@
 - Add `update`/`delete_data_source` tools with the active-run delete guard (`409 Conflict`).
 - Cover with `tests/mcp_data_sources_test.rs` runtime tests (5M-row CSV, Unicode, empty file, oversize, traversal attempt, duplicate name) and document in `DSL_SPECIFICATION.md` §MCP.
 
-### 45. Declarative Run-Level Error Budget / SLA (`config.sla`)
-- **Problem:** Atlasuri currently marks any run as `Failed` if even a single unrecovered step fails. During the Azure Phase 13 3-minute soak (`6cb363c8`), `2,753,582 / 2,753,584` steps passed (`99.99993%`) and only `2` steps hit a 10s timeout (`0.00007%` error rate), yet the run was marked `Failed`.
-- **Goal:** Add an optional `config.sla` block (for example `max_error_rate: 0.001`, `max_p99_ms: 250`, `min_throughput_rps`) and allow `validation.business_rules` to govern terminal `Completed` vs `Failed` status when transient step errors stay within SLA, while still recording individual `failure_groups` for triage.
-
----
-
 ### 48. Add `config.grpc.preserve_proto_field_names` Option for gRPC JSON Responses
 - **Problem:** `prost-reflect` accepts `snake_case` (`.proto` field names like `f_string`) on `message:` inputs, but serializes responses as `camelCase` (`json.fString`) by default, causing unexpected validation failures.
+
+### 77. Decoupled Distributed Adaptive Control-Loop Timer & Smooth RPS Aggregation
+- **Spec:** [`specs/ADAPTIVE_LOAD_SPEC.md`](./specs/ADAPTIVE_LOAD_SPEC.md) (Stage 3) & [`specs/ADAPTIVE_SMOOTH_SAMPLING_SPEC.md`](./specs/ADAPTIVE_SMOOTH_SAMPLING_SPEC.md)
+- **Problem:** In distributed adaptive runs (`src/cluster/manager_grpc.rs`), evaluating `AdaptiveController` inside `heartbeat_and_report` when worker `heartbeat_interval` (`5s`) matches `evaluation_interval` (`5s`) causes phase-beat aliasing between workers (for example `~2,550 RPS` valleys alternating with `~5,020 RPS` peaks on a steady `~3,350 RPS` Azure run).
+- **Goal:**
+  - Move distributed adaptive evaluation onto a dedicated per-run Manager `tokio::time::interval(evaluation_interval)` task decoupled from incoming heartbeat RPCs.
+  - Add `bucket_duration_ms` to `MetricBucketProto` and compute `achieved_rps` as the sum of per-shard `samples / bucket_duration_ms` (with backward-compatible fallback when `0`).
+  - Optionally sub-sample worker metric heartbeats (`max(1s, evaluation_interval / 2)`) during active adaptive shards.
+  - Cover with out-of-phase unit tests and staggered-heartbeat distributed integration tests verifying `±5%` steady-state RPS smoothness.
+
+### 78. Dynamic Worker Rebalancing & Resilient Shard Failover (Functional + Load)
+- **Spec:** [`specs/ADAPTIVE_LOAD_SPEC.md`](./specs/ADAPTIVE_LOAD_SPEC.md) (Stage 4) & [`specs/DYNAMIC_REBALANCE_SPEC.md`](./specs/DYNAMIC_REBALANCE_SPEC.md)
+- **Problem:** Today, shards are statically assigned once at dispatch time, and losing a worker mid-run (e.g., pod recycling during ACA `2 -> 6` scale-out or Spot eviction) fails the parent run instead of reassigning or rebalancing.
+- **Goal:**
+  - Add `config.resilience` (`failover_enabled`, `max_shard_reassignments`, `requeue_grace_timeout`, `functional_retry_policy: safe_replay | fail_fast`, `rebalance_on_worker_join`, `rebalance_cooldown`, `drain_timeout`).
+  - Add `shard_epoch` fencing to `run_shards` and gRPC RPCs so late/zombie worker reports are rejected cleanly and functional test metrics/traces are deduplicated to the winning epoch.
+  - Support instant `SIGTERM` shard handback (`DeregisterWorkerRequest.draining_shard_ids`), automatic reaper requeue, mid-run elastic shard attachment, `worker_rebalance` adaptive hold, and `RunSummary.rebalance` telemetry.
+
+### 79. Elastic Worker Autoscaling (KEDA/Prometheus, Scale Webhook & Local Podman Provisioner)
+- **Spec:** [`specs/ADAPTIVE_LOAD_SPEC.md`](./specs/ADAPTIVE_LOAD_SPEC.md) (Stage 5)
+- **Problem:** Multi-tenant clusters running concurrent functional tests, recurring scheduled suites, and adaptive load tests need automatic worker scale-out on demand and idle-first scale-down without embedding cloud SDKs in `atlasuri-manager`.
+- **Goal:**
+  - Expose `atlasuri_cluster_desired_workers`, `atlasuri_cluster_adaptive_headroom_vus`, and `atlasuri_cluster_vu_demand_ratio` on Manager `/metrics` plus a KEDA `ScaledObject` template.
+  - Add leader-only signed `ATLASURI_SCALE_WEBHOOK_URL` notifications with HMAC-SHA256 signatures, cooldowns, `idle_worker_ids` hints, and `RunLimiter` caps.
+  - Build `atlasuri provisioner podman` and `atlasuri provisioner local` for end-to-end local autoscaling and chaos verification.
+  - Add worker pool affinity (`--tags pool=functional|load`) and priority scheduling so heavy load runs never starve scheduled functional suites.
 - **Goal:** Keep `camelCase` as the backwards-compatible default, and add `config.grpc.preserve_proto_field_names: true` (via `prost_reflect::SerializeOptions::new().use_proto_field_name(true)`) so users can opt into exact `.proto` field names in `json.*` assertions.
 
 ---
@@ -158,6 +176,11 @@
 
 ## Deferred
 
+### 17. Packaging & Developer Experience
+- Add an in-browser YAML editor (`Validate` + `Run Now`) and report export (`JSON` / `JUnit`) to the `shadcn/ui` Admin UI (`ui/`).
+- Publish `atlasuri` to `crates.io` (`cargo install atlasuri`).
+- Add `x86_64-apple-darwin` cross-compiled binary target on `ubuntu-latest` or `macos-latest` so Intel Macs also get pre-built Homebrew binaries.
+
 ### 28. Time-Series Graphs for Load Tests in Admin UI — DEFERRED
 - Deferred: Grafana dashboards already cover graphs (`deploy/grafana/atlasuri-dashboard.json`). Do not build Admin UI charts for now.
 - Item 27 adds the progress gauges to Prometheus, so Grafana can show them.
@@ -173,6 +196,10 @@
 - **Notes for the future design:**
   - Deterministic HA: the same `seed` over the same immutable object (same SHA-256) must give the same sample. Persist the sampled offsets (an Elias-Fano index of `k` offsets, item 34) after the first pass, so failover does not repeat the stream read.
   - A single pass still reads the stream bytes. The skips save random draws and parsing work, not network transfer, unless the source supports HTTP range reads.
+
+### 45. Declarative Run-Level Error Budget / SLA (`config.sla`)
+- **Problem:** Atlasuri currently marks any run as `Failed` if even a single unrecovered step fails. During the Azure Phase 13 3-minute soak (`6cb363c8`), `2,753,582 / 2,753,584` steps passed (`99.99993%`) and only `2` steps hit a 10s timeout (`0.00007%` error rate), yet the run was marked `Failed`.
+- **Goal:** Add an optional `config.sla` block (for example `max_error_rate: 0.001`, `max_p99_ms: 250`, `min_throughput_rps`) and allow `validation.business_rules` to govern terminal `Completed` vs `Failed` status when transient step errors stay within SLA, while still recording individual `failure_groups` for triage.
 
 ### 63. Unified Validation, `UnknownFields` Enforcement, and Hot-Reload Runtime Contract (PR 4)
 - **Deferred:** Further work is postponed.
