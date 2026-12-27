@@ -5,7 +5,7 @@ use crate::engine::feed_store::{FeedStoreError, validate_dataset_name};
 use crate::engine::mapped_data_source::{CsvParseOptions, infer_column_types};
 use crate::engine::storage::DataSourceRecord;
 use actix_multipart::Multipart;
-use actix_web::{HttpRequest, HttpResponse, Responder, delete, get, http::header, post, web};
+use actix_web::{HttpRequest, HttpResponse, Responder, delete, get, http::header, post, put, web};
 use chrono::{DateTime, Utc};
 use futures_util::{StreamExt as _, TryStreamExt as _};
 use serde::{Deserialize, Serialize};
@@ -83,7 +83,7 @@ impl From<DataSourceRecord> for DataSourceView {
     }
 }
 
-fn parse_tags_input(raw: &str) -> Vec<String> {
+pub(crate) fn parse_tags_input(raw: &str) -> Vec<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Vec::new();
@@ -104,7 +104,7 @@ fn parse_tags_input(raw: &str) -> Vec<String> {
         .collect()
 }
 
-fn infer_format_hint(explicit: Option<&str>, filename: Option<&str>) -> String {
+pub(crate) fn infer_format_hint(explicit: Option<&str>, filename: Option<&str>) -> String {
     if let Some(fmt) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
         return fmt.to_ascii_lowercase();
     }
@@ -512,6 +512,209 @@ async fn get_data_source(
     }
 }
 
+#[derive(Debug, Deserialize)]
+pub struct UpdateDataSourceMetadataBody {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub namespace: Option<String>,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+}
+
+#[put("/api/v1/data-sources/{id_or_name}")]
+async fn update_data_source(
+    data: web::Data<AppState>,
+    path: web::Path<String>,
+    req: HttpRequest,
+    query: web::Query<UploadDataSourceQuery>,
+    payload: web::Payload,
+) -> impl Responder {
+    let key = path.into_inner();
+    let existing = match data.store.get_data_source(&key).await {
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            return HttpResponse::NotFound().json(json!({
+                "error": format!("Data source '{}' not found", key),
+                "code": "not_found"
+            }));
+        }
+        Err(e) => {
+            return HttpResponse::InternalServerError().json(json!({
+                "error": format!("Failed looking up data source '{}': {e}", key),
+                "code": "storage_error"
+            }));
+        }
+    };
+
+    let content_type = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    if content_type.starts_with("application/json") && query.format.is_none() {
+        let mut body = Vec::new();
+        let mut stream = payload;
+        while let Some(chunk_res) = stream.next().await {
+            let Ok(chunk) = chunk_res else {
+                return HttpResponse::BadRequest().json(json!({
+                    "error": "Failed reading JSON body",
+                    "code": "invalid_input"
+                }));
+            };
+            if body.len() + chunk.len() > 256 * 1024 {
+                return HttpResponse::PayloadTooLarge().json(json!({
+                    "error": "Metadata JSON body exceeds 256 KiB",
+                    "code": "payload_too_large"
+                }));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        let parsed: UpdateDataSourceMetadataBody = match serde_json::from_slice(&body) {
+            Ok(p) => p,
+            Err(e) => {
+                return HttpResponse::BadRequest().json(json!({
+                    "error": format!("Invalid JSON metadata payload: {e}"),
+                    "code": "invalid_input"
+                }));
+            }
+        };
+        let next_name = match parsed.name.as_deref().or(query.name.as_deref()) {
+            Some(raw) => match validate_dataset_name(raw) {
+                Ok(n) => n,
+                Err(e) => return feed_error_response(e),
+            },
+            None => existing.name.clone(),
+        };
+        if next_name != existing.name
+            && let Ok(Some(_)) = data.store.get_data_source(&next_name).await
+        {
+            return HttpResponse::Conflict().json(json!({
+                "error": format!("Data source '{}' already exists", next_name),
+                "code": "duplicate_data_source"
+            }));
+        }
+        let next_ns = parsed
+            .namespace
+            .as_deref()
+            .or(query.namespace.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map_or_else(|| existing.namespace.clone(), str::to_string);
+        let next_tags_json = parsed
+            .tags
+            .as_ref()
+            .map(|t| serde_json::to_string(t).unwrap_or_else(|_| "[]".to_string()))
+            .or_else(|| {
+                query
+                    .tags
+                    .as_deref()
+                    .map(|raw| serde_json::to_string(&parse_tags_input(raw)).unwrap_or_else(|_| "[]".to_string()))
+            })
+            .unwrap_or_else(|| existing.tags_json.clone());
+
+        let updated = DataSourceRecord {
+            name: next_name,
+            namespace: next_ns,
+            tags_json: next_tags_json,
+            updated_at: Utc::now(),
+            ..existing
+        };
+        if let Err(e) = data.store.update_data_source(&updated).await {
+            return HttpResponse::Conflict().json(json!({
+                "error": format!("Failed updating data source '{}': {e}", updated.name),
+                "code": "data_source_conflict"
+            }));
+        }
+        return HttpResponse::Ok().json(DataSourceView::from(updated));
+    }
+
+    match data.store.is_data_source_in_active_run(&existing.sha256).await {
+        Ok(true) => {
+            return HttpResponse::Conflict().json(json!({
+                "error": format!(
+                    "Data source '{}' is referenced by an active run and its content cannot be replaced",
+                    existing.name
+                ),
+                "code": "data_source_in_use"
+            }));
+        }
+        Ok(false) => {}
+        Err(e) => {
+            return HttpResponse::InternalServerError().json(json!({
+                "error": format!("Failed checking active run references: {e}"),
+                "code": "storage_error"
+            }));
+        }
+    }
+
+    let format_hint = infer_format_hint(query.format.as_deref(), Some(&existing.format));
+    let stream = payload.map_err(|e| std::io::Error::other(e.to_string()));
+    let ingested = match data.feed_store.ingest_async_stream(stream, &format_hint).await {
+        Ok(info) => info,
+        Err(e) => return feed_error_response(e),
+    };
+
+    let next_name = match query.name.as_deref() {
+        Some(raw) => match validate_dataset_name(raw) {
+            Ok(n) => n,
+            Err(e) => return feed_error_response(e),
+        },
+        None => existing.name.clone(),
+    };
+    if next_name != existing.name
+        && let Ok(Some(_)) = data.store.get_data_source(&next_name).await
+    {
+        return HttpResponse::Conflict().json(json!({
+            "error": format!("Data source '{}' already exists", next_name),
+            "code": "duplicate_data_source"
+        }));
+    }
+    let next_ns = query
+        .namespace
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| existing.namespace.clone(), str::to_string);
+    let next_tags_json = query
+        .tags
+        .as_deref()
+        .map(|raw| serde_json::to_string(&parse_tags_input(raw)).unwrap_or_else(|_| "[]".to_string()))
+        .unwrap_or_else(|| existing.tags_json.clone());
+
+    let old_sha = existing.sha256.clone();
+    let updated = DataSourceRecord {
+        id: existing.id,
+        name: next_name,
+        namespace: next_ns,
+        format: ingested.format.as_str().to_string(),
+        file_path: format!("{}.data", ingested.sha256),
+        sha256: ingested.sha256,
+        row_count: ingested.row_count,
+        byte_size: ingested.byte_size,
+        headers_json: serde_json::to_string(&ingested.headers).unwrap_or_else(|_| "[]".to_string()),
+        tags_json: next_tags_json,
+        index_format: ingested.index_format,
+        index_byte_size: ingested.index_byte_size,
+        created_at: existing.created_at,
+        updated_at: Utc::now(),
+    };
+    if let Err(e) = data.store.update_data_source(&updated).await {
+        return HttpResponse::Conflict().json(json!({
+            "error": format!("Failed updating data source '{}': {e}", updated.name),
+            "code": "data_source_conflict"
+        }));
+    }
+    if old_sha != updated.sha256
+        && let Ok(0) = data.store.count_data_sources_by_sha256(&old_sha).await
+    {
+        let _ = data.feed_store.delete_blob(&old_sha).await;
+    }
+    HttpResponse::Ok().json(DataSourceView::from(updated))
+}
+
 #[delete("/api/v1/data-sources/{id_or_name}")]
 async fn delete_data_source(data: web::Data<AppState>, path: web::Path<String>) -> impl Responder {
     let key = path.into_inner();
@@ -573,5 +776,6 @@ pub fn configure_data_source_routes(cfg: &mut web::ServiceConfig) {
     cfg.service(upload_data_source)
         .service(list_data_sources)
         .service(get_data_source)
+        .service(update_data_source)
         .service(delete_data_source);
 }

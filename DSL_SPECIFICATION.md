@@ -363,6 +363,7 @@ config:
     proto_includes:
       - protos
     descriptor_set: target/service.bin # Optional alternative to proto / reflection
+    preserve_proto_field_names: true   # Optional (default: false -> camelCase)
     metadata:
       authorization: "Bearer ${$context.token}"
     tls:
@@ -374,6 +375,7 @@ config:
 
 *   **Precedence:** Step-level `endpoint`, `proto`, `proto_includes`, `descriptor_set`, and `tls` override `config.grpc.*`.
 *   **Metadata Merge:** `config.grpc.metadata` and step-level `metadata` (or `headers`) are merged per key; step-level values overwrite `config.grpc.metadata` on key collision.
+*   **Response Field Naming (`preserve_proto_field_names`):** By default (`false` / omitted), Protobuf responses and decoded `grpc-status-details-bin` details serialize to canonical Protobuf JSON `camelCase` (`json.fString`). Set `preserve_proto_field_names: true` to serialize responses (unary, nested, repeated, server-streaming, and decoded error details) using exact `.proto` field names (`json.f_string`) so inputs and assertions share consistent naming.
 
 ### 3.7 LDAP Defaults (`config.ldap`)
 
@@ -910,7 +912,7 @@ Generic gRPC unary and server-streaming calls over HTTP/2 (`http://` plaintext o
 *   `tls` (optional): TLS/mTLS configuration object (`ca_cert`, `client_cert`, `client_key`, `domain_name`). Setting only one of `client_cert` / `client_key` or an unreadable PEM path fails loudly before connecting. Inherits `config.grpc.tls` when omitted.
 *   **Server Reflection:** When neither `proto` nor `descriptor_set` is set (on step or `config.grpc`), `atlasuri` queries gRPC Server Reflection (`grpc.reflection.v1` with `v1alpha` fallback) once per `(endpoint, service)` and caches the resulting `DescriptorPool`.
 *   **Server-Streaming Payload:** Server-streaming calls collect every message from the stream until EOF (and capture trailing metadata headers) into JSON `{ "messages": [ ... ], "count": N }`, so rules can inspect `json.count` or `json.messages[0].*`.
-*   **gRPC Status Codes & Rich Error Details:** `response.status` equals the numeric gRPC status code (`0` = `OK`, `3` = `INVALID_ARGUMENT`, `5` = `NOT_FOUND`, etc.). Non-zero status codes fail the step unless `expected_status`, `fail_on_http_error: false`, or a `response.status` rule in `validate` accepts them. When the server sends `grpc-status-details-bin` (`google.rpc.Status`), `atlasuri` decodes each `Any` detail using `DescriptorPool` into `json.details` (`@type` + decoded fields, or `@type` + `raw_hex` when a message type is unknown).
+*   **gRPC Status Codes & Rich Error Details:** `response.status` equals the numeric gRPC status code (`0` = `OK`, `3` = `INVALID_ARGUMENT`, `5` = `NOT_FOUND`, etc.). Non-zero status codes fail the step unless `expected_status`, `fail_on_http_error: false`, or a `response.status` rule in `validate` accepts them. When the server sends `grpc-status-details-bin` (`google.rpc.Status`), `atlasuri` decodes each `Any` detail using `DescriptorPool` into `json.details` (`@type` + decoded fields, or `@type` + `raw_hex` when a message type is unknown). Decoded response messages and `json.details` honor `config.grpc.preserve_proto_field_names` (`false` -> `camelCase`, `true` -> `.proto` `snake_case`).
 
 ```yaml
 config:
@@ -1814,7 +1816,7 @@ This structured format allows agents to immediately digest the feedback loop, mo
 The embedded MCP server (`atlasuri mcp` and Manager `--mcp-port`) exposes discovery, validation, execution, profile, test case, and data feed tools:
 *   **DSL & Execution:** `get_dsl_specification`, `get_test_templates`, `validate_dsl`, `run_test`, `get_run_results` (returns live `RunSummary` + `progress` when run state is `Running`, plus `poll_diagnostics` when any `poll` step times out), `list_runs` (includes `progress` for active runs), `cancel_run`, `compare_results`, `get_cluster_status`, `get_concurrency_limits`, `update_concurrency_limits`, `get_flight_limits`, `update_flight_limits`.
 *   **Capacity Rejection Diagnostics (`429 Too Many Requests` + `Retry-After`):** When `RunLimiter` rejects a run submission (`POST /api/v1/tests/run`, replay, or test-case/suite launch) or MCP `run_test` / `run_test_case` call for capacity (`max_concurrent_runs` or `max_active_vus`), zero run records are persisted, the HTTP API returns `429 Too Many Requests` with a `Retry-After` header (in whole seconds, `>= 1`, derived from the earliest active permit's estimated deadline or `ATLASURI_CAPACITY_RETRY_AFTER_SECS` default `5`), and both REST and MCP return a structured JSON error payload (`code: "concurrency_limit_exceeded"`, `limit_name`, `current_usage`, `configured_limit`, `requested`, `retry_after_secs`, plus `active_runs`, `max_concurrent_runs`, `active_vus`, `max_active_vus`).
-*   **Data Source Discovery & Sizing:** `list_data_sources(namespace?, tag?)`, `inspect_data_source(id_or_name, sample_rows?)` (default `5`, hard-capped at `20` using zero-copy `MappedDataSource` slicing and schema inference), and `suggest_data_feed_config(id_or_name, target_vus, expected_rps?)` (computes `sample_size`, `max_uses`, `lease_batch_size`, `on_exhausted`, and a compilable `dataset://` YAML snippet).
+*   **Data Source Management, Discovery & Sizing:** `list_data_sources(namespace?, tag?)`, `inspect_data_source(id_or_name, sample_rows?)` (default `5`, hard-capped at `20` using zero-copy `MappedDataSource` slicing and schema inference), `suggest_data_feed_config(id_or_name, target_vus, expected_rps?)` (computes `sample_size`, `max_uses`, `lease_batch_size`, `on_exhausted`, and a compilable `dataset://` YAML snippet), `upload_data_source(name, path?, content?, format?, namespace?, tags?, sha256?)` (streams host files restricted to `ATLASURI_MCP_UPLOAD_ROOTS` or inline `content` up to `10 MiB` via `FeedStore` with `ATLASURI_MAX_FEED_BYTES` enforcement, `0444` immutability, SHA-256 verification, and `409 Conflict` duplicate-name guard), `update_data_source(id_or_name, name?, namespace?, tags?, path?, content?, format?, sha256?)` (updates metadata or replaces dataset content with active-run `409 Conflict` guard), and `delete_data_source(id_or_name)` (deletes dataset and unreferenced blobs, rejecting with `409 Conflict` while referenced by an active run).
 *   **Profiles & Variables:** `list_profiles`, `create_profile`, `update_profile`, `delete_profile`, `list_variables`, `set_variable`, `bulk_set_variables`, `delete_variable`, `validate_tls_profile`.
 *   **Test Cases, Suites & Schedules:** `create_test_case`, `update_test_case`, `get_test_case`, `list_test_cases`, `delete_test_case`, `run_test_case`, `create_suite`, `list_suites`, `run_suite`, `create_schedule`, `list_schedules`, `update_schedule`, `toggle_schedule`, `delete_schedule`.
 

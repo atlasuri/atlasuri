@@ -1896,7 +1896,7 @@ pub fn build_templates_payload(category: &str) -> String {
         2. For unimplemented/pre-implementation services, set `config.mock_strategy: required` (or `auto`) and define `mock.response` or stateful `mock.responses`.\n\
         3. Use `extract:` to pass IDs/tokens across arrows (`${var}`) and `validate:` for business assertions.\n\
         4. Use `on_success`/`on_failure` for alternative flows and `mock.behavior.error_rate` + `retry` for resilience/load tests.\n\
-        5. For large datasets, call `list_data_sources`, `inspect_data_source`, and `suggest_data_feed_config` first, then bind via `path: \"dataset://<name>\"`.\n\
+        5. For large datasets, call `list_data_sources`, `upload_data_source`, `inspect_data_source`, and `suggest_data_feed_config` first, then bind via `path: \"dataset://<name>\"`.\n\
         6. Always call `validate_dsl` before `run_test`.";
 
     let pre_impl_yaml = r#"test: orders.pre_implementation_checkout

@@ -4,8 +4,6 @@
 
 ### Open
 
-- [29. MCP Dataset Upload Tool (`upload_data_source`)](#29-mcp-dataset-upload-tool-upload_data_source)
-- [48. Add `config.grpc.preserve_proto_field_names` Option for gRPC JSON Responses](#48-add-configgrpcpreserve_proto_field_names-option-for-grpc-json-responses)
 - [77. Decoupled Distributed Adaptive Control-Loop Timer & Smooth RPS Aggregation](#77-decoupled-distributed-adaptive-control-loop-timer-smooth-rps-aggregation)
 - [78. Dynamic Worker Rebalancing & Resilient Shard Failover (Functional + Load)](#78-dynamic-worker-rebalancing-resilient-shard-failover-functional-load)
 - [79. Elastic Worker Autoscaling (KEDA/Prometheus, Scale Webhook & Local Podman Provisioner)](#79-elastic-worker-autoscaling-kedaprometheus-scale-webhook-local-podman-provisioner)
@@ -26,6 +24,8 @@
 
 ### Completed
 
+- [48. Add `config.grpc.preserve_proto_field_names` Option for gRPC JSON Responses — COMPLETED](#48-add-configgrpcpreserve_proto_field_names-option-for-grpc-json-responses--completed)
+- [29. MCP Dataset Upload Tool (`upload_data_source`, `update_data_source`, `delete_data_source`) — COMPLETED](#29-mcp-dataset-upload-tool-upload_data_source-update_data_source-delete_data_source-completed)
 - [59. Profiling with `hotpath-rs` + Prometheus/Grafana Dashboard — COMPLETED](#59-profiling-with-hotpath-rs--prometheusgrafana-dashboard--completed)
 - [66. Accurate Circuit Breaker Status and VU Display — COMPLETED](#66-accurate-circuit-breaker-status-and-vu-display--completed)
 - [67A. Full Write & Mutation Support for LDAP — COMPLETED](#67a-full-write-mutation-support-for-ldap--completed)
@@ -99,18 +99,6 @@
 
 ## Open
 
-### 29. MCP Dataset Upload Tool (`upload_data_source`)
-- **Problem:** MCP has `list_data_sources`, `inspect_data_source`, and `suggest_data_feed_config`, but no upload tool. Agents must call `POST /api/v1/data-sources` (REST) to register a dataset.
-- Add MCP tool `upload_data_source` with arguments `name`, `path` (file on the server host) or `content` (inline, small files only), `format` (`csv` | `json`, inferred from extension), `namespace`, `tags`, and optional `sha256`.
-- Reuse the same streaming path as the REST endpoint: `ATLASURI_MAX_FEED_BYTES` limit, SHA-256 content addressing, `FeedStore` backends (`file://`, `s3://`, `az://`), and `0444` immutability.
-- Restrict `path` to an allow-listed directory (`ATLASURI_MCP_UPLOAD_ROOTS`) to block path traversal and reading arbitrary host files. Cap inline `content` size (for example, 10 MiB).
-- Return `id`, `name`, `row_count`, `byte_size`, `headers`, and `sha256`. Fail loudly on duplicate names (`409`), empty files, malformed CSV/JSON, and oversize payloads.
-- Add `update`/`delete_data_source` tools with the active-run delete guard (`409 Conflict`).
-- Cover with `tests/mcp_data_sources_test.rs` runtime tests (5M-row CSV, Unicode, empty file, oversize, traversal attempt, duplicate name) and document in `DSL_SPECIFICATION.md` §MCP.
-
-### 48. Add `config.grpc.preserve_proto_field_names` Option for gRPC JSON Responses
-- **Problem:** `prost-reflect` accepts `snake_case` (`.proto` field names like `f_string`) on `message:` inputs, but serializes responses as `camelCase` (`json.fString`) by default, causing unexpected validation failures.
-
 ### 77. Decoupled Distributed Adaptive Control-Loop Timer & Smooth RPS Aggregation
 - **Spec:** [`specs/ADAPTIVE_LOAD_SPEC.md`](./specs/ADAPTIVE_LOAD_SPEC.md) (Stage 3) & [`specs/ADAPTIVE_SMOOTH_SAMPLING_SPEC.md`](./specs/ADAPTIVE_SMOOTH_SAMPLING_SPEC.md)
 - **Problem:** In distributed adaptive runs (`src/cluster/manager_grpc.rs`), evaluating `AdaptiveController` inside `heartbeat_and_report` when worker `heartbeat_interval` (`5s`) matches `evaluation_interval` (`5s`) causes phase-beat aliasing between workers (for example `~2,550 RPS` valleys alternating with `~5,020 RPS` peaks on a steady `~3,350 RPS` Azure run).
@@ -136,7 +124,6 @@
   - Add leader-only signed `ATLASURI_SCALE_WEBHOOK_URL` notifications with HMAC-SHA256 signatures, cooldowns, `idle_worker_ids` hints, and `RunLimiter` caps.
   - Build `atlasuri provisioner podman` and `atlasuri provisioner local` for end-to-end local autoscaling and chaos verification.
   - Add worker pool affinity (`--tags pool=functional|load`) and priority scheduling so heavy load runs never starve scheduled functional suites.
-- **Goal:** Keep `camelCase` as the backwards-compatible default, and add `config.grpc.preserve_proto_field_names: true` (via `prost_reflect::SerializeOptions::new().use_proto_field_name(true)`) so users can opt into exact `.proto` field names in `json.*` assertions.
 
 ---
 
@@ -725,3 +712,13 @@ Update the Atlasuri Admin UI page titles, refresh controls, tabs, tables, health
 - Implemented per-step `requests` overrides (`params`, `remove_params`, `headers`, `remove_headers`, `auth_profile`, `clear_auth_profile`, `body`, `clear_body`, `endpoint`, `path`) in `src/engine/request_overrides.rs` and `POST /api/v1/tests/runs/{id}/replay` (`src/admin/api.rs`) with conflict validation and secret redaction.
 - Redesigned `ui/src/components/ReplayDialog.tsx` with active step selector, HTTPie-style `Params` / `Headers` / `Auth` / `Body` / `Variables` tabs, toggleable key-value rows (`Original` / `Modified` / `Removed` / `Added` + blank add row), visible original execution config values, `Reset Overrides`, and non-clipping sticky footer.
 - Verified via `cargo test --test admin_ui_test replay_` (6 live wire tests), `npm --prefix ui test` (14 test files, 49 tests), live browser verification against a local Atlasuri server + HTTP echo target, and updated `DSL_SPECIFICATION.md`.
+
+### 29. MCP Dataset Upload Tool (`upload_data_source`, `update_data_source`, `delete_data_source`) — COMPLETED
+- Added `upload_data_source`, `update_data_source`, and `delete_data_source` MCP tools (`src/mcp/data_sources.rs`) supporting both `McpBackend::Embedded` and `McpBackend::Remote`, plus `PUT /api/v1/data-sources/{id_or_name}` (`src/admin/data_sources_api.rs`) and `SqlStore::update_data_source` (`src/engine/storage/sql_store.rs`).
+- Enforced `ATLASURI_MCP_UPLOAD_ROOTS` canonical path allow-list (blocking unset env and path traversal), `10 MiB` inline `content` cap, `ATLASURI_MAX_FEED_BYTES` streaming limit, optional `sha256` verification, `0444` immutability, `409 Conflict` duplicate-name guard, and active-run `409 Conflict` delete/replace guard.
+- Verified via `cargo test --test mcp_data_sources_test` (5 tests including 5M-row CSV streaming, Unicode CSV, `RunManager` execution on `dataset://`, negative security/validation cases, and live TCP `McpBackend::Remote` wire test), `cargo test --test mcp_transports_test`, `cargo test --test data_feed_ha_test`, and `cargo test --lib dsl::`, and updated `DSL_SPECIFICATION.md` §12.3.
+
+### 48. Add `config.grpc.preserve_proto_field_names` Option for gRPC JSON Responses — COMPLETED
+- Added `preserve_proto_field_names: Option<bool>` to `GrpcDefaults` (`src/dsl/dsl_parser.rs`) with automatic `schema_check.rs` allow-listing, typed global variable resolution, and distributed `ExecutionPlan` serialization.
+- Wired `prost_reflect::SerializeOptions::new().use_proto_field_name(true)` via `dynamic_message_to_json` across unary responses, server-streaming messages, and decoded `grpc-status-details-bin` (`json.details`) in `src/engine/grpc.rs`, preserving canonical `camelCase` as the default when omitted or `false`.
+- Verified via `src/engine/grpc.rs` unit tests, `src/dsl/tests.rs` (`test_68_grpc_preserve_proto_field_names_dsl_and_validation`), live wire TCP `RunManager` integration tests (`real_grpc_preserve_proto_field_names_unary_streaming_and_details` in `tests/v02_integration_test.rs`), and full regression runs; updated `DSL_SPECIFICATION.md` (§3.6, §7.3) and `COOKBOOK.md`.

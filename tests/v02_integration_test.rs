@@ -2744,6 +2744,435 @@ scenario:
 
 #[tokio::test]
 #[allow(clippy::result_large_err)]
+async fn real_grpc_preserve_proto_field_names_unary_streaming_and_details() {
+    use prost::Message;
+    use prost_reflect::{DescriptorPool, DynamicMessage, MethodDescriptor, Value as ReflectValue};
+    use std::convert::Infallible;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    use tokio::net::TcpListener;
+    use tonic::Status;
+    use tonic::codec::{Codec, DecodeBuf, Decoder, EncodeBuf, Encoder};
+
+    #[derive(prost::Message)]
+    struct RpcStatusWire {
+        #[prost(int32, tag = "1")]
+        code: i32,
+        #[prost(string, tag = "2")]
+        message: String,
+        #[prost(message, repeated, tag = "3")]
+        details: Vec<prost_reflect::prost_types::Any>,
+    }
+
+    let proto_dir = tempdir().unwrap();
+    let proto_path = proto_dir.path().join("snake_case.proto");
+    std::fs::write(
+        &proto_path,
+        r#"syntax = "proto3";
+package atlasuri.test.v48;
+
+service SnakeService {
+  rpc CheckOrder (OrderReq) returns (OrderResp);
+  rpc StreamOrderEvents (OrderReq) returns (stream OrderEvent);
+}
+
+message OrderReq {
+  string order_id = 1;
+}
+
+message ShippingInfo {
+  string postal_code = 1;
+  string city_name = 2;
+}
+
+message LineItem {
+  string sku_code = 1;
+  int64 unit_price = 2;
+}
+
+message OrderResp {
+  string order_id = 1;
+  string f_string = 2;
+  ShippingInfo shipping_info = 3;
+  repeated LineItem line_items = 4;
+}
+
+message OrderEvent {
+  string event_id = 1;
+  string event_type = 2;
+}
+
+message OrderFieldError {
+  string field_name = 1;
+  string error_code = 2;
+}
+"#,
+    )
+    .unwrap();
+
+    let fds = protox::compile([&proto_path], [proto_dir.path()]).unwrap();
+    let fds_bytes = fds.encode_to_vec();
+    let pool = DescriptorPool::decode(fds_bytes.as_slice()).unwrap();
+    let svc_desc = pool
+        .get_service_by_name("atlasuri.test.v48.SnakeService")
+        .unwrap();
+    let check_method = svc_desc
+        .methods()
+        .find(|m| m.name() == "CheckOrder")
+        .unwrap();
+    let stream_method = svc_desc
+        .methods()
+        .find(|m| m.name() == "StreamOrderEvents")
+        .unwrap();
+    let shipping_desc = pool
+        .get_message_by_name("atlasuri.test.v48.ShippingInfo")
+        .unwrap();
+    let item_desc = pool
+        .get_message_by_name("atlasuri.test.v48.LineItem")
+        .unwrap();
+    let detail_desc = pool
+        .get_message_by_name("atlasuri.test.v48.OrderFieldError")
+        .unwrap();
+
+    #[derive(Clone)]
+    struct WireCodec(MethodDescriptor);
+    impl Codec for WireCodec {
+        type Encode = DynamicMessage;
+        type Decode = DynamicMessage;
+        type Encoder = WireEnc;
+        type Decoder = WireDec;
+        fn encoder(&mut self) -> Self::Encoder {
+            WireEnc
+        }
+        fn decoder(&mut self) -> Self::Decoder {
+            WireDec(self.0.input())
+        }
+    }
+    #[derive(Default)]
+    struct WireEnc;
+    impl Encoder for WireEnc {
+        type Item = DynamicMessage;
+        type Error = Status;
+        fn encode(&mut self, item: Self::Item, dst: &mut EncodeBuf<'_>) -> Result<(), Self::Error> {
+            item.encode(dst)
+                .map_err(|e| Status::internal(e.to_string()))
+        }
+    }
+    struct WireDec(prost_reflect::MessageDescriptor);
+    impl Decoder for WireDec {
+        type Item = DynamicMessage;
+        type Error = Status;
+        fn decode(&mut self, src: &mut DecodeBuf<'_>) -> Result<Option<Self::Item>, Self::Error> {
+            DynamicMessage::decode(self.0.clone(), src)
+                .map(Some)
+                .map_err(|e| Status::internal(e.to_string()))
+        }
+    }
+
+    #[derive(Clone)]
+    struct UnaryHandler {
+        output_desc: prost_reflect::MessageDescriptor,
+        shipping_desc: prost_reflect::MessageDescriptor,
+        item_desc: prost_reflect::MessageDescriptor,
+        detail_desc: prost_reflect::MessageDescriptor,
+    }
+
+    impl tonic::server::UnaryService<DynamicMessage> for UnaryHandler {
+        type Response = DynamicMessage;
+        type Future =
+            Pin<Box<dyn Future<Output = Result<tonic::Response<Self::Response>, Status>> + Send>>;
+
+        fn call(&mut self, req: tonic::Request<DynamicMessage>) -> Self::Future {
+            let output_desc = self.output_desc.clone();
+            let shipping_desc = self.shipping_desc.clone();
+            let item_desc = self.item_desc.clone();
+            let detail_desc = self.detail_desc.clone();
+            Box::pin(async move {
+                let order_id = req
+                    .into_inner()
+                    .get_field_by_name("order_id")
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_default();
+
+                if order_id == "bad-postal" {
+                    let mut detail = DynamicMessage::new(detail_desc);
+                    detail.set_field_by_name(
+                        "field_name",
+                        ReflectValue::String("shipping_info".to_string()),
+                    );
+                    detail.set_field_by_name(
+                        "error_code",
+                        ReflectValue::String("BAD_POSTAL_CODE".to_string()),
+                    );
+                    let rpc_status = RpcStatusWire {
+                        code: tonic::Code::InvalidArgument as i32,
+                        message: "Invalid postal code".to_string(),
+                        details: vec![prost_reflect::prost_types::Any {
+                            type_url: "type.googleapis.com/atlasuri.test.v48.OrderFieldError"
+                                .to_string(),
+                            value: detail.encode_to_vec(),
+                        }],
+                    };
+                    return Err(Status::with_details(
+                        tonic::Code::InvalidArgument,
+                        "Invalid postal code",
+                        rpc_status.encode_to_vec().into(),
+                    ));
+                }
+
+                let mut shipping = DynamicMessage::new(shipping_desc);
+                shipping.set_field_by_name(
+                    "postal_code",
+                    ReflectValue::String("02101".to_string()),
+                );
+                shipping.set_field_by_name(
+                    "city_name",
+                    ReflectValue::String("Boston 東京".to_string()),
+                );
+
+                let mut item = DynamicMessage::new(item_desc);
+                item.set_field_by_name("sku_code", ReflectValue::String("SKU-48".to_string()));
+                item.set_field_by_name("unit_price", ReflectValue::I64(1999));
+
+                let mut reply = DynamicMessage::new(output_desc);
+                reply.set_field_by_name("order_id", ReflectValue::String(order_id));
+                reply.set_field_by_name(
+                    "f_string",
+                    ReflectValue::String("snake-value".to_string()),
+                );
+                reply.set_field_by_name("shipping_info", ReflectValue::Message(shipping));
+                reply.set_field_by_name(
+                    "line_items",
+                    ReflectValue::List(vec![ReflectValue::Message(item)]),
+                );
+                Ok(tonic::Response::new(reply))
+            })
+        }
+    }
+
+    #[derive(Clone)]
+    struct StreamHandler {
+        output_desc: prost_reflect::MessageDescriptor,
+    }
+    type EventStream =
+        Pin<Box<dyn tokio_stream::Stream<Item = Result<DynamicMessage, Status>> + Send>>;
+
+    impl tonic::server::ServerStreamingService<DynamicMessage> for StreamHandler {
+        type Response = DynamicMessage;
+        type ResponseStream = EventStream;
+        type Future = Pin<
+            Box<dyn Future<Output = Result<tonic::Response<Self::ResponseStream>, Status>> + Send>,
+        >;
+
+        fn call(&mut self, _req: tonic::Request<DynamicMessage>) -> Self::Future {
+            let output_desc = self.output_desc.clone();
+            Box::pin(async move {
+                let events = ["CREATED", "DISPATCHED"]
+                    .into_iter()
+                    .enumerate()
+                    .map(move |(idx, ev)| {
+                        let mut msg = DynamicMessage::new(output_desc.clone());
+                        msg.set_field_by_name(
+                            "event_id",
+                            ReflectValue::String(format!("ev-{}", idx + 1)),
+                        );
+                        msg.set_field_by_name("event_type", ReflectValue::String(ev.to_string()));
+                        Ok(msg)
+                    })
+                    .collect::<Vec<_>>();
+                Ok(tonic::Response::new(Box::pin(tokio_stream::iter(events)) as EventStream))
+            })
+        }
+    }
+
+    #[derive(Clone)]
+    struct SnakeSvc {
+        check_method: MethodDescriptor,
+        stream_method: MethodDescriptor,
+        shipping_desc: prost_reflect::MessageDescriptor,
+        item_desc: prost_reflect::MessageDescriptor,
+        detail_desc: prost_reflect::MessageDescriptor,
+    }
+
+    impl tonic::server::NamedService for SnakeSvc {
+        const NAME: &'static str = "atlasuri.test.v48.SnakeService";
+    }
+
+    impl tonic::codegen::Service<tonic::codegen::http::Request<tonic::body::BoxBody>> for SnakeSvc {
+        type Response = tonic::codegen::http::Response<tonic::body::BoxBody>;
+        type Error = Infallible;
+        type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
+
+        fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn call(
+            &mut self,
+            req: tonic::codegen::http::Request<tonic::body::BoxBody>,
+        ) -> Self::Future {
+            let path = req.uri().path().to_string();
+            if path.ends_with("/StreamOrderEvents") {
+                let mut grpc = tonic::server::Grpc::new(WireCodec(self.stream_method.clone()));
+                let handler = StreamHandler {
+                    output_desc: self.stream_method.output(),
+                };
+                Box::pin(async move { Ok(grpc.server_streaming(handler, req).await) })
+            } else {
+                let mut grpc = tonic::server::Grpc::new(WireCodec(self.check_method.clone()));
+                let handler = UnaryHandler {
+                    output_desc: self.check_method.output(),
+                    shipping_desc: self.shipping_desc.clone(),
+                    item_desc: self.item_desc.clone(),
+                    detail_desc: self.detail_desc.clone(),
+                };
+                Box::pin(async move { Ok(grpc.unary(handler, req).await) })
+            }
+        }
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let incoming = tokio_stream::wrappers::TcpListenerStream::new(listener);
+    let svc = SnakeSvc {
+        check_method,
+        stream_method,
+        shipping_desc,
+        item_desc,
+        detail_desc,
+    };
+    let server_handle = tokio::spawn(async move {
+        let _ = tonic::transport::Server::builder()
+            .add_service(svc)
+            .serve_with_incoming(incoming)
+            .await;
+    });
+
+    let (store, _tmp) = make_temp_store();
+    let proto_str = proto_path.to_str().unwrap();
+
+    // 1. Default omitted => camelCase preserved for backwards compatibility
+    let yaml_default = format!(
+        r#"
+test: real_grpc.camel_default
+config:
+  mock_strategy: disabled
+  virtual_users: 1
+  grpc:
+    endpoint: "http://127.0.0.1:{port}"
+    proto: "{proto_str}"
+scenario:
+  - name: call_unary
+    protocol: grpc
+    service: atlasuri.test.v48.SnakeService/CheckOrder
+    message:
+      order_id: "00123"
+    validate:
+      - response.status == 0
+      - json.orderId == "00123"
+      - json.fString == "snake-value"
+      - json.shippingInfo.postalCode == "02101"
+      - json.lineItems[0].unitPrice == "1999"
+"#
+    );
+    let (_id_def, state_def, results_def) = execute_yaml(&yaml_default, store.clone()).await;
+    assert_eq!(state_def, RunState::Completed);
+    assert_eq!(results_def[0].status, StepStatus::Success);
+
+    // 2. preserve_proto_field_names: true => unary, nested, repeated, server-streaming, and error details use .proto names
+    let yaml_preserve = format!(
+        r#"
+test: real_grpc.preserve_proto_field_names
+config:
+  mock_strategy: disabled
+  virtual_users: 1
+  grpc:
+    endpoint: "http://127.0.0.1:{port}"
+    proto: "{proto_str}"
+    preserve_proto_field_names: true
+scenario:
+  - name: call_unary_snake
+    protocol: grpc
+    service: atlasuri.test.v48.SnakeService/CheckOrder
+    message:
+      order_id: "00456"
+    extract:
+      postal: json.shipping_info.postal_code
+      f_str: json.f_string
+    validate:
+      - response.status == 0
+      - json.order_id == "00456"
+      - json.f_string == "snake-value"
+      - json.shipping_info.postal_code == "02101"
+      - json.shipping_info.city_name == "Boston 東京"
+      - json.line_items[0].sku_code == "SKU-48"
+      - json.line_items[0].unit_price == "1999"
+  - name: stream_snake
+    protocol: grpc.server_streaming
+    service: atlasuri.test.v48.SnakeService/StreamOrderEvents
+    message:
+      order_id: "00456"
+    validate:
+      - response.status == 0
+      - json.count == 2
+      - json.messages[0].event_id == "ev-1"
+      - json.messages[1].event_type == "DISPATCHED"
+  - name: error_details_snake
+    protocol: grpc
+    service: atlasuri.test.v48.SnakeService/CheckOrder
+    message:
+      order_id: "bad-postal"
+    expected_status: 3
+    validate:
+      - response.status == 3
+      - json.details[0].field_name == "shipping_info"
+      - json.details[0].error_code == "BAD_POSTAL_CODE"
+"#
+    );
+    let (_id_ok, state_ok, results_ok) = execute_yaml(&yaml_preserve, store.clone()).await;
+    assert_eq!(state_ok, RunState::Completed);
+    assert_eq!(results_ok.len(), 3);
+    assert!(results_ok.iter().all(|r| r.status == StepStatus::Success));
+    assert_eq!(
+        results_ok[0].context_after.get("postal").map(String::as_str),
+        Some("02101")
+    );
+    assert_eq!(
+        results_ok[0].context_after.get("f_str").map(String::as_str),
+        Some("snake-value")
+    );
+
+    // 3. Negative: when preserve_proto_field_names: true, camelCase assertions must fail loudly
+    let yaml_camel_fails = format!(
+        r#"
+test: real_grpc.preserve_rejects_camel
+config:
+  mock_strategy: disabled
+  virtual_users: 1
+  grpc:
+    endpoint: "http://127.0.0.1:{port}"
+    proto: "{proto_str}"
+    preserve_proto_field_names: true
+scenario:
+  - name: expect_camel_must_fail
+    protocol: grpc
+    service: atlasuri.test.v48.SnakeService/CheckOrder
+    message:
+      order_id: "00456"
+    validate:
+      - json.fString == "snake-value"
+"#
+    );
+    let (_id_neg, state_neg, results_neg) = execute_yaml(&yaml_camel_fails, store).await;
+    assert!(matches!(state_neg, RunState::Failed(_)));
+    assert!(matches!(results_neg[0].status, StepStatus::Failed(_)));
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+#[allow(clippy::result_large_err)]
 async fn test_real_opentelemetry_traceparent_propagation_http_and_grpc() {
     use prost::Message;
     use prost_reflect::{DescriptorPool, DynamicMessage, MethodDescriptor, Value as ReflectValue};

@@ -1063,6 +1063,11 @@ pub struct GrpcDefaults {
     /// Default TLS/mTLS configuration for gRPC channels.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tls: Option<GrpcTlsConfig>,
+
+    /// Serialize gRPC Protobuf responses using exact `.proto` field names (`snake_case`)
+    /// instead of canonical Protobuf JSON `camelCase` (`false` by default). (§3.6)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preserve_proto_field_names: Option<bool>,
 }
 
 /// Shared default settings for `ldap` / `ldaps` steps configured under `config.ldap` (§3.7).

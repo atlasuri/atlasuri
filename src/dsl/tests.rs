@@ -2682,4 +2682,109 @@ scenario:
             );
         }
     }
+
+    #[test]
+    fn test_68_grpc_preserve_proto_field_names_dsl_and_validation() {
+        // 1. Default omitted => None; explicit true/false => Some(true)/Some(false)
+        let yaml_true = r#"
+test: grpc_preserve_proto_names
+config:
+  grpc:
+    endpoint: "http://127.0.0.1:50051"
+    preserve_proto_field_names: true
+scenario:
+  - name: call_unary
+    protocol: grpc
+    service: demo.Service/GetItem
+    message:
+      item_id: "00123"
+"#;
+        let plan = TestPlan::from_yaml_str(yaml_true).unwrap();
+        let grpc_cfg = plan.config.as_ref().unwrap().grpc.as_ref().unwrap();
+        assert_eq!(grpc_cfg.preserve_proto_field_names, Some(true));
+
+        let compiled = crate::engine::compiler::Compiler::compile(&plan).unwrap();
+        assert_eq!(
+            compiled.config.grpc.as_ref().unwrap().preserve_proto_field_names,
+            Some(true)
+        );
+        // Serialization roundtrip (used for distributed ExecutionPlan dispatch)
+        let roundtrip: crate::engine::state::ExecutionPlan =
+            serde_json::from_str(&serde_json::to_string(&compiled).unwrap()).unwrap();
+        assert_eq!(
+            roundtrip
+                .config
+                .grpc
+                .as_ref()
+                .unwrap()
+                .preserve_proto_field_names,
+            Some(true)
+        );
+
+        let yaml_false = yaml_true.replace("preserve_proto_field_names: true", "preserve_proto_field_names: false");
+        let plan_false = TestPlan::from_yaml_str(&yaml_false).unwrap();
+        assert_eq!(
+            plan_false
+                .config
+                .as_ref()
+                .unwrap()
+                .grpc
+                .as_ref()
+                .unwrap()
+                .preserve_proto_field_names,
+            Some(false)
+        );
+
+        // 2. Negative: typo key under config.grpc must fail unknown-key schema check
+        let yaml_typo = yaml_true.replace("preserve_proto_field_names: true", "preserve_proto_field_name: true");
+        let typo_err = TestPlan::from_yaml_str(&yaml_typo).unwrap_err().to_string();
+        assert!(
+            typo_err.contains("preserve_proto_field_names") || typo_err.contains("Unknown"),
+            "Expected schema rejection for misspelled key, got: {typo_err}"
+        );
+
+        // 3. Negative: non-boolean value must fail parsing
+        let yaml_bad_type = yaml_true.replace("preserve_proto_field_names: true", "preserve_proto_field_names: \"yes\"");
+        assert!(TestPlan::from_yaml_str(&yaml_bad_type).is_err());
+
+        // 4. Global variable substitution on config.grpc.preserve_proto_field_names
+        let yaml_global = r#"
+test: grpc_preserve_proto_names_global
+config:
+  env: prod
+  strict_variables: true
+  grpc:
+    endpoint: "http://127.0.0.1:50051"
+    preserve_proto_field_names: "{{grpc_preserve}}"
+scenario:
+  - name: call_unary
+    protocol: grpc
+    service: demo.Service/GetItem
+"#;
+        let mut vars = crate::profiles::ResolvedVariables::default();
+        vars.vars.insert(
+            "grpc_preserve".to_string(),
+            crate::profiles::ResolvedVariable {
+                name: "grpc_preserve".to_string(),
+                value: crate::profiles::VariableValue::Bool(true),
+                env: "prod".to_string(),
+                scope: "*".to_string(),
+                secret: false,
+            },
+        );
+        let resolved_val =
+            crate::dsl::globals::resolve_yaml_globals(yaml_global, &vars, Some(true)).unwrap();
+        let resolved_plan: TestPlan = serde_yaml::from_value(resolved_val).unwrap();
+        assert_eq!(
+            resolved_plan
+                .config
+                .as_ref()
+                .unwrap()
+                .grpc
+                .as_ref()
+                .unwrap()
+                .preserve_proto_field_names,
+            Some(true)
+        );
+    }
 }

@@ -192,6 +192,9 @@ Use `message` for a gRPC request payload. Recipe 6.3 sends this request.
     f_int32: 42
 ```
 
+By default, gRPC responses serialize to canonical Protobuf JSON `camelCase` (such as `json.fString`).
+Set `config.grpc.preserve_proto_field_names: true` when you want responses and error `json.details` to keep `.proto` `snake_case` field names (such as `json.f_string`).
+
 If a gRPC step uses `body`, including `body: null`, validation fails with `Did you mean 'message'?`.
 A mock response can still use `mock.response.body`.
 

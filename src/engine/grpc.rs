@@ -8,8 +8,8 @@ use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
 use prost::Message;
 use prost_reflect::{
-    DescriptorPool, DynamicMessage, MethodDescriptor, prost_types::FileDescriptorProto,
-    prost_types::FileDescriptorSet,
+    DescriptorPool, DynamicMessage, MethodDescriptor, SerializeOptions,
+    prost_types::FileDescriptorProto, prost_types::FileDescriptorSet,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
@@ -282,10 +282,24 @@ impl ProtocolExecutor for GrpcExecutor {
             ConnectorError::config(format!("Invalid gRPC method path '{}': {}", path_str, e))
         })?;
 
+        let preserve_proto_field_names = ctx
+            .grpc_defaults
+            .as_ref()
+            .and_then(|g| g.preserve_proto_field_names)
+            .unwrap_or(false);
+
         let start = Instant::now();
         loop {
-            let response =
-                invoke(&connection, &input_msg, &method_desc, &path, &pool, start).await?;
+            let response = invoke(
+                &connection,
+                &input_msg,
+                &method_desc,
+                &path,
+                &pool,
+                preserve_proto_field_names,
+                start,
+            )
+            .await?;
             if response.status_code != tonic::Code::Unauthenticated as u16
                 || response
                     .body_json
@@ -304,6 +318,18 @@ fn is_unauthenticated(err: &anyhow::Error) -> bool {
         .is_some_and(|s| s.code() == tonic::Code::Unauthenticated)
 }
 
+fn dynamic_message_to_json(
+    msg: &DynamicMessage,
+    preserve_proto_field_names: bool,
+) -> std::result::Result<serde_json::Value, serde_json::Error> {
+    if preserve_proto_field_names {
+        let options = SerializeOptions::new().use_proto_field_name(true);
+        msg.serialize_with_options(serde_json::value::Serializer, &options)
+    } else {
+        serde_json::to_value(msg)
+    }
+}
+
 #[hotpath::measure]
 async fn invoke(
     connection: &GrpcConnection,
@@ -311,6 +337,7 @@ async fn invoke(
     method: &MethodDescriptor,
     path: &PathAndQuery,
     pool: &DescriptorPool,
+    preserve_proto_field_names: bool,
     start: Instant,
 ) -> ConnectorResult<ProtocolResponse> {
     let req = connection.request(msg.clone());
@@ -335,15 +362,16 @@ async fn invoke(
                 loop {
                     match stream.message().await {
                         Ok(Some(msg)) => {
-                            let val = serde_json::to_value(&msg).map_err(|e| {
-                                ConnectorError::protocol(
-                                    "grpc",
-                                    None,
-                                    format!(
+                            let val = dynamic_message_to_json(&msg, preserve_proto_field_names)
+                                .map_err(|e| {
+                                    ConnectorError::protocol(
+                                        "grpc",
+                                        None,
+                                        format!(
                                         "Failed to serialize streamed gRPC response to JSON: {e}"
                                     ),
-                                )
-                            })?;
+                                    )
+                                })?;
                             messages.push(val);
                         }
                         Ok(None) => {
@@ -358,6 +386,7 @@ async fn invoke(
                                 &status,
                                 latency_ms,
                                 pool,
+                                preserve_proto_field_names,
                                 Some(messages),
                             ));
                         }
@@ -382,7 +411,13 @@ async fn invoke(
             }
             Err(status) => {
                 let latency_ms = start.elapsed().as_millis() as u64;
-                Ok(grpc_error_response(&status, latency_ms, pool, None))
+                Ok(grpc_error_response(
+                    &status,
+                    latency_ms,
+                    pool,
+                    preserve_proto_field_names,
+                    None,
+                ))
             }
         }
     } else {
@@ -393,13 +428,14 @@ async fn invoke(
             Ok(resp) => {
                 let headers = extract_metadata_headers(resp.metadata());
                 let out_msg = resp.into_inner();
-                let body_json = serde_json::to_value(&out_msg).map_err(|e| {
-                    ConnectorError::protocol(
-                        "grpc",
-                        None,
-                        format!("Failed to serialize gRPC response to JSON: {e}"),
-                    )
-                })?;
+                let body_json = dynamic_message_to_json(&out_msg, preserve_proto_field_names)
+                    .map_err(|e| {
+                        ConnectorError::protocol(
+                            "grpc",
+                            None,
+                            format!("Failed to serialize gRPC response to JSON: {e}"),
+                        )
+                    })?;
                 let body_text = serde_json::to_string(&body_json).ok();
                 Ok(ProtocolResponse {
                     status_code: 0,
@@ -411,7 +447,13 @@ async fn invoke(
                     body_bytes: None,
                 })
             }
-            Err(status) => Ok(grpc_error_response(&status, latency_ms, pool, None)),
+            Err(status) => Ok(grpc_error_response(
+                &status,
+                latency_ms,
+                pool,
+                preserve_proto_field_names,
+                None,
+            )),
         }
     }
 }
@@ -420,13 +462,14 @@ fn grpc_error_response(
     status: &Status,
     latency_ms: u64,
     pool: &DescriptorPool,
+    preserve_proto_field_names: bool,
     partial_messages: Option<Vec<serde_json::Value>>,
 ) -> ProtocolResponse {
     let headers = extract_metadata_headers(status.metadata());
     let code = status.code() as i32 as u16;
     let grpc_status = format!("{:?}", status.code());
     let msg = status.message().to_string();
-    let details = decode_status_details(status, pool);
+    let details = decode_status_details(status, pool, preserve_proto_field_names);
 
     let mut body_obj = serde_json::Map::new();
     body_obj.insert("grpc_code".to_string(), serde_json::json!(code));
@@ -455,7 +498,11 @@ fn grpc_error_response(
     }
 }
 
-fn decode_status_details(status: &Status, pool: &DescriptorPool) -> Vec<serde_json::Value> {
+fn decode_status_details(
+    status: &Status,
+    pool: &DescriptorPool,
+    preserve_proto_field_names: bool,
+) -> Vec<serde_json::Value> {
     let raw_bytes: Vec<u8> = if !status.details().is_empty() {
         status.details().to_vec()
     } else if let Some(bin) = status.metadata().get_bin("grpc-status-details-bin")
@@ -480,7 +527,7 @@ fn decode_status_details(status: &Status, pool: &DescriptorPool) -> Vec<serde_js
             let full_name = any.type_url.rsplit('/').next().unwrap_or(&any.type_url);
             if let Some(msg_desc) = pool.get_message_by_name(full_name)
                 && let Ok(dyn_msg) = DynamicMessage::decode(msg_desc, any.value.as_slice())
-                && let Ok(val) = serde_json::to_value(&dyn_msg)
+                && let Ok(val) = dynamic_message_to_json(&dyn_msg, preserve_proto_field_names)
             {
                 if let serde_json::Value::Object(mut obj) = val {
                     obj.insert("@type".to_string(), serde_json::Value::String(any.type_url));
@@ -790,5 +837,81 @@ impl Decoder for DynamicDecoder {
         let msg = DynamicMessage::decode(self.output_desc.clone(), src)
             .map_err(|e| Status::internal(format!("Protobuf decode error: {}", e)))?;
         Ok(Some(msg))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use prost_reflect::Value as ReflectValue;
+
+    #[test]
+    fn dynamic_message_to_json_respects_preserve_proto_field_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let proto_path = dir.path().join("fields.proto");
+        std::fs::write(
+            &proto_path,
+            r#"syntax = "proto3";
+package atlasuri.unit.v1;
+
+message NestedMeta {
+  string zip_code = 1;
+  string display_city = 2;
+}
+
+message SampleReply {
+  string first_name = 1;
+  int64 total_count = 2;
+  NestedMeta shipping_meta = 3;
+  repeated NestedMeta extra_items = 4;
+}
+"#,
+        )
+        .unwrap();
+
+        let fds = protox::compile([&proto_path], [dir.path()]).unwrap();
+        let pool = DescriptorPool::decode(fds.encode_to_vec().as_slice()).unwrap();
+        let reply_desc = pool
+            .get_message_by_name("atlasuri.unit.v1.SampleReply")
+            .unwrap();
+        let nested_desc = pool
+            .get_message_by_name("atlasuri.unit.v1.NestedMeta")
+            .unwrap();
+
+        let mut nested = DynamicMessage::new(nested_desc.clone());
+        nested.set_field_by_name("zip_code", ReflectValue::String("02101".to_string()));
+        nested.set_field_by_name("display_city", ReflectValue::String("東京 café".to_string()));
+
+        let mut extra = DynamicMessage::new(nested_desc);
+        extra.set_field_by_name("zip_code", ReflectValue::String("00042".to_string()));
+        extra.set_field_by_name("display_city", ReflectValue::String("Boston".to_string()));
+
+        let mut reply = DynamicMessage::new(reply_desc);
+        reply.set_field_by_name("first_name", ReflectValue::String("Alice".to_string()));
+        reply.set_field_by_name("total_count", ReflectValue::I64(42));
+        reply.set_field_by_name("shipping_meta", ReflectValue::Message(nested));
+        reply.set_field_by_name(
+            "extra_items",
+            ReflectValue::List(vec![ReflectValue::Message(extra)]),
+        );
+
+        // Default (false): canonical Protobuf camelCase JSON
+        let camel = dynamic_message_to_json(&reply, false).unwrap();
+        assert_eq!(camel["firstName"], "Alice");
+        assert_eq!(camel["totalCount"], "42");
+        assert_eq!(camel["shippingMeta"]["zipCode"], "02101");
+        assert_eq!(camel["shippingMeta"]["displayCity"], "東京 café");
+        assert_eq!(camel["extraItems"][0]["zipCode"], "00042");
+        assert!(camel.get("first_name").is_none());
+
+        // preserve_proto_field_names = true: exact .proto snake_case keys
+        let snake = dynamic_message_to_json(&reply, true).unwrap();
+        assert_eq!(snake["first_name"], "Alice");
+        assert_eq!(snake["total_count"], "42");
+        assert_eq!(snake["shipping_meta"]["zip_code"], "02101");
+        assert_eq!(snake["shipping_meta"]["display_city"], "東京 café");
+        assert_eq!(snake["extra_items"][0]["zip_code"], "00042");
+        assert!(snake.get("firstName").is_none());
+        assert!(snake.get("shippingMeta").is_none());
     }
 }

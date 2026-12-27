@@ -3495,6 +3495,13 @@ impl SqlStore {
         run_async(async move { inner.delete_data_source_impl(&key).await }).await
     }
 
+    /// Updates an existing dataset record's metadata or content-addressed blob reference by `id`.
+    pub async fn update_data_source(&self, rec: &DataSourceRecord) -> Result<()> {
+        let inner = Arc::clone(&self.inner);
+        let rec = rec.clone();
+        run_async(async move { inner.update_data_source_impl(&rec).await }).await
+    }
+
     /// Counts how many `data_sources` rows still reference `sha256`.
     pub async fn count_data_sources_by_sha256(&self, sha256: &str) -> Result<u64> {
         let inner = Arc::clone(&self.inner);
@@ -3912,6 +3919,64 @@ impl SqlStoreInner {
         Ok(records)
     }
 
+    async fn update_data_source_impl(&self, rec: &DataSourceRecord) -> Result<()> {
+        match &self.backend {
+            SqlBackend::Sqlite(pool) => {
+                sqlx::query(
+                    r#"
+                    UPDATE data_sources
+                    SET name = ?1, namespace = ?2, format = ?3, file_path = ?4, sha256 = ?5,
+                        row_count = ?6, byte_size = ?7, headers_json = ?8, tags_json = ?9,
+                        index_format = ?10, index_byte_size = ?11, updated_at = ?12
+                    WHERE id = ?13
+                    "#,
+                )
+                .bind(&rec.name)
+                .bind(&rec.namespace)
+                .bind(&rec.format)
+                .bind(&rec.file_path)
+                .bind(&rec.sha256)
+                .bind(i64::try_from(rec.row_count).unwrap_or(i64::MAX))
+                .bind(i64::try_from(rec.byte_size).unwrap_or(i64::MAX))
+                .bind(&rec.headers_json)
+                .bind(&rec.tags_json)
+                .bind(&rec.index_format)
+                .bind(i64::try_from(rec.index_byte_size).unwrap_or(i64::MAX))
+                .bind(rec.updated_at.to_rfc3339())
+                .bind(&rec.id)
+                .execute(pool)
+                .await?;
+            }
+            SqlBackend::Postgres(pool) => {
+                sqlx::query(
+                    r#"
+                    UPDATE data_sources
+                    SET name = $1, namespace = $2, format = $3, file_path = $4, sha256 = $5,
+                        row_count = $6, byte_size = $7, headers_json = $8, tags_json = $9,
+                        index_format = $10, index_byte_size = $11, updated_at = $12
+                    WHERE id = $13
+                    "#,
+                )
+                .bind(&rec.name)
+                .bind(&rec.namespace)
+                .bind(&rec.format)
+                .bind(&rec.file_path)
+                .bind(&rec.sha256)
+                .bind(i64::try_from(rec.row_count).unwrap_or(i64::MAX))
+                .bind(i64::try_from(rec.byte_size).unwrap_or(i64::MAX))
+                .bind(&rec.headers_json)
+                .bind(&rec.tags_json)
+                .bind(&rec.index_format)
+                .bind(i64::try_from(rec.index_byte_size).unwrap_or(i64::MAX))
+                .bind(rec.updated_at)
+                .bind(&rec.id)
+                .execute(pool)
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
     async fn delete_data_source_impl(&self, id_or_name: &str) -> Result<Option<DataSourceRecord>> {
         let Some(existing) = self.get_data_source_impl(id_or_name).await? else {
             return Ok(None);
@@ -3961,7 +4026,10 @@ impl SqlStoreInner {
                 FROM data_feed_leases l
                 INNER JOIN runs r ON r.run_id = l.run_id
                 WHERE l.file_sha256 = ?1
-                  AND r.state IN ('Submitted', 'Compiling', 'Pending', 'Queued', 'Running')
+                  AND r.state IN (
+                    'Submitted', 'Compiling', 'Pending', 'Queued', 'Running',
+                    '"Submitted"', '"Compiling"', '"Pending"', '"Queued"', '"Running"'
+                  )
                 "#,
             )
             .bind(sha256)
@@ -3974,7 +4042,10 @@ impl SqlStoreInner {
                 FROM data_feed_leases l
                 INNER JOIN runs r ON r.run_id = l.run_id
                 WHERE l.file_sha256 = $1
-                  AND r.state IN ('Submitted', 'Compiling', 'Pending', 'Queued', 'Running')
+                  AND r.state IN (
+                    'Submitted', 'Compiling', 'Pending', 'Queued', 'Running',
+                    '"Submitted"', '"Compiling"', '"Pending"', '"Queued"', '"Running"'
+                  )
                 "#,
             )
             .bind(sha256)
