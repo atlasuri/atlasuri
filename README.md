@@ -15,22 +15,23 @@
 
 </div>
 
-`atlas-uri` (pronounced "atlas U-R-I") is an open-source, AI-first integration, chaos, and load testing platform built in Rust. Model multi-protocol workflows in declarative YAML, simulate unbuilt services with step-level mocks, and run tests from your CLI, Admin UI, or AI agent via MCP — all from a single binary.
+**atlas-uri** (pronounced *"atlas U-R-I"*) is an open-source, AI-native integration, chaos, and performance testing platform for distributed systems. Model complex workflows in declarative YAML, virtualize dependencies, and execute tests via CLI, Admin UI, or AI agents (MCP) from a single high-throughput binary.
 
 ## Why atlas-uri?
 
-Purpose-built for modern distributed systems, `atlas-uri` replaces fragmented test scripts, mock servers, and load generators with one unified tool.
+**Consolidate your testing stack and ship distributed systems faster.** Enterprise architectures span microservices, event streams, and specialized data stores, yet validation remains fragmented across brittle scripts, standalone mock servers, and heavy load generators. **atlas-uri** replaces that tool sprawl with one unified engine:
 
-- **[Pre-implementation & chaos testing](./COOKBOOK.md):** Simulate unbuilt or flaky dependencies using step-level `mock` responses, `$faker.*` data, latency distributions, and `error_rate` chaos injection.
-- **[Multi-protocol orchestration](./DSL_SPECIFICATION.md):** Combine HTTP/HTTPS, gRPC, LDAP, PostgreSQL, Cassandra, Kafka, and embedded Rhai scripts in one scenario with branching, loops, retries, and polling.
-- **[AI-agent native (MCP)](./wiki/Home.md):** Built-in Model Context Protocol (`stdio` and Streamable HTTP) lets AI coding agents read the `eDSL` spec, validate YAML, run tests, and diagnose failures natively.
-- **[Zero-dependency local to clustered scale](./ARCHITECTURE.md):** Runs locally with embedded SQLite out of the box, or scales horizontally with PostgreSQL, stateless workers, Prometheus `/metrics`, and an embedded Admin UI.
+- **Eliminate dependency bottlenecks:** Shift validation left by simulating unbuilt or degraded services with step-level mocks, realistic synthetic data, and controlled fault injection—removing cross-team blockers before deployment.
+
+- **Verify end-to-end transactions across 10+ protocols:** Validate business workflows spanning HTTP, gRPC, Kafka, PostgreSQL, Cassandra, Cosmos DB, LDAP, Solr, and Arrow Flight within a single stateful scenario.
+- **Accelerate coverage with AI coding agents:** Built-in Model Context Protocol (MCP) support lets AI agents author, validate, and execute test plans autonomously—expanding test coverage.
+- **Scale from local CI/CD to elastic clusters:** Deploy with zero external dependencies using embedded SQLite, or scale horizontally across stateless workers with PostgreSQL and Prometheus observability.
 
 ## Quickstart
 
 ### Install
 
-Use `atlasuri` or `atl` with the same commands and options. Both names are installed by Cargo and Homebrew.
+Use `atlasuri` or `atl` with the same commands and options.
 
 #### Homebrew (macOS / Linux)
 
@@ -40,49 +41,64 @@ brew trust --formula atlasuri/atlasuri/atlasuri
 brew install atlasuri/atlasuri/atlasuri
 ```
 
-#### Docker Compose
+#### Docker / Podman (Recommended)
+
+Pull and run the official container image (~110 MB) with zero local dependencies:
 
 ```bash
-docker compose up -d --build atlasuri postgres
+docker pull pgudali/atlasuri:latest
+docker run --rm pgudali/atlasuri:latest --version
 ```
-
-The release images are `atlasuri/atlasuri` on Docker Hub and `ghcr.io/atlasuri/atlasuri` on GitHub Container Registry.
-
-```bash
-docker run --rm atlasuri/atlasuri:0.1.0 --version
-docker run --rm --entrypoint atl ghcr.io/atlasuri/atlasuri:0.1.0 --version
-```
-
-The release workflow uses `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` for Docker Hub. It uses the GitHub Actions token for GitHub Container Registry.
-
-#### From Source (Cargo + Node.js 20+)
-
-```bash
-npm --prefix ui ci && npm --prefix ui run build
-cargo install --path .
-```
-
-#### Upgrade an existing installation
-
-1. Stop the server.
-2. Back up its data directory.
-3. Copy the data and profiles into `~/.atlasuri/`.
-4. For default SQLite storage, rename `evento.db` to `atlasuri.db` in the copied data directory.
-5. Update deployment variables from `EVENTO_*` to `ATLASURI_*`.
-6. Update dashboard metrics from `evento_*` to `atlasuri_*`.
-7. Update simulator clients to use `X-Atlasuri-Run-Id` and read `X-Atlasuri-Mock`.
-8. Upgrade managers and workers together. The cluster gRPC service now uses `atlasuri.cluster.v1`.
-
-Keep the existing `master.key`. Use `--data-dir` and `--profiles` for custom locations.
-Update profile environment references when you rename their variables.
 
 ### Run Your First Test
 
-Run an offline scenario with zero external dependencies:
+Create a self-contained test plan with an embedded step-level mock and run it with zero external dependencies:
+<details open>
 
 ```bash
-atlasuri run --plan cookbook/recipes/01_http/07_http_offline_mocking.yaml
+cat << 'EOF' > first-test.yaml
+test: quickstart.http.create_session
+description: "Offline mock test: create a user session and validate the response"
+
+config:
+  mock_strategy: required
+  virtual_users: 1
+  timeout: 10s
+  strict_variables: true
+  trace_mode: full
+
+scenario:
+  - name: create_session_mock
+    protocol: http
+    endpoint: https://internal.example
+    method: POST
+    body:
+      user: alice
+    mock:
+      response:
+        status: 201
+        body:
+          sessionToken: "${$faker.uuid()}"
+          user: "${$request.body.user}"
+    extract:
+      session_token: json.sessionToken
+      session_user: json.user
+    validate:
+      - response.status == 201
+      - json.sessionToken exists
+EOF
+
 ```
+
+</details>
+
+```
+
+atlasuri run --plan first-test.yaml
+
+```
+
+*(For 100+ multi-protocol examples, clone the repository and explore [`cookbook/recipes/`](./cookbook).)*
 
 ### Check live connections
 
