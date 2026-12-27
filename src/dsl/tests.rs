@@ -2787,4 +2787,106 @@ scenario:
             Some(true)
         );
     }
+
+    #[test]
+    fn test_69_resilience_config_dsl_validation_and_roundtrip() {
+        let yaml = r#"
+test: resilience_defaults
+config:
+  virtual_users: 20
+  resilience:
+    failover_enabled: true
+    max_shard_reassignments: 3
+    requeue_grace_timeout: 45s
+    functional_retry_policy: fail_fast
+    rebalance_on_worker_join: true
+    rebalance_cooldown: 15s
+    drain_timeout: 20s
+scenario:
+  - name: ping
+    protocol: https
+    endpoint: https://example.test/ping
+    method: GET
+"#;
+        let plan = TestPlan::from_yaml_str(yaml).unwrap();
+        let compiled = crate::engine::compiler::Compiler::compile(&plan).unwrap();
+        let res = compiled.config.resilience.as_ref().unwrap();
+        assert!(res.failover_enabled);
+        assert_eq!(res.max_shard_reassignments, 3);
+        assert_eq!(res.requeue_grace_timeout_ms, 45_000);
+        assert_eq!(
+            res.functional_retry_policy,
+            crate::engine::state::FunctionalRetryPolicy::FailFast
+        );
+        assert!(res.rebalance_on_worker_join);
+        assert_eq!(res.rebalance_cooldown_ms, 15_000);
+        assert_eq!(res.drain_timeout_ms, 20_000);
+
+        let rt: crate::engine::state::ExecutionPlan =
+            serde_json::from_str(&serde_json::to_string(&compiled).unwrap()).unwrap();
+        assert_eq!(rt.config.resilience, compiled.config.resilience);
+
+        // Negative: failover_enabled: false zeros max_shard_reassignments
+        let off_yaml = yaml.replace("failover_enabled: true", "failover_enabled: false");
+        let off_compiled =
+            crate::engine::compiler::Compiler::compile(&TestPlan::from_yaml_str(&off_yaml).unwrap())
+                .unwrap();
+        assert_eq!(
+            off_compiled
+                .config
+                .resilience
+                .as_ref()
+                .unwrap()
+                .max_shard_reassignments,
+            0
+        );
+
+        // Negative: max_shard_reassignments > 5 rejected
+        let bad_cap = yaml.replace("max_shard_reassignments: 3", "max_shard_reassignments: 6");
+        assert!(
+            crate::engine::compiler::Compiler::compile(&TestPlan::from_yaml_str(&bad_cap).unwrap())
+                .is_err()
+        );
+
+        // Negative: requeue_grace_timeout out of 5s..=300s rejected
+        let bad_grace = yaml.replace("requeue_grace_timeout: 45s", "requeue_grace_timeout: 2s");
+        assert!(
+            crate::engine::compiler::Compiler::compile(
+                &TestPlan::from_yaml_str(&bad_grace).unwrap()
+            )
+            .is_err()
+        );
+
+        // Negative: rebalance_cooldown out of 5s..=120s rejected
+        let bad_cool = yaml.replace("rebalance_cooldown: 15s", "rebalance_cooldown: 1s");
+        assert!(
+            crate::engine::compiler::Compiler::compile(
+                &TestPlan::from_yaml_str(&bad_cool).unwrap()
+            )
+            .is_err()
+        );
+
+        // Negative: drain_timeout out of 1s..=60s rejected
+        let bad_drain = yaml.replace("drain_timeout: 20s", "drain_timeout: 120s");
+        assert!(
+            crate::engine::compiler::Compiler::compile(
+                &TestPlan::from_yaml_str(&bad_drain).unwrap()
+            )
+            .is_err()
+        );
+
+        // Negative: unknown functional_retry_policy rejected
+        let bad_pol = yaml.replace(
+            "functional_retry_policy: fail_fast",
+            "functional_retry_policy: retry_forever",
+        );
+        assert!(
+            crate::engine::compiler::Compiler::compile(&TestPlan::from_yaml_str(&bad_pol).unwrap())
+                .is_err()
+        );
+
+        // Negative: misspelled key rejected by schema check
+        let typo = yaml.replace("failover_enabled: true", "failovr_enabled: true");
+        assert!(TestPlan::from_yaml_str(&typo).is_err());
+    }
 }

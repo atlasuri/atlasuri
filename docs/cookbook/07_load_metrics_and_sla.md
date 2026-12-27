@@ -180,6 +180,16 @@ atlasuri run --plan cookbook/recipes/07_load_metrics_sla/11_adaptive_load_breakp
 }'
 ```
 
+---
+
+## Layer 12 — Resilient Distributed Failover & Rebalancing
+
+### Recipe 7.12: Worker Failover, Epoch Fencing & Elastic Join (`config.resilience`)
+- **Status:** `Verified`
+- **Recipe File:** [`12_resilient_distributed_failover_and_rebalance.yaml`](../../cookbook/recipes/07_load_metrics_sla/12_resilient_distributed_failover_and_rebalance.yaml)
+
+Adds `config.resilience` alongside `config.adaptive` (also works on functional `iterations:` and `duration:` runs). When a distributed worker crashes or drains on `SIGTERM`, the Manager bumps `run_shards.shard_epoch`, fences stale payloads (`atlasuri_stale_epoch_rejections_total`), requeues the shard onto a healthy worker up to `max_shard_reassignments`, and deduplicates metrics/traces to each shard's winning `shard_epoch`. Newly online workers receive elastic shards (`is_elastic: true`) after `rebalance_cooldown`, triggering a single-window `Hold("worker_rebalance")` in `AdaptiveController`.
+
 ## Compile & Runtime Guardrails
 
 Verified by `cookbook_chapter_07_load_and_sla_guardrails` in [`tests/cookbook_test.rs`](../../tests/cookbook_test.rs):

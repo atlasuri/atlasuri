@@ -74,6 +74,41 @@ impl AdaptiveStrategy {
     }
 }
 
+/// Functional test shard failover policy under `config.resilience.functional_retry_policy`.
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FunctionalRetryPolicy {
+    #[default]
+    SafeReplay,
+    FailFast,
+}
+
+/// Compiled distributed failover and elastic rebalancing configuration from `config.resilience`.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct CompiledResilienceConfig {
+    pub failover_enabled: bool,
+    pub max_shard_reassignments: u32,
+    pub requeue_grace_timeout_ms: u64,
+    pub functional_retry_policy: FunctionalRetryPolicy,
+    pub rebalance_on_worker_join: bool,
+    pub rebalance_cooldown_ms: u64,
+    pub drain_timeout_ms: u64,
+}
+
+impl Default for CompiledResilienceConfig {
+    fn default() -> Self {
+        Self {
+            failover_enabled: true,
+            max_shard_reassignments: 2,
+            requeue_grace_timeout_ms: 30_000,
+            functional_retry_policy: FunctionalRetryPolicy::SafeReplay,
+            rebalance_on_worker_join: true,
+            rebalance_cooldown_ms: 10_000,
+            drain_timeout_ms: 15_000,
+        }
+    }
+}
+
 /// Compiled SLO thresholds and client CPU cap for closed-loop adaptive load.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 pub struct CompiledAdaptiveSlo {
@@ -156,6 +191,8 @@ pub struct ExecutionConfig {
     pub ramp_up: Option<CompiledRampUp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adaptive: Option<CompiledAdaptiveConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resilience: Option<CompiledResilienceConfig>,
     #[serde(default = "default_step_timeout_ms")]
     pub step_timeout_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]

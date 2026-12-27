@@ -119,6 +119,34 @@ pub struct RunSummary {
     pub circuit_breaker: Option<CircuitBreakerTripInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adaptive_load: Option<crate::engine::adaptive_controller::AdaptiveLoadSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rebalance: Option<RebalanceSummary>,
+}
+
+/// One failover, drain, or elastic rebalance event recorded in `RunSummary.rebalance.events`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RebalanceEvent {
+    pub timestamp: DateTime<Utc>,
+    /// Event kind: `"shard_failover"`, `"worker_drain"`, `"elastic_scale_out"`,
+    /// `"rebalance_complete"`, or `"failover_exhausted"`.
+    pub kind: String,
+    pub shard_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_worker_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_worker_id: Option<String>,
+    pub epoch: u32,
+    pub reason: String,
+}
+
+/// Distributed failover and elastic rebalance summary persisted inside `RunSummary.rebalance`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RebalanceSummary {
+    pub failover_count: u64,
+    pub elastic_scale_events: u64,
+    pub stale_epoch_rejections: u64,
+    #[serde(default)]
+    pub events: Vec<RebalanceEvent>,
 }
 
 /// Computes step latency/error metrics without run-level operational metadata.
@@ -202,6 +230,7 @@ pub fn summarize_results_with_meta(
             progress: None,
             circuit_breaker,
             adaptive_load: None,
+            rebalance: None,
         };
     }
 
@@ -328,6 +357,7 @@ pub fn summarize_results_with_meta(
         progress: None,
         circuit_breaker,
         adaptive_load: None,
+        rebalance: None,
     }
 }
 

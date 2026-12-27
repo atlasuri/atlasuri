@@ -212,6 +212,11 @@ pub struct PrometheusMetrics {
     cluster_queued_runs: AtomicU64,
     cluster_queued_vus: AtomicU64,
     lost_shards_total: AtomicU64,
+    shard_failovers_lease_expired: AtomicU64,
+    shard_failovers_worker_draining: AtomicU64,
+    shard_rebalances_elastic: AtomicU64,
+    shard_rebalances_drain: AtomicU64,
+    stale_epoch_rejections_total: AtomicU64,
     circuit_breaker_trips_total: RwLock<BTreeMap<CircuitBreakerTripKey, u64>>,
     data_feed_rows_leased_total: RwLock<BTreeMap<DataFeedRowsLeasedKey, u64>>,
     data_feed_cache_requests_total: RwLock<BTreeMap<String, u64>>,
@@ -405,6 +410,33 @@ impl PrometheusMetrics {
         if count > 0 {
             self.lost_shards_total.fetch_add(count, Ordering::Relaxed);
         }
+    }
+
+    /// Increments `atlasuri_shard_failovers_total{reason="..."}`.
+    pub fn record_shard_failover(&self, reason: &str) {
+        if reason == "worker_draining" || reason == "worker_draining_sigterm" {
+            self.shard_failovers_worker_draining
+                .fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.shard_failovers_lease_expired
+                .fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Increments `atlasuri_shard_rebalances_total{kind="..."}`.
+    pub fn record_shard_rebalance(&self, kind: &str) {
+        if kind == "drain_handoff" {
+            self.shard_rebalances_drain.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.shard_rebalances_elastic
+                .fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Increments `atlasuri_stale_epoch_rejections_total`.
+    pub fn record_stale_epoch_rejection(&self) {
+        self.stale_epoch_rejections_total
+            .fetch_add(1, Ordering::Relaxed);
     }
 
     /// Increments `atlasuri_data_feed_rows_leased_total{namespace,source}` by `count`.
@@ -841,6 +873,46 @@ impl PrometheusMetrics {
             out,
             "atlasuri_lost_shards_total {}",
             self.lost_shards_total.load(Ordering::Relaxed)
+        );
+        let _ = writeln!(
+            out,
+            "# HELP atlasuri_shard_failovers_total Total shard failovers triggered by worker lease expiry or graceful drain"
+        );
+        let _ = writeln!(out, "# TYPE atlasuri_shard_failovers_total counter");
+        let _ = writeln!(
+            out,
+            "atlasuri_shard_failovers_total{{reason=\"lease_expired\"}} {}",
+            self.shard_failovers_lease_expired.load(Ordering::Relaxed)
+        );
+        let _ = writeln!(
+            out,
+            "atlasuri_shard_failovers_total{{reason=\"worker_draining\"}} {}",
+            self.shard_failovers_worker_draining.load(Ordering::Relaxed)
+        );
+        let _ = writeln!(
+            out,
+            "# HELP atlasuri_shard_rebalances_total Total elastic scale-out or drain handoff shard rebalance events"
+        );
+        let _ = writeln!(out, "# TYPE atlasuri_shard_rebalances_total counter");
+        let _ = writeln!(
+            out,
+            "atlasuri_shard_rebalances_total{{kind=\"elastic_scale_out\"}} {}",
+            self.shard_rebalances_elastic.load(Ordering::Relaxed)
+        );
+        let _ = writeln!(
+            out,
+            "atlasuri_shard_rebalances_total{{kind=\"drain_handoff\"}} {}",
+            self.shard_rebalances_drain.load(Ordering::Relaxed)
+        );
+        let _ = writeln!(
+            out,
+            "# HELP atlasuri_stale_epoch_rejections_total Total stale-epoch worker payloads rejected by fencing"
+        );
+        let _ = writeln!(out, "# TYPE atlasuri_stale_epoch_rejections_total counter");
+        let _ = writeln!(
+            out,
+            "atlasuri_stale_epoch_rejections_total {}",
+            self.stale_epoch_rejections_total.load(Ordering::Relaxed)
         );
 
         let _ = writeln!(

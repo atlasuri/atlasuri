@@ -484,3 +484,177 @@ async fn compare_targets_includes_adaptive_load_deltas_and_markdown() {
     assert!(md.contains("## Adaptive Load Comparison"));
     assert!(md.contains("Breakpoint VUs"));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_distributed_adaptive_smooth_rps_staggered_heartbeats() {
+    let (target_url, _target_handle) = spawn_cliff_server(
+        1_000,
+        Duration::from_millis(15),
+        Duration::from_millis(15),
+    )
+    .await;
+
+    let tmp = TempDir::new().expect("tempdir");
+    let store = Arc::new(
+        SqlStore::new(&StorageConfig {
+            data_dir: tmp.path().to_path_buf(),
+            ..Default::default()
+        })
+        .expect("sql store"),
+    );
+    let profiles = Arc::new(SledProfileStore::new(Arc::clone(&store)).expect("profiles"));
+    let limiter = Arc::new(RunLimiter::new(4, 100));
+    let cancel = CancellationToken::new();
+
+    let (grpc_addr, coord) =
+        start_manager(Arc::clone(&store), Arc::clone(&profiles), limiter, cancel.clone()).await;
+
+    // Two workers with intentionally staggered heartbeat intervals (500ms vs 560ms)
+    let mut cfg1 = WorkerAgentConfig::remote_default(grpc_addr.clone(), 10);
+    cfg1.worker_id = "w-stagger-1".to_string();
+    cfg1.heartbeat_interval = Duration::from_millis(500);
+    cfg1.poll_interval = Duration::from_millis(50);
+    cfg1.dead_man_timeout = Duration::from_secs(10);
+    cfg1.resource_override = Some(Arc::new(|| (20.0, 200.0, 1000.0)));
+
+    let mut cfg2 = WorkerAgentConfig::remote_default(grpc_addr, 10);
+    cfg2.worker_id = "w-stagger-2".to_string();
+    cfg2.heartbeat_interval = Duration::from_millis(560);
+    cfg2.poll_interval = Duration::from_millis(50);
+    cfg2.dead_man_timeout = Duration::from_secs(10);
+    cfg2.resource_override = Some(Arc::new(|| (22.0, 200.0, 1000.0)));
+
+    let w1_cancel = cancel.clone();
+    let w1 = tokio::spawn(async move { WorkerAgent::new(cfg1).run(w1_cancel).await });
+    sleep(Duration::from_millis(120)).await;
+    let w2_cancel = cancel.clone();
+    let w2 = tokio::spawn(async move { WorkerAgent::new(cfg2).run(w2_cancel).await });
+
+    // Wait for both workers to register
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let workers = store.list_workers().await.expect("list workers");
+        if workers.len() >= 2 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for 2 staggered workers to register"
+        );
+        sleep(Duration::from_millis(50)).await;
+    }
+
+    let yaml = format!(
+        r#"
+test: distributed.adaptive_smooth_rps
+config:
+  mock_strategy: disabled
+  virtual_users: 6
+  duration: 7s
+  adaptive:
+    strategy: breakpoint
+    initial_vus: 6
+    step_vus: 2
+    min_step_vus: 1
+    evaluation_interval: 1s
+    settle_window: 0s
+    min_window_samples: 5
+    backoff_factor: 0.7
+    confirm_breaches: 2
+    stop_on_breakpoint: false
+    slo:
+      max_p99_ms: 250
+      max_error_rate: 0.05
+      max_client_cpu: 0.95
+scenario:
+  - name: steady_get
+    protocol: https
+    endpoint: "{target_url}/steady"
+    method: GET
+"#
+    );
+    let plan = TestPlan::from_yaml_str(&yaml).expect("parse yaml");
+    let exec_plan = Compiler::compile(&plan).expect("compile plan");
+    let run_id = exec_plan.run_id.clone();
+    enqueue_distributed_run(
+        &store,
+        &exec_plan,
+        &ResolvedVariables::default(),
+        &yaml,
+        Utc::now(),
+    )
+    .await
+    .expect("enqueue distributed adaptive run");
+    let dispatched = coord
+        .dispatch_queued_runs_once(Utc::now())
+        .await
+        .expect("dispatch");
+    assert_eq!(dispatched.runs_dispatched, 1);
+
+    let run_deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let terminal_state: RunState = loop {
+        if let Some(raw) = store.get_run_state(&run_id).expect("get state") {
+            let st: RunState = serde_json::from_str(&raw).expect("parse RunState");
+            if matches!(st, RunState::Completed | RunState::Failed(_)) {
+                break st;
+            }
+        }
+        assert!(
+            tokio::time::Instant::now() < run_deadline,
+            "timed out waiting for smooth adaptive run {run_id}"
+        );
+        sleep(Duration::from_millis(150)).await;
+    };
+    assert_eq!(terminal_state, RunState::Completed);
+
+    let summary_json = store
+        .get_run_summary(&run_id)
+        .expect("summary query")
+        .expect("summary exists");
+    let summary: RunSummary = serde_json::from_str(&summary_json).expect("parse RunSummary");
+    let adaptive = summary
+        .adaptive_load
+        .as_ref()
+        .expect("adaptive_load populated");
+    assert!(
+        adaptive.timeline.len() >= 3,
+        "expected >= 3 timeline points, got {}",
+        adaptive.timeline.len()
+    );
+
+    // Exclude initial warm-up tick (index 0) and inspect steady-state RPS smoothness.
+    let steady_rps: Vec<f64> = adaptive.timeline[1..]
+        .iter()
+        .filter(|pt| pt.window_samples > 0)
+        .map(|pt| pt.achieved_rps)
+        .collect();
+    assert!(
+        steady_rps.len() >= 2,
+        "expected >= 2 non-empty steady-state ticks, got {steady_rps:?}"
+    );
+    let mean = steady_rps.iter().sum::<f64>() / steady_rps.len() as f64;
+    let variance = steady_rps
+        .iter()
+        .map(|r| (r - mean).powi(2))
+        .sum::<f64>()
+        / steady_rps.len() as f64;
+    let cv = variance.sqrt() / mean;
+    let min_rps = steady_rps.iter().copied().fold(f64::INFINITY, f64::min);
+    let max_rps = steady_rps.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let ratio = max_rps / min_rps;
+    eprintln!(
+        "steady_rps={steady_rps:?}, mean={mean:.1}, cv={cv:.4}, max/min={ratio:.3}"
+    );
+    assert!(
+        cv < 0.15,
+        "expected smooth steady-state RPS CV < 0.15, got {cv:.4} (samples={steady_rps:?})"
+    );
+    assert!(
+        ratio < 1.5,
+        "expected max/min RPS ratio < 1.5 (no 2x sawtooth), got {ratio:.3} (samples={steady_rps:?})"
+    );
+
+    cancel.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(3), w1).await;
+    let _ = tokio::time::timeout(Duration::from_secs(3), w2).await;
+}

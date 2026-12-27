@@ -542,6 +542,11 @@ scenario:
         started_at: None,
         completed_at: None,
         updated_at: now,
+        shard_epoch: 1,
+        reassignment_count: 0,
+        reassigned_from_worker_id: None,
+        requeue_deadline_at: None,
+        is_elastic: false,
     };
     assert!(
         store

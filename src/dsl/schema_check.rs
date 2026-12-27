@@ -245,6 +245,12 @@ fn validate_config(value: &Value, path: &str, out: &mut Vec<UnknownKeyDiagnostic
                 o,
             ),
             "adaptive" => validate_adaptive_config(v, child_path, o),
+            "resilience" => validate_flat_mapping(
+                v,
+                child_path,
+                fields::<crate::dsl::dsl_parser::ResilienceConfig>(),
+                o,
+            ),
             "circuit_breaker" => validate_flat_mapping(
                 v,
                 child_path,
@@ -713,6 +719,7 @@ mod tests {
             Metadata,
             Config,
             CircuitBreakerConfig,
+            ResilienceConfig,
             RampUpConfig,
             GrpcDefaults,
             GrpcTlsConfig,

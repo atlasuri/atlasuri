@@ -9,7 +9,7 @@ use crate::cluster::proto::{
     DeregisterWorkerRequest, DeregisterWorkerResponse, HeartbeatAndReportRequest,
     HeartbeatAndReportResponse, LeaseDataBatchRequest, LeaseDataBatchResponse, MetricBucketProto,
     RegisterWorkerRequest, RegisterWorkerResponse, RowSpanProto, ShardArtifact, ShardCommand,
-    StepTraceProto, WorkerFeedMetricsDelta, verify_worker_token,
+    ShardLiveStateProto, StepTraceProto, WorkerFeedMetricsDelta, verify_worker_token,
 };
 use crate::cluster::{
     HEARTBEAT_INTERVAL_SECS, SHARD_LEASE_TIMEOUT_SECS, SOFT_AFFINITY_RECLAIM_SECS,
@@ -266,6 +266,14 @@ struct AdaptiveShardInfo {
     active_vus: u32,
 }
 
+#[derive(Default)]
+struct ShardWindowAccumulator {
+    samples: usize,
+    /// Maps `bucket_start_ms` -> max `bucket_duration_ms` so multi-step drains
+    /// sharing the same `bucket_start_ms` never double-count shard duration.
+    seen_drains: HashMap<i64, u64>,
+}
+
 struct DistributedAdaptiveRun {
     config: CompiledAdaptiveConfig,
     controller: AdaptiveController,
@@ -274,11 +282,13 @@ struct DistributedAdaptiveRun {
     window_histogram: hdrhistogram::Histogram<u64>,
     window_samples: usize,
     window_unrecovered_failures: usize,
+    window_shard_stats: HashMap<String, ShardWindowAccumulator>,
     shards: HashMap<String, AdaptiveShardInfo>,
     shard_targets: HashMap<String, u32>,
     worker_cpu_fractions: HashMap<String, f64>,
     graceful_stop: bool,
     effective_max_vus: u32,
+    ticker_cancel: CancellationToken,
 }
 
 impl DistributedAdaptiveRun {
@@ -296,11 +306,13 @@ impl DistributedAdaptiveRun {
             window_histogram: new_adaptive_histogram(),
             window_samples: 0,
             window_unrecovered_failures: 0,
+            window_shard_stats: HashMap::new(),
             shards: HashMap::new(),
             shard_targets: HashMap::new(),
             worker_cpu_fractions: HashMap::new(),
             graceful_stop: false,
             effective_max_vus: effective_max_vus.max(1),
+            ticker_cancel: CancellationToken::new(),
         }
     }
 
@@ -339,6 +351,117 @@ impl DistributedAdaptiveRun {
         self.window_samples = self.window_samples.saturating_add(count);
         let unrec = usize::try_from(bucket.unrecovered_failures).unwrap_or(usize::MAX);
         self.window_unrecovered_failures = self.window_unrecovered_failures.saturating_add(unrec);
+
+        let shard_acc = self
+            .window_shard_stats
+            .entry(bucket.shard_id.clone())
+            .or_default();
+        shard_acc.samples = shard_acc.samples.saturating_add(count);
+        let dur_entry = shard_acc
+            .seen_drains
+            .entry(bucket.bucket_start_ms)
+            .or_insert(0);
+        *dur_entry = (*dur_entry).max(bucket.bucket_duration_ms);
+    }
+
+    fn compute_normalized_rps(&self, window_duration_ms: u64) -> Option<f64> {
+        if self.window_samples == 0 || self.window_shard_stats.is_empty() {
+            return None;
+        }
+        let mut total_rps = 0.0f64;
+        for acc in self.window_shard_stats.values() {
+            let shard_dur_ms = acc
+                .seen_drains
+                .values()
+                .copied()
+                .fold(0u64, u64::saturating_add);
+            if shard_dur_ms > 0 {
+                total_rps += acc.samples as f64 / (shard_dur_ms as f64 / 1000.0);
+            } else if window_duration_ms > 0 {
+                total_rps += acc.samples as f64 / (window_duration_ms as f64 / 1000.0);
+            }
+        }
+        Some(total_rps)
+    }
+
+    fn evaluate_tick(
+        &mut self,
+        run_id: &str,
+        now: DateTime<Utc>,
+        limiter_cap: Option<u32>,
+    ) -> Option<(Vec<u8>, bool)> {
+        if self.graceful_stop {
+            return None;
+        }
+        if let Some(cap) = limiter_cap {
+            self.effective_max_vus = self.effective_max_vus.min(cap).max(1);
+        }
+        let window_duration_ms =
+            u64::try_from((now - self.last_eval_at).num_milliseconds().max(1)).unwrap_or(1);
+        let elapsed_ms =
+            u64::try_from((now - self.started_at).num_milliseconds().max(0)).unwrap_or(0);
+        let p99_ms = if self.window_samples == 0 {
+            0.0
+        } else {
+            self.window_histogram.value_at_quantile(0.99) as f64
+        };
+        let error_rate = if self.window_samples == 0 {
+            0.0
+        } else {
+            (self.window_unrecovered_failures as f64 / self.window_samples as f64).clamp(0.0, 1.0)
+        };
+        let active_vus: u32 = self
+            .shards
+            .values()
+            .map(|s| s.active_vus)
+            .fold(0u32, u32::saturating_add);
+        let max_worker_cpu = self
+            .worker_cpu_fractions
+            .values()
+            .copied()
+            .fold(0.0f64, f64::max);
+        let normalized_rps = self.compute_normalized_rps(window_duration_ms);
+
+        let sample = WindowSample {
+            elapsed_ms,
+            window_duration_ms,
+            active_vus,
+            window_samples: self.window_samples,
+            p99_ms,
+            error_rate,
+            max_worker_cpu,
+            normalized_rps,
+        };
+        self.window_histogram = new_adaptive_histogram();
+        self.window_samples = 0;
+        self.window_unrecovered_failures = 0;
+        self.window_shard_stats.clear();
+        self.last_eval_at = now;
+
+        let decision = self.controller.evaluate(sample);
+        let clamped_target = decision.target_vus.min(self.effective_max_vus).max(1);
+        self.recompute_targets(clamped_target);
+        if decision.should_stop {
+            self.graceful_stop = true;
+        }
+        info!(
+            run_id = %run_id,
+            elapsed_ms,
+            target_vus = clamped_target,
+            active_vus,
+            window_samples = sample.window_samples,
+            normalized_rps = ?normalized_rps,
+            p99_ms,
+            error_rate,
+            client_cpu = max_worker_cpu,
+            action = ?decision.action,
+            status = ?decision.status,
+            reason = %decision.reason,
+            "distributed adaptive load tick"
+        );
+        serde_json::to_vec(&self.controller.summary())
+            .ok()
+            .map(|bytes| (bytes, decision.should_stop))
     }
 }
 
@@ -422,6 +545,7 @@ pub struct ManagerGrpcService {
     pub limiter: Option<Arc<crate::admin::server::RunLimiter>>,
     adaptive_runs: Arc<std::sync::Mutex<HashMap<String, DistributedAdaptiveRun>>>,
     schedule_cache: Arc<tokio::sync::RwLock<HashMap<(String, String), CachedScheduleEntry>>>,
+    shutdown: CancellationToken,
 }
 
 impl ManagerGrpcService {
@@ -460,7 +584,58 @@ impl ManagerGrpcService {
             limiter: None,
             adaptive_runs: Arc::new(std::sync::Mutex::new(HashMap::new())),
             schedule_cache: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+            shutdown: CancellationToken::new(),
         }
+    }
+
+    fn spawn_adaptive_ticker(
+        &self,
+        run_id: String,
+        eval_interval_ms: u64,
+        ticker_cancel: CancellationToken,
+    ) -> tokio::task::JoinHandle<()> {
+        let adaptive_runs = Arc::clone(&self.adaptive_runs);
+        let store = Arc::clone(&self.store);
+        let limiter = self.limiter.clone();
+        let shutdown = self.shutdown.clone();
+        tokio::spawn(async move {
+            let mut ticker =
+                tokio::time::interval(std::time::Duration::from_millis(eval_interval_ms.max(50)));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            // Consume initial immediate tick so the first eval waits one full interval.
+            ticker.tick().await;
+
+            loop {
+                tokio::select! {
+                    _ = ticker_cancel.cancelled() => break,
+                    _ = shutdown.cancelled() => break,
+                    _ = ticker.tick() => {
+                        let limiter_cap = limiter.as_ref().map(|l| l.max_active_vus());
+                        let eval_outcome = {
+                            let mut guard = adaptive_runs
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            match guard.get_mut(&run_id) {
+                                Some(run) => Some(run.evaluate_tick(&run_id, Utc::now(), limiter_cap)),
+                                None => None,
+                            }
+                        };
+                        match eval_outcome {
+                            None => break,
+                            Some(None) => {}
+                            Some(Some((bytes, should_stop))) => {
+                                let _ = store
+                                    .put_run_artifact(&run_id, "adaptive_live", "application/json", &bytes)
+                                    .await;
+                                if should_stop {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        })
     }
 
     /// Attaches a [`crate::admin::server::RunLimiter`] so distributed adaptive targets clamp to `max_active_vus`.
@@ -621,6 +796,7 @@ impl ManagerGrpcService {
                 histogram_bytes: b.histogram_v2_deflate.clone(),
                 custom_metrics_json: b.custom_metrics_json.clone(),
                 vu_stats_json: "[]".to_string(),
+                shard_epoch: b.shard_epoch.max(1),
             };
             self.store
                 .insert_metric_bucket(&rec)
@@ -665,6 +841,8 @@ impl ManagerGrpcService {
                     latency_ms: t.latency_ms,
                     executed_at,
                     result_json: t.result_json.clone(),
+                    shard_id: t.shard_id.clone(),
+                    shard_epoch: t.shard_epoch.max(1),
                 };
                 self.store
                     .insert_step_trace(&rec)
@@ -737,6 +915,10 @@ impl ManagerGrpcService {
         let run_elapsed_ms =
             u64::try_from((now - run_started_at).num_milliseconds().max(0)).unwrap_or(0);
 
+        let winning_epochs: HashMap<&str, u32> = shards
+            .iter()
+            .map(|s| (s.shard_id.as_str(), s.shard_epoch))
+            .collect();
         let buckets = self
             .store
             .list_metric_buckets(run_id)
@@ -745,6 +927,12 @@ impl ManagerGrpcService {
         let collector = StepTelemetryCollector::new(&plan.config.trace_mode)
             .with_max_stored_traces(self.max_stored_traces);
         for b in &buckets {
+            if let Some(&win_ep) = winning_epochs.get(b.shard_id.as_str())
+                && b.shard_epoch > 0
+                && b.shard_epoch != win_ep
+            {
+                continue;
+            }
             let sb = b
                 .to_serialized_bucket()
                 .map_err(|e| Status::internal(format!("invalid metric bucket payload: {e}")))?;
@@ -830,6 +1018,13 @@ impl ManagerGrpcService {
         let mut trace_failures = Vec::new();
         let mut trace_poll_diagnostics = Vec::new();
         for tr in &traces {
+            if !tr.shard_id.is_empty()
+                && let Some(&win_ep) = winning_epochs.get(tr.shard_id.as_str())
+                && tr.shard_epoch > 0
+                && tr.shard_epoch != win_ep
+            {
+                continue;
+            }
             if let Ok(sr) = serde_json::from_str::<StepResult>(&tr.result_json)
                 && let StepStatus::Failed(reason) = sr.status
             {
@@ -881,6 +1076,7 @@ impl ManagerGrpcService {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             guard.remove(run_id).map(|mut run| {
+                run.ticker_cancel.cancel();
                 let fallback = if any_cancelled {
                     "cancelled"
                 } else {
@@ -1000,6 +1196,8 @@ impl ManagerGrpcService {
         }
         let mut final_summary = collector.to_run_summary(Some(&final_meta));
         final_summary.adaptive_load = adaptive_load_summary;
+        final_summary.rebalance =
+            crate::cluster::coordinator::load_rebalance_summary(&self.store, run_id).await;
         if final_summary.failures.is_empty() && !trace_failures.is_empty() {
             final_summary.failures = trace_failures;
         }
@@ -1288,27 +1486,48 @@ impl ClusterService for ManagerGrpcService {
                     plan.config.virtual_users.min(l.max_active_vus())
                 })
                 .max(1);
-            let mut guard = self
-                .adaptive_runs
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let run = guard
-                .entry(shard.run_id.clone())
-                .or_insert_with(|| {
+            let spawn_info = {
+                let mut guard = self
+                    .adaptive_runs
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let mut is_new_run = false;
+                let run = guard.entry(shard.run_id.clone()).or_insert_with(|| {
+                    is_new_run = true;
                     DistributedAdaptiveRun::new(adaptive_cfg.clone(), effective_max_vus, now)
                 });
-            let cap = shard.vu_end.saturating_sub(shard.vu_start);
-            run.shards.insert(
-                shard.shard_id.clone(),
-                AdaptiveShardInfo {
-                    worker_id: worker_id.to_string(),
-                    capacity: cap,
-                    shard_index: shard.shard_index,
-                    active_vus: 0,
-                },
-            );
-            let current_target = run.controller.current_target_vus();
-            run.recompute_targets(current_target);
+                let cap = shard.vu_end.saturating_sub(shard.vu_start);
+                let is_rebalance = !is_new_run
+                    && (shard.is_elastic
+                        || shard.shard_epoch > 1
+                        || run.shards.contains_key(&shard.shard_id));
+                run.shards.insert(
+                    shard.shard_id.clone(),
+                    AdaptiveShardInfo {
+                        worker_id: worker_id.to_string(),
+                        capacity: cap,
+                        shard_index: shard.shard_index,
+                        active_vus: 0,
+                    },
+                );
+                if is_rebalance {
+                    run.controller.notify_rebalance();
+                }
+                let current_target = run.controller.current_target_vus();
+                run.recompute_targets(current_target);
+                if is_new_run {
+                    Some((run.config.evaluation_interval_ms, run.ticker_cancel.clone()))
+                } else {
+                    None
+                }
+            };
+            if let Some((eval_interval_ms, ticker_cancel)) = spawn_info {
+                let _ = self.spawn_adaptive_ticker(
+                    shard.run_id.clone(),
+                    eval_interval_ms,
+                    ticker_cancel,
+                );
+            }
         }
 
         Ok(Response::new(ClaimShardResponse {
@@ -1326,6 +1545,7 @@ impl ClusterService for ManagerGrpcService {
             artifacts,
             max_stored_traces: u32::try_from(self.max_stored_traces).unwrap_or(u32::MAX),
             data_feeds,
+            shard_epoch: shard.shard_epoch,
         }))
     }
 
@@ -1416,10 +1636,118 @@ impl ClusterService for ManagerGrpcService {
         }
 
         self.apply_worker_feed_metrics(req.feed_metrics);
-        self.persist_telemetry_batch(&req.metric_buckets, &req.step_traces)
+
+        // Enforce shard_epoch fencing before persisting telemetry or feeding the adaptive window.
+        let mut epoch_lookup: HashMap<String, Option<u32>> = HashMap::new();
+        for b in &req.metric_buckets {
+            if b.shard_epoch > 0 && !epoch_lookup.contains_key(&b.shard_id) {
+                let db_ep = self
+                    .store
+                    .get_shard(&b.shard_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|s| s.shard_epoch);
+                epoch_lookup.insert(b.shard_id.clone(), db_ep);
+            }
+        }
+        for t in &req.step_traces {
+            if t.shard_epoch > 0 && !t.shard_id.is_empty() && !epoch_lookup.contains_key(&t.shard_id) {
+                let db_ep = self
+                    .store
+                    .get_shard(&t.shard_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|s| s.shard_epoch);
+                epoch_lookup.insert(t.shard_id.clone(), db_ep);
+            }
+        }
+        for l in &req.shard_live_states {
+            if l.shard_epoch > 0 && !epoch_lookup.contains_key(&l.shard_id) {
+                let db_ep = self
+                    .store
+                    .get_shard(&l.shard_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|s| s.shard_epoch);
+                epoch_lookup.insert(l.shard_id.clone(), db_ep);
+            }
+        }
+
+        let mut stale_shards: HashSet<String> = HashSet::new();
+        let mut stale_runs: HashSet<String> = HashSet::new();
+        let accepted_buckets: Vec<MetricBucketProto> = req
+            .metric_buckets
+            .into_iter()
+            .filter(|b| {
+                if b.shard_epoch > 0
+                    && let Some(Some(db_ep)) = epoch_lookup.get(&b.shard_id)
+                    && b.shard_epoch < *db_ep
+                {
+                    stale_shards.insert(b.shard_id.clone());
+                    stale_runs.insert(b.run_id.clone());
+                    return false;
+                }
+                true
+            })
+            .collect();
+        let accepted_traces: Vec<StepTraceProto> = req
+            .step_traces
+            .into_iter()
+            .filter(|t| {
+                if t.shard_epoch > 0
+                    && !t.shard_id.is_empty()
+                    && let Some(Some(db_ep)) = epoch_lookup.get(&t.shard_id)
+                    && t.shard_epoch < *db_ep
+                {
+                    stale_shards.insert(t.shard_id.clone());
+                    stale_runs.insert(t.run_id.clone());
+                    return false;
+                }
+                true
+            })
+            .collect();
+        let accepted_live: Vec<ShardLiveStateProto> = req
+            .shard_live_states
+            .into_iter()
+            .filter(|l| {
+                if l.shard_epoch > 0
+                    && let Some(Some(db_ep)) = epoch_lookup.get(&l.shard_id)
+                    && l.shard_epoch < *db_ep
+                {
+                    stale_shards.insert(l.shard_id.clone());
+                    stale_runs.insert(l.run_id.clone());
+                    return false;
+                }
+                true
+            })
+            .collect();
+        if !stale_shards.is_empty() {
+            if let Some(prom) = &self.prometheus {
+                for _ in &stale_shards {
+                    prom.record_stale_epoch_rejection();
+                }
+            }
+            for r_id in &stale_runs {
+                let _ = crate::cluster::coordinator::record_stale_epoch_in_run_summary(
+                    &self.store,
+                    r_id,
+                )
+                .await;
+            }
+            warn!(
+                worker_id = %worker_id,
+                stale_shards = ?stale_shards,
+                "rejected stale-epoch worker telemetry in heartbeat_and_report"
+            );
+        }
+
+        self.persist_telemetry_batch(&accepted_buckets, &accepted_traces)
             .await?;
 
-        for live in &req.shard_live_states {
+        for live in &accepted_live {
             let vu_stats: Vec<VuStats> = if live.vu_stats_json.trim().is_empty() {
                 Vec::new()
             } else {
@@ -1470,8 +1798,6 @@ impl ClusterService for ManagerGrpcService {
             .map_err(|e| Status::internal(format!("renew_shard_leases failed: {e}")))?;
 
         let worker_cpu_fraction = (sanitize_pct(req.cpu_pct) / 100.0).clamp(0.0, 1.0);
-        let limiter_cap = self.limiter.as_ref().map(|l| l.max_active_vus());
-        let mut live_summaries_to_persist: Vec<(String, Vec<u8>)> = Vec::new();
         let mut shard_adaptive_directives: HashMap<String, (Option<u32>, bool)> = HashMap::new();
         let mut worker_adaptive_sum: Option<u32> = None;
 
@@ -1480,100 +1806,17 @@ impl ClusterService for ManagerGrpcService {
                 .adaptive_runs
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            for bucket in &req.metric_buckets {
+            for bucket in &accepted_buckets {
                 if let Some(run) = guard.get_mut(&bucket.run_id) {
                     run.record_bucket(bucket);
                 }
             }
-            for live in &req.shard_live_states {
+            for live in &accepted_live {
                 if let Some(run) = guard.get_mut(&live.run_id) {
                     run.worker_cpu_fractions
                         .insert(worker_id.clone(), worker_cpu_fraction);
                     if let Some(info) = run.shards.get_mut(&live.shard_id) {
                         info.active_vus = live.active_vus;
-                    }
-                }
-            }
-
-            let eval_run_ids: Vec<String> = guard
-                .iter()
-                .filter(|(_, run)| {
-                    !run.graceful_stop
-                        && (now - run.last_eval_at).num_milliseconds()
-                            >= i64::try_from(run.config.evaluation_interval_ms).unwrap_or(i64::MAX)
-                })
-                .map(|(id, _)| id.clone())
-                .collect();
-
-            for run_id in eval_run_ids {
-                if let Some(run) = guard.get_mut(&run_id) {
-                    if let Some(cap) = limiter_cap {
-                        run.effective_max_vus = run.effective_max_vus.min(cap).max(1);
-                    }
-                    let window_duration_ms =
-                        u64::try_from((now - run.last_eval_at).num_milliseconds().max(1))
-                            .unwrap_or(1);
-                    let elapsed_ms =
-                        u64::try_from((now - run.started_at).num_milliseconds().max(0))
-                            .unwrap_or(0);
-                    let p99_ms = if run.window_samples == 0 {
-                        0.0
-                    } else {
-                        run.window_histogram.value_at_quantile(0.99) as f64
-                    };
-                    let error_rate = if run.window_samples == 0 {
-                        0.0
-                    } else {
-                        (run.window_unrecovered_failures as f64 / run.window_samples as f64)
-                            .clamp(0.0, 1.0)
-                    };
-                    let active_vus: u32 = run
-                        .shards
-                        .values()
-                        .map(|s| s.active_vus)
-                        .fold(0u32, u32::saturating_add);
-                    let max_worker_cpu = run
-                        .worker_cpu_fractions
-                        .values()
-                        .copied()
-                        .fold(0.0f64, f64::max);
-
-                    let sample = WindowSample {
-                        elapsed_ms,
-                        window_duration_ms,
-                        active_vus,
-                        window_samples: run.window_samples,
-                        p99_ms,
-                        error_rate,
-                        max_worker_cpu,
-                    };
-                    run.window_histogram = new_adaptive_histogram();
-                    run.window_samples = 0;
-                    run.window_unrecovered_failures = 0;
-                    run.last_eval_at = now;
-
-                    let decision = run.controller.evaluate(sample);
-                    let clamped_target = decision.target_vus.min(run.effective_max_vus).max(1);
-                    run.recompute_targets(clamped_target);
-                    if decision.should_stop {
-                        run.graceful_stop = true;
-                    }
-                    info!(
-                        run_id = %run_id,
-                        elapsed_ms,
-                        target_vus = clamped_target,
-                        active_vus,
-                        window_samples = sample.window_samples,
-                        p99_ms,
-                        error_rate,
-                        client_cpu = max_worker_cpu,
-                        action = ?decision.action,
-                        status = ?decision.status,
-                        reason = %decision.reason,
-                        "distributed adaptive load tick"
-                    );
-                    if let Ok(bytes) = serde_json::to_vec(&run.controller.summary()) {
-                        live_summaries_to_persist.push((run_id, bytes));
                     }
                 }
             }
@@ -1598,24 +1841,19 @@ impl ClusterService for ManagerGrpcService {
             }
         }
 
-        for (run_id, bytes) in live_summaries_to_persist {
-            let _ = self
-                .store
-                .put_run_artifact(&run_id, "adaptive_live", "application/json", &bytes)
-                .await;
-        }
-
         let commands = decisions
             .into_iter()
             .map(|(shard_id, should_cancel)| {
+                let is_stale = stale_shards.contains(&shard_id);
                 let (target_active_vus, graceful_stop) = shard_adaptive_directives
                     .remove(&shard_id)
                     .unwrap_or((None, false));
                 ShardCommand {
                     shard_id,
-                    should_cancel,
+                    should_cancel: should_cancel || is_stale,
                     target_active_vus,
                     graceful_stop,
+                    drain_requested: false,
                 }
             })
             .collect();
@@ -1635,6 +1873,32 @@ impl ClusterService for ManagerGrpcService {
         self.auth(&request)?;
         let req = request.into_inner();
         let now = Utc::now();
+
+        // Fence stale-epoch CompleteShard payloads BEFORE writing any telemetry or shard_meta.
+        if req.shard_epoch > 0
+            && let Ok(Some(db_shard)) = self.store.get_shard(&req.shard_id).await
+            && req.shard_epoch < db_shard.shard_epoch
+        {
+            if let Some(prom) = &self.prometheus {
+                prom.record_stale_epoch_rejection();
+            }
+            let _ = crate::cluster::coordinator::record_stale_epoch_in_run_summary(
+                &self.store,
+                &req.run_id,
+            )
+            .await;
+            warn!(
+                shard_id = %req.shard_id,
+                worker_id = %req.worker_id,
+                incoming_epoch = req.shard_epoch,
+                current_epoch = db_shard.shard_epoch,
+                "complete_shard rejected: stale shard_epoch"
+            );
+            return Ok(Response::new(CompleteShardResponse {
+                acknowledged: false,
+                run_finalized: false,
+            }));
+        }
 
         self.apply_worker_feed_metrics(req.feed_metrics);
         self.persist_telemetry_batch(&req.final_metric_buckets, &req.final_step_traces)
@@ -1681,9 +1945,10 @@ impl ClusterService for ManagerGrpcService {
         let err_opt = (!req.error_message.trim().is_empty()).then_some(req.error_message.as_str());
         let updated = self
             .store
-            .complete_shard(
+            .complete_shard_fenced(
                 &req.shard_id,
                 &req.worker_id,
+                req.shard_epoch,
                 &req.terminal_status,
                 err_opt,
                 now,
@@ -1735,12 +2000,44 @@ impl ClusterService for ManagerGrpcService {
                 w.last_heartbeat_at = now;
                 let _ = self.store.upsert_worker(&w).await;
             }
+            for shard_id in &req.draining_shard_ids {
+                if let Ok(Some(shard)) = self.store.get_shard(shard_id).await
+                    && shard.worker_id.as_deref() == Some(worker_id)
+                    && matches!(shard.status.as_str(), "Claimed" | "Running")
+                {
+                    match self
+                        .coordinator
+                        .handle_lost_shard(&shard, "worker_draining_sigterm", now)
+                        .await
+                    {
+                        Ok(crate::cluster::coordinator::LostShardOutcome::Requeued { .. }) => {
+                            let mut guard = self
+                                .adaptive_runs
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            if let Some(run) = guard.get_mut(&shard.run_id) {
+                                run.shards.remove(&shard.shard_id);
+                                run.controller.notify_rebalance();
+                                let target = run.controller.current_target_vus();
+                                run.recompute_targets(target);
+                            }
+                        }
+                        Ok(crate::cluster::coordinator::LostShardOutcome::Failed { reason }) => {
+                            if let Ok(json) = serde_json::to_string(&RunState::Failed(reason)) {
+                                let _ = self.store.set_run_state_async(&shard.run_id, &json).await;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
         } else {
             let _ = self.store.mark_worker_offline(worker_id, now).await;
         }
         info!(
             worker_id,
             draining = req.draining,
+            draining_shards = req.draining_shard_ids.len(),
             released_queued_shards,
             "worker deregistered via gRPC"
         );
@@ -1908,11 +2205,14 @@ pub async fn serve_manager_grpc(
     cancel: CancellationToken,
 ) -> Result<()> {
     let incoming = TcpListenerStream::new(listener);
-    tonic::transport::Server::builder()
+    let svc_shutdown = service.shutdown.clone();
+    let res = tonic::transport::Server::builder()
         .add_service(crate::cluster::proto::ClusterServiceServer::new(service))
         .serve_with_incoming_shutdown(incoming, cancel.cancelled())
         .await
-        .context("Cluster gRPC server failed")
+        .context("Cluster gRPC server failed");
+    svc_shutdown.cancel();
+    res
 }
 
 fn sanitize_pct(v: f64) -> f64 {
@@ -1964,5 +2264,208 @@ mod tests {
         let split = distribute_target_vus(20, &unequal);
         assert_eq!(split.get("s0"), Some(&15));
         assert_eq!(split.get("s1"), Some(&5));
+    }
+
+    fn test_adaptive_cfg() -> CompiledAdaptiveConfig {
+        CompiledAdaptiveConfig {
+            strategy: crate::engine::state::AdaptiveStrategy::Breakpoint,
+            initial_vus: 80,
+            step_vus: 10,
+            min_step_vus: 2,
+            evaluation_interval_ms: 5_000,
+            settle_window_ms: 0,
+            min_window_samples: 10,
+            backoff_factor: 0.7,
+            confirm_breaches: 2,
+            stop_on_breakpoint: true,
+            slo: crate::engine::state::CompiledAdaptiveSlo {
+                max_p99_ms: Some(250.0),
+                max_error_rate: Some(0.05),
+                max_client_cpu: 0.85,
+            },
+        }
+    }
+
+    fn make_bucket(
+        shard_id: &str,
+        worker_id: &str,
+        bucket_start_ms: i64,
+        step_name: &str,
+        passed_count: u64,
+        bucket_duration_ms: u64,
+    ) -> MetricBucketProto {
+        use hdrhistogram::serialization::Serializer as _;
+        let mut hist = new_adaptive_histogram();
+        let _ = hist.record_n(20, passed_count.max(1));
+        let mut buf = Vec::new();
+        let _ = hdrhistogram::serialization::V2DeflateSerializer::new()
+            .serialize(&hist, &mut buf);
+        MetricBucketProto {
+            run_id: "run-smooth".to_string(),
+            shard_id: shard_id.to_string(),
+            worker_id: worker_id.to_string(),
+            bucket_start_ms,
+            step_name: step_name.to_string(),
+            protocol: "https".to_string(),
+            passed_count,
+            failed_count: 0,
+            unrecovered_failures: 0,
+            min_latency_ms: 20,
+            max_latency_ms: 20,
+            sum_latency_ms: passed_count * 20,
+            histogram_v2_deflate: buf,
+            custom_metrics_json: String::new(),
+            bucket_duration_ms,
+            shard_epoch: 1,
+        }
+    }
+
+    #[test]
+    fn adaptive_normalized_rps_eliminates_out_of_phase_sawtooth() {
+        let t0 = Utc::now();
+        let mut run = DistributedAdaptiveRun::new(test_adaptive_cfg(), 160, t0);
+
+        // Steady 3,350 RPS split across 2 workers (~1,675 RPS each -> 8,375 samples per 5s bucket)
+        let per_worker_5s: u64 = 8_375;
+
+        // Tick 1 (at +5000ms): W0 reports 1 bucket, W1 reports 1 bucket (95ms out of phase)
+        run.record_bucket(&make_bucket("s0", "w0", 5_000, "req", per_worker_5s, 5_000));
+        run.record_bucket(&make_bucket("s1", "w1", 5_095, "req", per_worker_5s, 5_000));
+        run.evaluate_tick("run-smooth", t0 + ChronoDuration::milliseconds(5_000), None);
+
+        // Tick 2 (at +10000ms): W0 reports 1 bucket, W1 delayed -> delivers 0 buckets in this tick
+        run.record_bucket(&make_bucket("s0", "w0", 10_000, "req", per_worker_5s, 5_000));
+        // Only W0 reported; wait for Tick 3 where W1 delivers 2 buckets (10s of data)
+        run.evaluate_tick("run-smooth", t0 + ChronoDuration::milliseconds(10_000), None);
+
+        // Tick 3 (at +15000ms): W0 reports 1 bucket (5s), W1 delivers 2 buckets (10s of data!)
+        // Without normalization, 3 buckets / 5s = 5,025 RPS (1.5x–2x spike!).
+        // With normalization: (8375 / 5s) + (16750 / 10s) = 3,350 RPS exact!
+        run.record_bucket(&make_bucket("s0", "w0", 15_000, "req", per_worker_5s, 5_000));
+        run.record_bucket(&make_bucket("s1", "w1", 10_095, "req", per_worker_5s, 5_000));
+        run.record_bucket(&make_bucket("s1", "w1", 15_095, "req", per_worker_5s, 5_000));
+        run.evaluate_tick("run-smooth", t0 + ChronoDuration::milliseconds(15_000), None);
+
+        // Tick 4 (at +20000ms): skewed manager tick interval (9.9s wall clock), normal 5s buckets
+        run.record_bucket(&make_bucket("s0", "w0", 20_000, "req", per_worker_5s, 5_000));
+        run.record_bucket(&make_bucket("s1", "w1", 20_095, "req", per_worker_5s, 5_000));
+        run.evaluate_tick("run-smooth", t0 + ChronoDuration::milliseconds(24_900), None);
+
+        let timeline = run.controller.summary().timeline;
+        assert_eq!(timeline.len(), 4);
+
+        // Ticks 0, 2, 3 (both workers reported) must be within ±5% of 3,350 RPS
+        for idx in [0, 2, 3] {
+            let rps = timeline[idx].achieved_rps;
+            let rel_err = (rps - 3_350.0).abs() / 3_350.0;
+            assert!(
+                rel_err <= 0.05,
+                "tick {idx} achieved_rps={rps} deviates >5% from 3350.0 (rel_err={rel_err:.4})"
+            );
+        }
+        // Tick 1 had only W0 reporting -> normalized to W0's true 1,675 RPS, not inflated
+        assert!(
+            (timeline[1].achieved_rps - 1_675.0).abs() < 1e-6,
+            "single-shard tick expected 1675.0, got {}",
+            timeline[1].achieved_rps
+        );
+    }
+
+    #[test]
+    fn adaptive_normalized_rps_multi_step_same_drain_does_not_double_count_duration() {
+        let t0 = Utc::now();
+        let mut run = DistributedAdaptiveRun::new(test_adaptive_cfg(), 80, t0);
+
+        // One 5s drain on shard s0 containing two distinct steps sharing bucket_start_ms = 5_000
+        run.record_bucket(&make_bucket("s0", "w0", 5_000, "step_a", 500, 5_000));
+        run.record_bucket(&make_bucket("s0", "w0", 5_000, "step_b", 500, 5_000));
+        run.evaluate_tick("run-smooth", t0 + ChronoDuration::milliseconds(5_000), None);
+
+        let rps = run.controller.summary().timeline[0].achieved_rps;
+        // Total 1,000 samples / 5s = 200 RPS (NOT 1,000 / 10s = 100 RPS)
+        assert!(
+            (rps - 200.0).abs() < 1e-6,
+            "expected 200.0 RPS without double-counting drain duration, got {rps}"
+        );
+    }
+
+    #[test]
+    fn adaptive_normalized_rps_legacy_zero_duration_and_mixed_workers() {
+        let t0 = Utc::now();
+        let mut run = DistributedAdaptiveRun::new(test_adaptive_cfg(), 80, t0);
+
+        // Pure legacy worker (bucket_duration_ms == 0) falls back to wall-clock window_duration_ms (5s)
+        run.record_bucket(&make_bucket("s0", "w0", 5_000, "req", 1_000, 0));
+        run.evaluate_tick("run-smooth", t0 + ChronoDuration::milliseconds(5_000), None);
+        assert!(
+            (run.controller.summary().timeline[0].achieved_rps - 200.0).abs() < 1e-6,
+            "legacy zero duration must fall back to wall-clock RPS"
+        );
+
+        // Mixed: s0 is legacy (bucket_duration_ms=0, 1000 samples over 5s wall-clock = 200 RPS),
+        // s1 is new (bucket_duration_ms=10_000, 2000 samples over 10s = 200 RPS) -> total 400 RPS
+        run.record_bucket(&make_bucket("s0", "w0", 10_000, "req", 1_000, 0));
+        run.record_bucket(&make_bucket("s1", "w1", 10_000, "req", 2_000, 10_000));
+        run.evaluate_tick("run-smooth", t0 + ChronoDuration::milliseconds(10_000), None);
+        let mixed_rps = run.controller.summary().timeline[1].achieved_rps;
+        assert!(
+            (mixed_rps - 400.0).abs() < 1e-6,
+            "expected mixed legacy+normalized RPS = 400.0, got {mixed_rps}"
+        );
+    }
+
+    #[test]
+    fn adaptive_normalized_rps_empty_window_holds() {
+        let t0 = Utc::now();
+        let mut run = DistributedAdaptiveRun::new(test_adaptive_cfg(), 80, t0);
+        run.evaluate_tick("run-smooth", t0 + ChronoDuration::milliseconds(5_000), None);
+        let pt = &run.controller.summary().timeline[0];
+        assert_eq!(pt.achieved_rps, 0.0);
+        assert_eq!(pt.window_samples, 0);
+        assert!(
+            pt.reason.starts_with("insufficient_samples"),
+            "expected insufficient_samples reason, got {}",
+            pt.reason
+        );
+    }
+
+    #[tokio::test]
+    async fn adaptive_ticker_cancels_cleanly_on_finalize_and_shutdown() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = crate::engine::config::StorageConfig {
+            data_dir: tmp.path().to_path_buf(),
+            ..Default::default()
+        };
+        let store = Arc::new(SqlStore::new(&cfg).unwrap());
+        let profiles = Arc::new(SledProfileStore::new(Arc::clone(&store)).unwrap());
+        let coord = ClusterCoordinator::new(
+            Arc::clone(&store),
+            "mgr-ticker-test".to_string(),
+            "localhost".to_string(),
+            "http://127.0.0.1:8080".to_string(),
+            "http://127.0.0.1:50051".to_string(),
+            true,
+        );
+        let svc = ManagerGrpcService::new(store, profiles, coord, None, None);
+
+        // Case 1: per-run ticker_cancel stops task promptly
+        let cancel_run = CancellationToken::new();
+        let h1 = svc.spawn_adaptive_ticker("run-1".to_string(), 5_000, cancel_run.clone());
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        cancel_run.cancel();
+        tokio::time::timeout(std::time::Duration::from_secs(1), h1)
+            .await
+            .expect("ticker should stop promptly on run cancel")
+            .expect("ticker join should succeed");
+
+        // Case 2: manager shutdown stops task promptly
+        let cancel_run2 = CancellationToken::new();
+        let h2 = svc.spawn_adaptive_ticker("run-2".to_string(), 5_000, cancel_run2);
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        svc.shutdown.cancel();
+        tokio::time::timeout(std::time::Duration::from_secs(1), h2)
+            .await
+            .expect("ticker should stop promptly on shutdown")
+            .expect("ticker join should succeed");
     }
 }

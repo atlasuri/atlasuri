@@ -79,6 +79,9 @@ pub struct WindowSample {
     pub p99_ms: f64,
     pub error_rate: f64,
     pub max_worker_cpu: f64,
+    /// Optional pre-normalized cluster RPS (e.g. sum of per-shard `samples / bucket_duration_s`).
+    /// When `Some` and finite/non-negative, overrides wall-clock `window_samples / window_duration_s`.
+    pub normalized_rps: Option<f64>,
 }
 
 /// Output decision emitted by [`AdaptiveController::evaluate`].
@@ -108,6 +111,7 @@ pub struct AdaptiveController {
     lowest_breach_vus: Option<u32>,
     ceiling_breach_count: u32,
     pending_backoff_drain: bool,
+    pending_rebalance_drain: bool,
     timeline: Vec<AdaptiveTimelinePoint>,
 }
 
@@ -132,6 +136,7 @@ impl AdaptiveController {
             lowest_breach_vus: None,
             ceiling_breach_count: 0,
             pending_backoff_drain: false,
+            pending_rebalance_drain: false,
             timeline: Vec::new(),
         }
     }
@@ -142,6 +147,14 @@ impl AdaptiveController {
         self.current_target_vus
     }
 
+    /// Marks the next evaluation window as a transitional rebalance drain (`worker_rebalance`).
+    ///
+    /// Called when a shard fails over, drains, or is elastically attached mid-run so handoff
+    /// jitter never triggers a false SLO breach or false breakpoint lock.
+    pub fn notify_rebalance(&mut self) {
+        self.pending_rebalance_drain = true;
+    }
+
     /// Returns the current controller status.
     #[must_use]
     pub const fn status(&self) -> AdaptiveStatus {
@@ -150,10 +163,15 @@ impl AdaptiveController {
 
     /// Evaluates one completed telemetry window and returns the next VU target and action.
     pub fn evaluate(&mut self, sample: WindowSample) -> AdaptiveDecision {
-        let achieved_rps = if sample.window_duration_ms == 0 {
-            0.0
-        } else {
-            sample.window_samples as f64 / (sample.window_duration_ms as f64 / 1000.0)
+        let achieved_rps = match sample.normalized_rps {
+            Some(rps) if rps.is_finite() && rps >= 0.0 => rps,
+            _ => {
+                if sample.window_duration_ms == 0 {
+                    0.0
+                } else {
+                    sample.window_samples as f64 / (sample.window_duration_ms as f64 / 1000.0)
+                }
+            }
         };
         let evaluated_vus = self.current_target_vus;
         let client_cpu = sanitize_fraction(sample.max_worker_cpu);
@@ -191,6 +209,30 @@ impl AdaptiveController {
         if self.pending_backoff_drain {
             self.pending_backoff_drain = false;
             let reason = "backoff_drain".to_string();
+            self.push_timeline(
+                sample,
+                evaluated_vus,
+                achieved_rps,
+                p99_ms,
+                error_rate,
+                client_cpu,
+                AdaptiveAction::Hold,
+                reason.clone(),
+            );
+            return AdaptiveDecision {
+                target_vus: self.current_target_vus,
+                action: AdaptiveAction::Hold,
+                status: self.status,
+                reason,
+                should_stop: false,
+            };
+        }
+
+        // Rule 0c: Drain one transitional window after shard failover or elastic worker join
+        // so handoff dips never cause false SLO breaches or false breakpoint locks.
+        if self.pending_rebalance_drain {
+            self.pending_rebalance_drain = false;
+            let reason = "worker_rebalance".to_string();
             self.push_timeline(
                 sample,
                 evaluated_vus,
@@ -616,6 +658,7 @@ mod tests {
             p99_ms,
             error_rate,
             max_worker_cpu,
+            normalized_rps: None,
         }
     }
 
@@ -879,5 +922,55 @@ mod tests {
         assert_eq!(json["timeline"][0]["action"], "increase");
         assert_eq!(json["timeline"][0]["reason"], "healthy_window");
         assert_eq!(json["timeline"][0]["window_samples"], 142);
+    }
+
+    #[test]
+    fn normalized_rps_overrides_wall_clock_and_invalid_values_fall_back() {
+        let mut ctrl = AdaptiveController::new(default_cfg(), 50);
+
+        let mut s_norm = sample(5_000, 10, 100, 20.0, 0.0, 0.1);
+        s_norm.normalized_rps = Some(3_350.25);
+        ctrl.evaluate(s_norm);
+        assert!(
+            (ctrl.summary().timeline[0].achieved_rps - 3_350.25).abs() < 1e-6,
+            "normalized_rps must override wall-clock samples/duration"
+        );
+
+        let mut s_nan = sample(10_000, 25, 250, 20.0, 0.0, 0.1);
+        s_nan.normalized_rps = Some(f64::NAN);
+        ctrl.evaluate(s_nan);
+        assert!(
+            (ctrl.summary().timeline[1].achieved_rps - 50.0).abs() < 1e-6,
+            "NaN normalized_rps must fall back to wall-clock RPS"
+        );
+
+        let mut s_neg = sample(15_000, 40, 500, 20.0, 0.0, 0.1);
+        s_neg.normalized_rps = Some(-10.0);
+        ctrl.evaluate(s_neg);
+        assert!(
+            (ctrl.summary().timeline[2].achieved_rps - 100.0).abs() < 1e-6,
+            "negative normalized_rps must fall back to wall-clock RPS"
+        );
+    }
+
+    #[test]
+    fn rebalance_drain_holds_one_window_and_resumes() {
+        let mut ctrl = AdaptiveController::new(default_cfg(), 50);
+        let d1 = ctrl.evaluate(sample(5_000, 10, 100, 20.0, 0.0, 0.1));
+        assert_eq!(d1.action, AdaptiveAction::Increase);
+        let target_after_ramp = d1.target_vus;
+
+        ctrl.notify_rebalance();
+        // Even if the transitional window has terrible p99 & errors, Hold("worker_rebalance") prevents false breach.
+        let d_hold = ctrl.evaluate(sample(10_000, target_after_ramp, 50, 999.0, 0.8, 0.2));
+        assert_eq!(d_hold.action, AdaptiveAction::Hold);
+        assert_eq!(d_hold.reason, "worker_rebalance");
+        assert_eq!(d_hold.target_vus, target_after_ramp);
+        assert_eq!(d_hold.status, AdaptiveStatus::Probing);
+
+        // Next healthy window resumes normal ramping.
+        let d_resume = ctrl.evaluate(sample(15_000, target_after_ramp, 100, 20.0, 0.0, 0.2));
+        assert_eq!(d_resume.action, AdaptiveAction::Increase);
+        assert!(d_resume.target_vus > target_after_ramp);
     }
 }

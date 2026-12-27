@@ -589,6 +589,7 @@ scenario:
             final_step_traces: Vec::new(),
             feed_metrics: None,
             failure_groups_json: String::new(),
+            shard_epoch: 0,
         })
         .await
         .unwrap();
@@ -1133,6 +1134,11 @@ async fn test_cluster_topology_rest_shards_prometheus_and_mcp() {
                 started_at: Some(now),
                 completed_at: None,
                 updated_at: now,
+                shard_epoch: 1,
+                reassignment_count: 0,
+                reassigned_from_worker_id: None,
+                requeue_deadline_at: None,
+                is_elastic: false,
             },
             RunShardRecord {
                 shard_id: "shard-b".to_string(),
@@ -1151,6 +1157,11 @@ async fn test_cluster_topology_rest_shards_prometheus_and_mcp() {
                 started_at: None,
                 completed_at: None,
                 updated_at: now,
+                shard_epoch: 1,
+                reassignment_count: 0,
+                reassigned_from_worker_id: None,
+                requeue_deadline_at: None,
+                is_elastic: false,
             },
         ])
         .await
@@ -1173,13 +1184,28 @@ async fn test_cluster_topology_rest_shards_prometheus_and_mcp() {
         .unwrap();
 
     // Seed an expired shard on a lost run so reap_once increments atlasuri_lost_shards_total
-    let lost_run_json = json!({
-        "run_id": "run-lost-shard",
-        "namespace": "cluster/lost",
-        "config": { "env": "default", "virtual_users": 2 },
-        "metadata": { "submitted_at": now.to_rfc3339() }
-    })
-    .to_string();
+    let lost_plan = atlasuri::engine::compiler::Compiler::compile(
+        &atlasuri::dsl::dsl_parser::TestPlan::from_yaml_str(
+            r#"
+test: cluster.lost
+config:
+  virtual_users: 2
+  resilience:
+    failover_enabled: false
+scenario:
+  - name: ping
+    protocol: https
+    endpoint: https://example.test/ping
+    method: GET
+"#,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let mut lost_val = serde_json::to_value(&lost_plan).unwrap();
+    lost_val["run_id"] = json!("run-lost-shard");
+    lost_val["namespace"] = json!("cluster/lost");
+    let lost_run_json = lost_val.to_string();
     store
         .store_run_async("run-lost-shard", &lost_run_json)
         .await
@@ -1206,6 +1232,11 @@ async fn test_cluster_topology_rest_shards_prometheus_and_mcp() {
             started_at: Some(now - ChronoDuration::seconds(35)),
             completed_at: None,
             updated_at: now - ChronoDuration::seconds(35),
+            shard_epoch: 1,
+            reassignment_count: 0,
+            reassigned_from_worker_id: None,
+            requeue_deadline_at: None,
+            is_elastic: false,
         }])
         .await
         .unwrap();

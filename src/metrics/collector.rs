@@ -778,6 +778,7 @@ impl StepTelemetryCollector {
                 progress: None,
                 circuit_breaker,
                 adaptive_load: None,
+                rebalance: None,
             };
         }
 
@@ -821,6 +822,7 @@ impl StepTelemetryCollector {
             progress: None,
             circuit_breaker,
             adaptive_load: None,
+            rebalance: None,
         }
     }
 

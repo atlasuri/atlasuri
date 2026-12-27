@@ -1,14 +1,14 @@
 use crate::dsl::dsl_parser::{
-    AdaptiveConfig, DelayConfig, DoBlock, IterationsConfig, PollConfig, RampUp, Step, TestPlan,
-    ValidationBlock,
+    AdaptiveConfig, DelayConfig, DoBlock, IterationsConfig, PollConfig, RampUp, ResilienceConfig,
+    Step, TestPlan, ValidationBlock,
 };
 use crate::dsl::globals::inspect_yaml_header;
 use crate::engine::config::parse_duration;
 use crate::engine::context::redact_map;
 use crate::engine::state::{
     AdaptiveStrategy, CompiledAdaptiveConfig, CompiledAdaptiveSlo, CompiledCircuitBreaker,
-    CompiledIterations, CompiledRampUp, ExecutionConfig, ExecutionPlan, ExecutionTask,
-    PlanMetadata, RampUpStrategy,
+    CompiledIterations, CompiledRampUp, CompiledResilienceConfig, ExecutionConfig, ExecutionPlan,
+    ExecutionTask, FunctionalRetryPolicy, PlanMetadata, RampUpStrategy,
 };
 use crate::profiles::{CompositeSecretResolver, ProfileRegistry, ResolvedVariables, normalize_env};
 use anyhow::{Result, bail};
@@ -374,6 +374,10 @@ impl Compiler {
         let cassandra = plan.config.as_ref().and_then(|c| c.cassandra.clone());
         let think_time = plan.config.as_ref().and_then(|c| c.think_time.clone());
         validate_think_time(think_time.as_deref(), "config.think_time")?;
+        let resilience = match plan.config.as_ref().and_then(|c| c.resilience.as_ref()) {
+            Some(rc) => Some(compile_resilience_config(rc)?),
+            None => None,
+        };
 
         let config = ExecutionConfig {
             env,
@@ -387,6 +391,7 @@ impl Compiler {
             circuit_breaker,
             ramp_up,
             adaptive,
+            resilience,
             step_timeout_ms,
             think_time,
             mock_strategy,
@@ -721,6 +726,86 @@ fn compile_adaptive_config(
             max_error_rate,
             max_client_cpu,
         },
+    })
+}
+
+fn compile_resilience_config(cfg: &ResilienceConfig) -> Result<CompiledResilienceConfig> {
+    let failover_enabled = cfg.failover_enabled.unwrap_or(true);
+    let raw_max = cfg.max_shard_reassignments.unwrap_or(2);
+    if raw_max > 5 {
+        bail!(
+            "Invalid config.resilience.max_shard_reassignments ({raw_max}): must be in 0..=5"
+        );
+    }
+    let max_shard_reassignments = if failover_enabled { raw_max } else { 0 };
+
+    let requeue_grace_timeout_ms = match cfg.requeue_grace_timeout.as_deref() {
+        Some(raw) => {
+            let d = parse_duration(raw).ok_or_else(|| {
+                anyhow::anyhow!("Invalid config.resilience.requeue_grace_timeout '{raw}'")
+            })?;
+            let ms = u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
+            if !(5_000..=300_000).contains(&ms) {
+                bail!(
+                    "Invalid config.resilience.requeue_grace_timeout '{raw}': must be in 5s..=300s"
+                );
+            }
+            ms
+        }
+        None => 30_000,
+    };
+
+    let functional_retry_policy = match cfg.functional_retry_policy.as_deref() {
+        None => FunctionalRetryPolicy::SafeReplay,
+        Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+            "safe_replay" => FunctionalRetryPolicy::SafeReplay,
+            "fail_fast" => FunctionalRetryPolicy::FailFast,
+            other => bail!(
+                "Invalid config.resilience.functional_retry_policy '{other}': expected 'safe_replay' or 'fail_fast'"
+            ),
+        },
+    };
+
+    let rebalance_on_worker_join = cfg.rebalance_on_worker_join.unwrap_or(true);
+
+    let rebalance_cooldown_ms = match cfg.rebalance_cooldown.as_deref() {
+        Some(raw) => {
+            let d = parse_duration(raw).ok_or_else(|| {
+                anyhow::anyhow!("Invalid config.resilience.rebalance_cooldown '{raw}'")
+            })?;
+            let ms = u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
+            if !(5_000..=120_000).contains(&ms) {
+                bail!(
+                    "Invalid config.resilience.rebalance_cooldown '{raw}': must be in 5s..=120s"
+                );
+            }
+            ms
+        }
+        None => 10_000,
+    };
+
+    let drain_timeout_ms = match cfg.drain_timeout.as_deref() {
+        Some(raw) => {
+            let d = parse_duration(raw).ok_or_else(|| {
+                anyhow::anyhow!("Invalid config.resilience.drain_timeout '{raw}'")
+            })?;
+            let ms = u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
+            if !(1_000..=60_000).contains(&ms) {
+                bail!("Invalid config.resilience.drain_timeout '{raw}': must be in 1s..=60s");
+            }
+            ms
+        }
+        None => 15_000,
+    };
+
+    Ok(CompiledResilienceConfig {
+        failover_enabled,
+        max_shard_reassignments,
+        requeue_grace_timeout_ms,
+        functional_retry_policy,
+        rebalance_on_worker_join,
+        rebalance_cooldown_ms,
+        drain_timeout_ms,
     })
 }
 

@@ -198,6 +198,8 @@ pub struct ClaimShardResponse {
     pub max_stored_traces: u32,
     #[prost(message, repeated, tag = "14")]
     pub data_feeds: Vec<DataFeedManifest>,
+    #[prost(uint32, tag = "15")]
+    pub shard_epoch: u32,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -230,6 +232,10 @@ pub struct MetricBucketProto {
     pub histogram_v2_deflate: Vec<u8>,
     #[prost(string, tag = "14")]
     pub custom_metrics_json: String,
+    #[prost(uint64, tag = "15")]
+    pub bucket_duration_ms: u64,
+    #[prost(uint32, tag = "16")]
+    pub shard_epoch: u32,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -256,6 +262,10 @@ pub struct StepTraceProto {
     pub executed_at_ms: i64,
     #[prost(string, tag = "11")]
     pub result_json: String,
+    #[prost(uint32, tag = "12")]
+    pub shard_epoch: u32,
+    #[prost(string, tag = "13")]
+    pub shard_id: String,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -276,6 +286,8 @@ pub struct ShardLiveStateProto {
     pub failure_groups_json: String,
     #[prost(uint32, tag = "12")]
     pub active_vus: u32,
+    #[prost(uint32, tag = "13")]
+    pub shard_epoch: u32,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -320,6 +332,8 @@ pub struct ShardCommand {
     pub target_active_vus: Option<u32>,
     #[prost(bool, tag = "4")]
     pub graceful_stop: bool,
+    #[prost(bool, tag = "5")]
+    pub drain_requested: bool,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -364,6 +378,8 @@ pub struct CompleteShardRequest {
     pub feed_metrics: Option<WorkerFeedMetricsDelta>,
     #[prost(string, tag = "14")]
     pub failure_groups_json: String,
+    #[prost(uint32, tag = "15")]
+    pub shard_epoch: u32,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -380,6 +396,8 @@ pub struct DeregisterWorkerRequest {
     pub worker_id: String,
     #[prost(bool, tag = "2")]
     pub draining: bool,
+    #[prost(string, repeated, tag = "3")]
+    pub draining_shard_ids: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]

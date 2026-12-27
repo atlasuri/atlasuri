@@ -107,7 +107,33 @@ struct ActiveShardEntry {
     target_vu_tx: Option<tokio::sync::watch::Sender<usize>>,
     active_vu_counter: Arc<std::sync::atomic::AtomicUsize>,
     is_adaptive: bool,
+    adaptive_eval_interval_ms: Option<u64>,
+    last_bucket_drain_at: Arc<Mutex<Instant>>,
+    shard_epoch: u32,
+    drain_timeout_ms: u64,
     live_handle_slot: Arc<Mutex<Option<Arc<crate::metrics::LiveShardHandle>>>>,
+}
+
+fn effective_heartbeat_interval(base: Duration, min_adaptive_eval_ms: Option<u64>) -> Duration {
+    if let Some(eval_ms) = min_adaptive_eval_ms
+        && eval_ms <= 5_000
+    {
+        let sub = Duration::from_millis(eval_ms / 2).max(Duration::from_secs(1));
+        base.min(sub)
+    } else {
+        base
+    }
+}
+
+fn take_bucket_duration_ms(slot: &Arc<Mutex<Instant>>) -> u64 {
+    let now = Instant::now();
+    let prev = {
+        let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+        let old = *guard;
+        *guard = now;
+        old
+    };
+    u64::try_from(now.saturating_duration_since(prev).as_millis().max(1)).unwrap_or(u64::MAX)
 }
 
 /// Failover-capable gRPC client cycling across configured Manager endpoints on transport errors.
@@ -176,7 +202,12 @@ impl FailoverClusterClient {
     }
 
     /// Sends `DeregisterWorker` across configured Manager URLs with a bounded per-attempt timeout.
-    pub async fn deregister_worker(&self, worker_id: &str, draining: bool) -> Result<()> {
+    pub async fn deregister_worker(
+        &self,
+        worker_id: &str,
+        draining: bool,
+        draining_shard_ids: Vec<String>,
+    ) -> Result<()> {
         if self.urls.is_empty() {
             bail!("no manager URLs configured");
         }
@@ -203,6 +234,7 @@ impl FailoverClusterClient {
                 client.deregister_worker(DeregisterWorkerRequest {
                     worker_id: worker_id.to_string(),
                     draining,
+                    draining_shard_ids: draining_shard_ids.clone(),
                 }),
             )
             .await;
@@ -716,13 +748,30 @@ impl WorkerAgent {
         let hb_agent = WorkerAgent::new(self.config.clone());
         let hb_handle = tokio::spawn(async move {
             let mut sys = sysinfo::System::new();
-            let mut ticker = tokio::time::interval(hb_cfg.heartbeat_interval);
-            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut first_tick = true;
 
             loop {
-                tokio::select! {
-                    _ = hb_cancel.cancelled() => break,
-                    _ = ticker.tick() => {
+                if !first_tick {
+                    let min_adaptive_eval_ms = {
+                        let guard = hb_shards.lock().unwrap_or_else(|e| e.into_inner());
+                        guard
+                            .values()
+                            .filter_map(|e| e.adaptive_eval_interval_ms)
+                            .min()
+                    };
+                    let next_interval =
+                        effective_heartbeat_interval(hb_cfg.heartbeat_interval, min_adaptive_eval_ms);
+                    tokio::select! {
+                        _ = hb_cancel.cancelled() => break,
+                        _ = sleep(next_interval) => {}
+                    }
+                } else {
+                    first_tick = false;
+                    if hb_cancel.is_cancelled() {
+                        break;
+                    }
+                }
+                {
                         let (cpu_pct, mem_used_mb, mem_total_mb, mem_pct) = hb_agent.sample_resources(&mut sys);
                         let cur_active_vus = hb_active_vus.load(Ordering::SeqCst);
                         let avail_vus = hb_cfg.max_vus.saturating_sub(cur_active_vus);
@@ -735,10 +784,12 @@ impl WorkerAgent {
                         struct ActiveShardSnapshot {
                             run_id: String,
                             shard_id: String,
+                            shard_epoch: u32,
                             collector: Arc<StepTelemetryCollector>,
                             trace_sink: Arc<BoundedTraceBuffer>,
                             active_vu_counter: Arc<std::sync::atomic::AtomicUsize>,
                             is_adaptive: bool,
+                            last_bucket_drain_at: Arc<Mutex<Instant>>,
                             live_opt: Option<Arc<crate::metrics::LiveShardHandle>>,
                         }
 
@@ -755,10 +806,12 @@ impl WorkerAgent {
                                     ActiveShardSnapshot {
                                         run_id: e.run_id.clone(),
                                         shard_id: e.shard_id.clone(),
+                                        shard_epoch: e.shard_epoch,
                                         collector: Arc::clone(&e.collector),
                                         trace_sink: Arc::clone(&e.trace_sink),
                                         active_vu_counter: Arc::clone(&e.active_vu_counter),
                                         is_adaptive: e.is_adaptive,
+                                        last_bucket_drain_at: Arc::clone(&e.last_bucket_drain_at),
                                         live_opt,
                                     }
                                 })
@@ -784,20 +837,35 @@ impl WorkerAgent {
                         for ActiveShardSnapshot {
                             run_id,
                             shard_id,
+                            shard_epoch,
                             collector,
                             trace_sink,
                             active_vu_counter,
                             is_adaptive,
+                            last_bucket_drain_at,
                             live_opt,
                         } in snapshot
                         {
+                            let bucket_duration_ms = take_bucket_duration_ms(&last_bucket_drain_at);
                             if let Ok(drained) = collector.drain_metric_buckets(&shard_id, &hb_cfg.worker_id) {
                                 for sb in drained {
-                                    metric_buckets.push(to_metric_bucket_proto(&run_id, now_ms, sb));
+                                    metric_buckets.push(to_metric_bucket_proto(
+                                        &run_id,
+                                        now_ms,
+                                        bucket_duration_ms,
+                                        shard_epoch,
+                                        sb,
+                                    ));
                                 }
                             }
                             for (trace_key, sr) in trace_sink.drain_batch(500) {
-                                step_traces.push(to_step_trace_proto(&run_id, trace_key, sr));
+                                step_traces.push(to_step_trace_proto(
+                                    &run_id,
+                                    &shard_id,
+                                    shard_epoch,
+                                    trace_key,
+                                    sr,
+                                ));
                             }
                             if let Some(live) = live_opt {
                                 let art = live.capture_artifact(now_dt);
@@ -822,6 +890,7 @@ impl WorkerAgent {
                                     failure_groups_json: serde_json::to_string(&art.failure_groups)
                                         .unwrap_or_else(|_| "[]".to_string()),
                                     active_vus: shard_active_vus,
+                                    shard_epoch,
                                 });
                             }
                         }
@@ -866,8 +935,8 @@ impl WorkerAgent {
                                                 info!(worker_id = %hb_cfg.worker_id, shard_id = %cmd.shard_id, "cancelling active shard per manager directive");
                                                 entry.cancel_token.cancel();
                                             }
-                                            if cmd.graceful_stop {
-                                                info!(worker_id = %hb_cfg.worker_id, shard_id = %cmd.shard_id, "gracefully stopping adaptive shard per manager directive");
+                                            if cmd.graceful_stop || cmd.drain_requested {
+                                                info!(worker_id = %hb_cfg.worker_id, shard_id = %cmd.shard_id, drain = cmd.drain_requested, "gracefully stopping shard per manager directive");
                                                 entry.graceful_stop.cancel();
                                             }
                                             if let Some(target) = cmd.target_active_vus {
@@ -924,7 +993,6 @@ impl WorkerAgent {
                                 }
                             }
                         }
-                    }
                 }
             }
         });
@@ -1043,7 +1111,19 @@ impl WorkerAgent {
                                 } else {
                                     (false, None, None)
                                 };
+                            let shard_epoch = claim.shard_epoch.max(1);
+                            let drain_timeout_ms = plan
+                                .config
+                                .resilience
+                                .as_ref()
+                                .map_or(15_000, |r| r.drain_timeout_ms);
                             let live_handle_slot = Arc::new(Mutex::new(None));
+                            let adaptive_eval_interval_ms = plan
+                                .config
+                                .adaptive
+                                .as_ref()
+                                .map(|a| a.evaluation_interval_ms);
+                            let last_bucket_drain_at = Arc::new(Mutex::new(Instant::now()));
 
                             active_vus.fetch_add(vu_count, Ordering::SeqCst);
                             {
@@ -1060,6 +1140,10 @@ impl WorkerAgent {
                                         target_vu_tx,
                                         active_vu_counter: Arc::clone(&active_vu_counter),
                                         is_adaptive,
+                                        adaptive_eval_interval_ms,
+                                        last_bucket_drain_at: Arc::clone(&last_bucket_drain_at),
+                                        shard_epoch,
+                                        drain_timeout_ms,
                                         live_handle_slot: Arc::clone(&live_handle_slot),
                                     },
                                 );
@@ -1185,16 +1269,28 @@ impl WorkerAgent {
                                 shard_feed_cache.release_local_feeds(&local_owned_shas).await;
 
                                 let now_ms = Utc::now().timestamp_millis();
+                                let final_bucket_duration_ms =
+                                    take_bucket_duration_ms(&last_bucket_drain_at);
                                 let final_metric_buckets = collector
                                     .drain_metric_buckets(&shard_id, &worker_id_clone)
                                     .unwrap_or_default()
                                     .into_iter()
-                                    .map(|sb| to_metric_bucket_proto(&run_id, now_ms, sb))
+                                    .map(|sb| {
+                                        to_metric_bucket_proto(
+                                            &run_id,
+                                            now_ms,
+                                            final_bucket_duration_ms,
+                                            shard_epoch,
+                                            sb,
+                                        )
+                                    })
                                     .collect();
                                 let final_step_traces = trace_sink
                                     .drain_batch(10_000)
                                     .into_iter()
-                                    .map(|(k, sr)| to_step_trace_proto(&run_id, k, sr))
+                                    .map(|(k, sr)| {
+                                        to_step_trace_proto(&run_id, &shard_id, shard_epoch, k, sr)
+                                    })
                                     .collect();
                                 let feed_metrics = shard_feed_cache.drain_metrics_delta();
                                 if let Some(ref d) = feed_metrics {
@@ -1227,6 +1323,7 @@ impl WorkerAgent {
                                         feed_metrics,
                                         failure_groups_json: serde_json::to_string(&out.failure_groups)
                                             .unwrap_or_else(|_| "[]".to_string()),
+                                        shard_epoch,
                                     },
                                     Err(e) => CompleteShardRequest { skip_reasons:collector.skip_reasons(),
                                         worker_id: worker_id_clone.clone(),
@@ -1243,6 +1340,7 @@ impl WorkerAgent {
                                         feed_metrics,
                                         failure_groups_json: serde_json::to_string(&collector.failure_groups())
                                             .unwrap_or_else(|_| "[]".to_string()),
+                                        shard_epoch,
                                     },
                                 };
 
@@ -1275,9 +1373,21 @@ impl WorkerAgent {
 
         // Graceful SIGTERM / shutdown drain
         draining.store(true, Ordering::SeqCst);
+        let (draining_shard_ids, max_drain_ms) = {
+            let guard = active_shards.lock().unwrap_or_else(|e| e.into_inner());
+            let ids: Vec<String> = guard.keys().cloned().collect();
+            let max_ms = guard
+                .values()
+                .map(|e| e.drain_timeout_ms)
+                .max()
+                .unwrap_or(5_000)
+                .clamp(1_000, 15_000);
+            (ids, max_ms)
+        };
         let draining_req = DeregisterWorkerRequest {
             worker_id: self.config.worker_id.clone(),
             draining: true,
+            draining_shard_ids: draining_shard_ids.clone(),
         };
         let draining_ok = matches!(
             tokio::time::timeout(
@@ -1289,7 +1399,7 @@ impl WorkerAgent {
         );
         if !draining_ok
             && let Err(e) = failover_client
-                .deregister_worker(&self.config.worker_id, true)
+                .deregister_worker(&self.config.worker_id, true, draining_shard_ids)
                 .await
         {
             warn!(
@@ -1302,10 +1412,11 @@ impl WorkerAgent {
         {
             let guard = active_shards.lock().unwrap_or_else(|e| e.into_inner());
             for entry in guard.values() {
+                entry.graceful_stop.cancel();
                 entry.cancel_token.cancel();
             }
         }
-        let drain_deadline = Instant::now() + Duration::from_secs(5);
+        let drain_deadline = Instant::now() + Duration::from_millis(max_drain_ms);
         while Instant::now() < drain_deadline {
             if active_shards
                 .lock()
@@ -1332,6 +1443,7 @@ impl WorkerAgent {
         let offline_req = DeregisterWorkerRequest {
             worker_id: self.config.worker_id.clone(),
             draining: false,
+            draining_shard_ids: Vec::new(),
         };
         let offline_ok = matches!(
             tokio::time::timeout(
@@ -1343,7 +1455,7 @@ impl WorkerAgent {
         );
         if !offline_ok {
             if let Err(e) = failover_client
-                .deregister_worker(&self.config.worker_id, false)
+                .deregister_worker(&self.config.worker_id, false, Vec::new())
                 .await
             {
                 warn!(
@@ -1460,6 +1572,7 @@ async fn complete_shard_failure(
             final_step_traces: Vec::new(),
             feed_metrics: None,
             failure_groups_json: "[]".to_string(),
+            shard_epoch: 0,
         })
         .await;
     Ok(())
@@ -1468,6 +1581,8 @@ async fn complete_shard_failure(
 fn to_metric_bucket_proto(
     run_id: &str,
     bucket_start_ms: i64,
+    bucket_duration_ms: u64,
+    shard_epoch: u32,
     b: crate::metrics::SerializedMetricBucket,
 ) -> MetricBucketProto {
     MetricBucketProto {
@@ -1486,10 +1601,18 @@ fn to_metric_bucket_proto(
         histogram_v2_deflate: b.histogram_v2_deflate,
         custom_metrics_json: serde_json::to_string(&b.custom_metrics)
             .unwrap_or_else(|_| "[]".to_string()),
+        bucket_duration_ms,
+        shard_epoch,
     }
 }
 
-fn to_step_trace_proto(run_id: &str, trace_key: String, sr: StepResult) -> StepTraceProto {
+fn to_step_trace_proto(
+    run_id: &str,
+    shard_id: &str,
+    shard_epoch: u32,
+    trace_key: String,
+    sr: StepResult,
+) -> StepTraceProto {
     let status = match &sr.status {
         StepStatus::Skipped(reason) => format!("Skipped:{reason}"),
         StepStatus::Success => "Success".to_string(),
@@ -1508,6 +1631,8 @@ fn to_step_trace_proto(run_id: &str, trace_key: String, sr: StepResult) -> StepT
         latency_ms: sr.latency_ms,
         executed_at_ms: sr.executed_at.timestamp_millis(),
         result_json,
+        shard_epoch,
+        shard_id: shard_id.to_string(),
     }
 }
 
@@ -1537,5 +1662,37 @@ fn sanitize_pct(v: f64) -> f64 {
         v.clamp(0.0, 100.0)
     } else {
         0.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effective_heartbeat_interval_sub_samples_adaptive_shards() {
+        let base_5s = Duration::from_secs(5);
+        assert_eq!(effective_heartbeat_interval(base_5s, None), base_5s);
+        assert_eq!(
+            effective_heartbeat_interval(base_5s, Some(5_000)),
+            Duration::from_millis(2_500)
+        );
+        assert_eq!(
+            effective_heartbeat_interval(base_5s, Some(4_000)),
+            Duration::from_millis(2_000)
+        );
+        // Floor at 1s even for sub-2s adaptive evaluation intervals
+        assert_eq!(
+            effective_heartbeat_interval(base_5s, Some(1_000)),
+            Duration::from_secs(1)
+        );
+        // Never slows down a shorter base heartbeat (e.g., integration tests)
+        let base_350 = Duration::from_millis(350);
+        assert_eq!(
+            effective_heartbeat_interval(base_350, Some(5_000)),
+            base_350
+        );
+        // Leaves base untouched when eval interval > 5s
+        assert_eq!(effective_heartbeat_interval(base_5s, Some(10_000)), base_5s);
     }
 }

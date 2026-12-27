@@ -818,6 +818,7 @@ fn aggregate_suite_summaries(suite_run: &SuiteRunRecord, members: &[RunSummary])
         progress: None,
         circuit_breaker: None,
         adaptive_load: None,
+        rebalance: None,
     }
 }
 

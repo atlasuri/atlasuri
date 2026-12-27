@@ -198,6 +198,10 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adaptive: Option<AdaptiveConfig>,
 
+    /// Optional distributed worker failover and elastic rebalancing configuration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resilience: Option<ResilienceConfig>,
+
     /// Maximum allowed time for the entire scenario (§3.3). Default: "1m".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout: Option<String>,
@@ -320,6 +324,38 @@ pub struct CircuitBreakerConfig {
     /// Optional consecutive system failures across the run that trips immediately (default: 5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consecutive_failures: Option<usize>,
+}
+
+/// Distributed worker failover and elastic rebalancing settings under `config.resilience`.
+#[derive(Debug, Deserialize, Serialize, Clone, Default, PartialEq, Eq)]
+pub struct ResilienceConfig {
+    /// Reassign shards on worker crash or graceful drain (default: `true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failover_enabled: Option<bool>,
+
+    /// Maximum infrastructure failovers per shard before failing the run (`0..=5`, default: `2`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_shard_reassignments: Option<u32>,
+
+    /// Maximum wait when zero healthy workers remain (`5s..=300s`, default: `30s`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requeue_grace_timeout: Option<String>,
+
+    /// Functional test failover policy: `"safe_replay"` (default) or `"fail_fast"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub functional_retry_policy: Option<String>,
+
+    /// Dynamically attach elastic shards when new workers join adaptive/duration runs (default: `true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rebalance_on_worker_join: Option<bool>,
+
+    /// Minimum interval between elastic rebalances (`5s..=120s`, default: `10s`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rebalance_cooldown: Option<String>,
+
+    /// Max wait for in-flight iterations during worker `SIGTERM` drain (`1s..=60s`, default: `15s`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drain_timeout: Option<String>,
 }
 
 /// Closed-loop adaptive load configuration (`config.adaptive`, §3.2).

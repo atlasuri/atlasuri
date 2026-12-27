@@ -1459,6 +1459,8 @@ impl SqlStoreInner {
             latency_ms: u64::try_from(fields.latency_ms).unwrap_or(0),
             executed_at: fields.executed_at,
             result_json: value.to_string(),
+            shard_id: String::new(),
+            shard_epoch: 1,
         };
         self.insert_step_trace_impl(&trace).await
     }
@@ -2163,7 +2165,9 @@ impl SqlStoreInner {
                     r#"
                     SELECT shard_id, run_id, shard_index, total_shards, vu_start, vu_end,
                            status, target_worker_id, worker_id, manager_id, lease_expires_at,
-                           error_message, created_at, started_at, completed_at, updated_at
+                           error_message, created_at, started_at, completed_at, updated_at,
+                           shard_epoch, reassignment_count, reassigned_from_worker_id,
+                           requeue_deadline_at, is_elastic
                     FROM run_shards WHERE run_id = ?1 ORDER BY shard_index ASC
                     "#,
                 )
@@ -2177,7 +2181,9 @@ impl SqlStoreInner {
                     r#"
                     SELECT shard_id, run_id, shard_index, total_shards, vu_start, vu_end,
                            status, target_worker_id, worker_id, manager_id, lease_expires_at,
-                           error_message, created_at, started_at, completed_at, updated_at
+                           error_message, created_at, started_at, completed_at, updated_at,
+                           shard_epoch, reassignment_count, reassigned_from_worker_id,
+                           requeue_deadline_at, is_elastic
                     FROM run_shards WHERE run_id = $1 ORDER BY shard_index ASC
                     "#,
                 )
@@ -2196,7 +2202,9 @@ impl SqlStoreInner {
                     r#"
                     SELECT shard_id, run_id, shard_index, total_shards, vu_start, vu_end,
                            status, target_worker_id, worker_id, manager_id, lease_expires_at,
-                           error_message, created_at, started_at, completed_at, updated_at
+                           error_message, created_at, started_at, completed_at, updated_at,
+                           shard_epoch, reassignment_count, reassigned_from_worker_id,
+                           requeue_deadline_at, is_elastic
                     FROM run_shards
                     WHERE status IN ('Queued', 'Claimed', 'Running')
                     ORDER BY created_at ASC, shard_index ASC
@@ -2211,7 +2219,9 @@ impl SqlStoreInner {
                     r#"
                     SELECT shard_id, run_id, shard_index, total_shards, vu_start, vu_end,
                            status, target_worker_id, worker_id, manager_id, lease_expires_at,
-                           error_message, created_at, started_at, completed_at, updated_at
+                           error_message, created_at, started_at, completed_at, updated_at,
+                           shard_epoch, reassignment_count, reassigned_from_worker_id,
+                           requeue_deadline_at, is_elastic
                     FROM run_shards
                     WHERE status IN ('Queued', 'Claimed', 'Running')
                     ORDER BY created_at ASC, shard_index ASC
@@ -2438,12 +2448,15 @@ impl SqlStoreInner {
                             worker_id = ?1,
                             manager_id = ?2,
                             lease_expires_at = ?3,
+                            requeue_deadline_at = NULL,
                             started_at = COALESCE(started_at, ?4),
                             updated_at = ?5
                         WHERE shard_id = ?6
                         RETURNING shard_id, run_id, shard_index, total_shards, vu_start, vu_end,
                                   status, target_worker_id, worker_id, manager_id, lease_expires_at,
-                                  error_message, created_at, started_at, completed_at, updated_at
+                                  error_message, created_at, started_at, completed_at, updated_at,
+                                  shard_epoch, reassignment_count, reassigned_from_worker_id,
+                                  requeue_deadline_at, is_elastic
                         "#,
                     )
                     .bind(worker_id)
@@ -2519,12 +2532,15 @@ impl SqlStoreInner {
                         worker_id = $1,
                         manager_id = $2,
                         lease_expires_at = $3,
+                        requeue_deadline_at = NULL,
                         started_at = COALESCE(started_at, $4),
                         updated_at = $5
                     WHERE shard_id = $6
                     RETURNING shard_id, run_id, shard_index, total_shards, vu_start, vu_end,
                               status, target_worker_id, worker_id, manager_id, lease_expires_at,
-                              error_message, created_at, started_at, completed_at, updated_at
+                              error_message, created_at, started_at, completed_at, updated_at,
+                              shard_epoch, reassignment_count, reassigned_from_worker_id,
+                              requeue_deadline_at, is_elastic
                     "#,
                 )
                 .bind(worker_id)
@@ -2673,6 +2689,19 @@ impl SqlStoreInner {
         error_message: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<Option<RunShardRecord>> {
+        self.complete_shard_fenced_impl(shard_id, worker_id, 0, status, error_message, now)
+            .await
+    }
+
+    async fn complete_shard_fenced_impl(
+        &self,
+        shard_id: &str,
+        worker_id: &str,
+        shard_epoch: u32,
+        status: &str,
+        error_message: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<Option<RunShardRecord>> {
         match &self.backend {
             SqlBackend::Sqlite(pool) => {
                 let row = sqlx::query(
@@ -2682,11 +2711,15 @@ impl SqlStoreInner {
                         error_message = ?2,
                         completed_at = COALESCE(completed_at, ?3),
                         updated_at = ?4,
-                        lease_expires_at = NULL
+                        lease_expires_at = NULL,
+                        requeue_deadline_at = NULL
                     WHERE shard_id = ?5 AND worker_id = ?6
+                      AND (?7 = 0 OR shard_epoch = ?7)
                     RETURNING shard_id, run_id, shard_index, total_shards, vu_start, vu_end,
                               status, target_worker_id, worker_id, manager_id, lease_expires_at,
-                              error_message, created_at, started_at, completed_at, updated_at
+                              error_message, created_at, started_at, completed_at, updated_at,
+                              shard_epoch, reassignment_count, reassigned_from_worker_id,
+                              requeue_deadline_at, is_elastic
                     "#,
                 )
                 .bind(status)
@@ -2695,6 +2728,7 @@ impl SqlStoreInner {
                 .bind(fmt_ts(now))
                 .bind(shard_id)
                 .bind(worker_id)
+                .bind(i64::from(shard_epoch))
                 .fetch_optional(pool)
                 .await?;
                 row.as_ref().map(shard_from_sqlite_row).transpose()
@@ -2707,11 +2741,15 @@ impl SqlStoreInner {
                         error_message = $2,
                         completed_at = COALESCE(completed_at, $3),
                         updated_at = $4,
-                        lease_expires_at = NULL
+                        lease_expires_at = NULL,
+                        requeue_deadline_at = NULL
                     WHERE shard_id = $5 AND worker_id = $6
+                      AND ($7 = 0 OR shard_epoch = $7)
                     RETURNING shard_id, run_id, shard_index, total_shards, vu_start, vu_end,
                               status, target_worker_id, worker_id, manager_id, lease_expires_at,
-                              error_message, created_at, started_at, completed_at, updated_at
+                              error_message, created_at, started_at, completed_at, updated_at,
+                              shard_epoch, reassignment_count, reassigned_from_worker_id,
+                              requeue_deadline_at, is_elastic
                     "#,
                 )
                 .bind(status)
@@ -2720,9 +2758,309 @@ impl SqlStoreInner {
                 .bind(now)
                 .bind(shard_id)
                 .bind(worker_id)
+                .bind(i32::try_from(shard_epoch).unwrap_or(0))
                 .fetch_optional(pool)
                 .await?;
                 Ok(row.as_ref().map(shard_from_postgres_row))
+            }
+        }
+    }
+
+    async fn get_shard_impl(&self, shard_id: &str) -> Result<Option<RunShardRecord>> {
+        match &self.backend {
+            SqlBackend::Sqlite(pool) => {
+                let row = sqlx::query(
+                    r#"
+                    SELECT shard_id, run_id, shard_index, total_shards, vu_start, vu_end,
+                           status, target_worker_id, worker_id, manager_id, lease_expires_at,
+                           error_message, created_at, started_at, completed_at, updated_at,
+                           shard_epoch, reassignment_count, reassigned_from_worker_id,
+                           requeue_deadline_at, is_elastic
+                    FROM run_shards WHERE shard_id = ?1
+                    "#,
+                )
+                .bind(shard_id)
+                .fetch_optional(pool)
+                .await?;
+                row.as_ref().map(shard_from_sqlite_row).transpose()
+            }
+            SqlBackend::Postgres(pool) => {
+                let row = sqlx::query(
+                    r#"
+                    SELECT shard_id, run_id, shard_index, total_shards, vu_start, vu_end,
+                           status, target_worker_id, worker_id, manager_id, lease_expires_at,
+                           error_message, created_at, started_at, completed_at, updated_at,
+                           shard_epoch, reassignment_count, reassigned_from_worker_id,
+                           requeue_deadline_at, is_elastic
+                    FROM run_shards WHERE shard_id = $1
+                    "#,
+                )
+                .bind(shard_id)
+                .fetch_optional(pool)
+                .await?;
+                Ok(row.as_ref().map(shard_from_postgres_row))
+            }
+        }
+    }
+
+    async fn list_expired_running_shards_impl(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<RunShardRecord>> {
+        match &self.backend {
+            SqlBackend::Sqlite(pool) => {
+                let rows = sqlx::query(
+                    r#"
+                    SELECT shard_id, run_id, shard_index, total_shards, vu_start, vu_end,
+                           status, target_worker_id, worker_id, manager_id, lease_expires_at,
+                           error_message, created_at, started_at, completed_at, updated_at,
+                           shard_epoch, reassignment_count, reassigned_from_worker_id,
+                           requeue_deadline_at, is_elastic
+                    FROM run_shards
+                    WHERE status IN ('Claimed', 'Running')
+                      AND lease_expires_at IS NOT NULL
+                      AND lease_expires_at < ?1
+                    "#,
+                )
+                .bind(fmt_ts(now))
+                .fetch_all(pool)
+                .await?;
+                rows.iter().map(shard_from_sqlite_row).collect()
+            }
+            SqlBackend::Postgres(pool) => {
+                let rows = sqlx::query(
+                    r#"
+                    SELECT shard_id, run_id, shard_index, total_shards, vu_start, vu_end,
+                           status, target_worker_id, worker_id, manager_id, lease_expires_at,
+                           error_message, created_at, started_at, completed_at, updated_at,
+                           shard_epoch, reassignment_count, reassigned_from_worker_id,
+                           requeue_deadline_at, is_elastic
+                    FROM run_shards
+                    WHERE status IN ('Claimed', 'Running')
+                      AND lease_expires_at IS NOT NULL
+                      AND lease_expires_at < $1
+                    "#,
+                )
+                .bind(now)
+                .fetch_all(pool)
+                .await?;
+                Ok(rows.iter().map(shard_from_postgres_row).collect())
+            }
+        }
+    }
+
+    async fn list_overdue_requeued_shards_impl(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<RunShardRecord>> {
+        match &self.backend {
+            SqlBackend::Sqlite(pool) => {
+                let rows = sqlx::query(
+                    r#"
+                    SELECT shard_id, run_id, shard_index, total_shards, vu_start, vu_end,
+                           status, target_worker_id, worker_id, manager_id, lease_expires_at,
+                           error_message, created_at, started_at, completed_at, updated_at,
+                           shard_epoch, reassignment_count, reassigned_from_worker_id,
+                           requeue_deadline_at, is_elastic
+                    FROM run_shards
+                    WHERE status = 'Queued'
+                      AND requeue_deadline_at IS NOT NULL
+                      AND requeue_deadline_at <= ?1
+                    "#,
+                )
+                .bind(fmt_ts(now))
+                .fetch_all(pool)
+                .await?;
+                rows.iter().map(shard_from_sqlite_row).collect()
+            }
+            SqlBackend::Postgres(pool) => {
+                let rows = sqlx::query(
+                    r#"
+                    SELECT shard_id, run_id, shard_index, total_shards, vu_start, vu_end,
+                           status, target_worker_id, worker_id, manager_id, lease_expires_at,
+                           error_message, created_at, started_at, completed_at, updated_at,
+                           shard_epoch, reassignment_count, reassigned_from_worker_id,
+                           requeue_deadline_at, is_elastic
+                    FROM run_shards
+                    WHERE status = 'Queued'
+                      AND requeue_deadline_at IS NOT NULL
+                      AND requeue_deadline_at <= $1
+                    "#,
+                )
+                .bind(now)
+                .fetch_all(pool)
+                .await?;
+                Ok(rows.iter().map(shard_from_postgres_row).collect())
+            }
+        }
+    }
+
+    async fn requeue_shard_for_failover_impl(
+        &self,
+        shard_id: &str,
+        from_worker_id: Option<&str>,
+        requeue_deadline_at: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) -> Result<Option<RunShardRecord>> {
+        match &self.backend {
+            SqlBackend::Sqlite(pool) => {
+                let row = sqlx::query(
+                    r#"
+                    UPDATE run_shards
+                    SET status = 'Queued',
+                        worker_id = NULL,
+                        target_worker_id = NULL,
+                        manager_id = NULL,
+                        lease_expires_at = NULL,
+                        shard_epoch = shard_epoch + 1,
+                        reassignment_count = reassignment_count + 1,
+                        reassigned_from_worker_id = COALESCE(?1, worker_id),
+                        requeue_deadline_at = ?2,
+                        updated_at = ?3
+                    WHERE shard_id = ?4
+                      AND status IN ('Claimed', 'Running', 'Queued')
+                    RETURNING shard_id, run_id, shard_index, total_shards, vu_start, vu_end,
+                              status, target_worker_id, worker_id, manager_id, lease_expires_at,
+                              error_message, created_at, started_at, completed_at, updated_at,
+                              shard_epoch, reassignment_count, reassigned_from_worker_id,
+                              requeue_deadline_at, is_elastic
+                    "#,
+                )
+                .bind(from_worker_id)
+                .bind(requeue_deadline_at.map(fmt_ts))
+                .bind(fmt_ts(now))
+                .bind(shard_id)
+                .fetch_optional(pool)
+                .await?;
+                row.as_ref().map(shard_from_sqlite_row).transpose()
+            }
+            SqlBackend::Postgres(pool) => {
+                let row = sqlx::query(
+                    r#"
+                    UPDATE run_shards
+                    SET status = 'Queued',
+                        worker_id = NULL,
+                        target_worker_id = NULL,
+                        manager_id = NULL,
+                        lease_expires_at = NULL,
+                        shard_epoch = shard_epoch + 1,
+                        reassignment_count = reassignment_count + 1,
+                        reassigned_from_worker_id = COALESCE($1, worker_id),
+                        requeue_deadline_at = $2,
+                        updated_at = $3
+                    WHERE shard_id = $4
+                      AND status IN ('Claimed', 'Running', 'Queued')
+                    RETURNING shard_id, run_id, shard_index, total_shards, vu_start, vu_end,
+                              status, target_worker_id, worker_id, manager_id, lease_expires_at,
+                              error_message, created_at, started_at, completed_at, updated_at,
+                              shard_epoch, reassignment_count, reassigned_from_worker_id,
+                              requeue_deadline_at, is_elastic
+                    "#,
+                )
+                .bind(from_worker_id)
+                .bind(requeue_deadline_at)
+                .bind(now)
+                .bind(shard_id)
+                .fetch_optional(pool)
+                .await?;
+                Ok(row.as_ref().map(shard_from_postgres_row))
+            }
+        }
+    }
+
+    async fn fail_shard_impl(
+        &self,
+        shard_id: &str,
+        error_message: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<RunShardRecord>> {
+        match &self.backend {
+            SqlBackend::Sqlite(pool) => {
+                let row = sqlx::query(
+                    r#"
+                    UPDATE run_shards
+                    SET status = 'Failed',
+                        error_message = ?1,
+                        completed_at = COALESCE(completed_at, ?2),
+                        updated_at = ?3,
+                        lease_expires_at = NULL,
+                        requeue_deadline_at = NULL
+                    WHERE shard_id = ?4
+                      AND status IN ('Queued', 'Claimed', 'Running')
+                    RETURNING shard_id, run_id, shard_index, total_shards, vu_start, vu_end,
+                              status, target_worker_id, worker_id, manager_id, lease_expires_at,
+                              error_message, created_at, started_at, completed_at, updated_at,
+                              shard_epoch, reassignment_count, reassigned_from_worker_id,
+                              requeue_deadline_at, is_elastic
+                    "#,
+                )
+                .bind(error_message)
+                .bind(fmt_ts(now))
+                .bind(fmt_ts(now))
+                .bind(shard_id)
+                .fetch_optional(pool)
+                .await?;
+                row.as_ref().map(shard_from_sqlite_row).transpose()
+            }
+            SqlBackend::Postgres(pool) => {
+                let row = sqlx::query(
+                    r#"
+                    UPDATE run_shards
+                    SET status = 'Failed',
+                        error_message = $1,
+                        completed_at = COALESCE(completed_at, $2),
+                        updated_at = $3,
+                        lease_expires_at = NULL,
+                        requeue_deadline_at = NULL
+                    WHERE shard_id = $4
+                      AND status IN ('Queued', 'Claimed', 'Running')
+                    RETURNING shard_id, run_id, shard_index, total_shards, vu_start, vu_end,
+                              status, target_worker_id, worker_id, manager_id, lease_expires_at,
+                              error_message, created_at, started_at, completed_at, updated_at,
+                              shard_epoch, reassignment_count, reassigned_from_worker_id,
+                              requeue_deadline_at, is_elastic
+                    "#,
+                )
+                .bind(error_message)
+                .bind(now)
+                .bind(now)
+                .bind(shard_id)
+                .fetch_optional(pool)
+                .await?;
+                Ok(row.as_ref().map(shard_from_postgres_row))
+            }
+        }
+    }
+
+    async fn list_running_distributed_runs_impl(&self) -> Result<Vec<String>> {
+        match &self.backend {
+            SqlBackend::Sqlite(pool) => {
+                let rows = sqlx::query(
+                    r#"
+                    SELECT DISTINCT s.run_id
+                    FROM run_shards s
+                    JOIN runs r ON r.run_id = s.run_id
+                    WHERE r.state = 'Running'
+                      AND s.status IN ('Claimed', 'Running')
+                    "#,
+                )
+                .fetch_all(pool)
+                .await?;
+                Ok(rows.into_iter().map(|r| r.get("run_id")).collect())
+            }
+            SqlBackend::Postgres(pool) => {
+                let rows = sqlx::query(
+                    r#"
+                    SELECT DISTINCT s.run_id
+                    FROM run_shards s
+                    JOIN runs r ON r.run_id = s.run_id
+                    WHERE r.state = 'Running'
+                      AND s.status IN ('Claimed', 'Running')
+                    "#,
+                )
+                .fetch_all(pool)
+                .await?;
+                Ok(rows.into_iter().map(|r| r.get("run_id")).collect())
             }
         }
     }
@@ -2737,13 +3075,16 @@ impl SqlStoreInner {
                         error_message = 'Shard lease expired (worker lost)',
                         completed_at = ?1,
                         updated_at = ?2,
-                        lease_expires_at = NULL
+                        lease_expires_at = NULL,
+                        requeue_deadline_at = NULL
                     WHERE status IN ('Claimed', 'Running')
                       AND lease_expires_at IS NOT NULL
                       AND lease_expires_at < ?3
                     RETURNING shard_id, run_id, shard_index, total_shards, vu_start, vu_end,
                               status, target_worker_id, worker_id, manager_id, lease_expires_at,
-                              error_message, created_at, started_at, completed_at, updated_at
+                              error_message, created_at, started_at, completed_at, updated_at,
+                              shard_epoch, reassignment_count, reassigned_from_worker_id,
+                              requeue_deadline_at, is_elastic
                     "#,
                 )
                 .bind(fmt_ts(now))
@@ -2761,13 +3102,16 @@ impl SqlStoreInner {
                         error_message = 'Shard lease expired (worker lost)',
                         completed_at = $1,
                         updated_at = $2,
-                        lease_expires_at = NULL
+                        lease_expires_at = NULL,
+                        requeue_deadline_at = NULL
                     WHERE status IN ('Claimed', 'Running')
                       AND lease_expires_at IS NOT NULL
                       AND lease_expires_at < $3
                     RETURNING shard_id, run_id, shard_index, total_shards, vu_start, vu_end,
                               status, target_worker_id, worker_id, manager_id, lease_expires_at,
-                              error_message, created_at, started_at, completed_at, updated_at
+                              error_message, created_at, started_at, completed_at, updated_at,
+                              shard_epoch, reassignment_count, reassigned_from_worker_id,
+                              requeue_deadline_at, is_elastic
                     "#,
                 )
                 .bind(now)
@@ -2998,9 +3342,10 @@ impl SqlStoreInner {
                     INSERT INTO run_metric_buckets (
                         run_id, shard_id, worker_id, bucket_start, step_name, protocol,
                         passed_count, failed_count, unrecovered_failures, min_latency_ms,
-                        max_latency_ms, sum_latency_ms, histogram_bytes, custom_metrics_json, vu_stats_json
+                        max_latency_ms, sum_latency_ms, histogram_bytes, custom_metrics_json,
+                        vu_stats_json, shard_epoch
                     )
-                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
                     "#,
                 )
                 .bind(&b.run_id)
@@ -3018,6 +3363,7 @@ impl SqlStoreInner {
                 .bind(&b.histogram_bytes)
                 .bind(&b.custom_metrics_json)
                 .bind(&b.vu_stats_json)
+                .bind(i64::from(b.shard_epoch.max(1)))
                 .execute(pool)
                 .await?;
             }
@@ -3027,9 +3373,10 @@ impl SqlStoreInner {
                     INSERT INTO run_metric_buckets (
                         run_id, shard_id, worker_id, bucket_start, step_name, protocol,
                         passed_count, failed_count, unrecovered_failures, min_latency_ms,
-                        max_latency_ms, sum_latency_ms, histogram_bytes, custom_metrics_json, vu_stats_json
+                        max_latency_ms, sum_latency_ms, histogram_bytes, custom_metrics_json,
+                        vu_stats_json, shard_epoch
                     )
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
                     "#,
                 )
                 .bind(&b.run_id)
@@ -3047,6 +3394,7 @@ impl SqlStoreInner {
                 .bind(&b.histogram_bytes)
                 .bind(&b.custom_metrics_json)
                 .bind(&b.vu_stats_json)
+                .bind(i32::try_from(b.shard_epoch.max(1)).unwrap_or(1))
                 .execute(pool)
                 .await?;
             }
@@ -3061,7 +3409,8 @@ impl SqlStoreInner {
                     r#"
                     SELECT run_id, shard_id, worker_id, bucket_start, step_name, protocol,
                            passed_count, failed_count, unrecovered_failures, min_latency_ms,
-                           max_latency_ms, sum_latency_ms, histogram_bytes, custom_metrics_json, vu_stats_json
+                           max_latency_ms, sum_latency_ms, histogram_bytes, custom_metrics_json,
+                           vu_stats_json, shard_epoch
                     FROM run_metric_buckets WHERE run_id = ?1 ORDER BY bucket_start ASC, id ASC
                     "#,
                 )
@@ -3092,6 +3441,7 @@ impl SqlStoreInner {
                         histogram_bytes: r.get("histogram_bytes"),
                         custom_metrics_json: r.get("custom_metrics_json"),
                         vu_stats_json: r.get("vu_stats_json"),
+                        shard_epoch: u32::try_from(r.get::<i64, _>("shard_epoch")).unwrap_or(1),
                     });
                 }
                 Ok(out)
@@ -3101,7 +3451,8 @@ impl SqlStoreInner {
                     r#"
                     SELECT run_id, shard_id, worker_id, bucket_start, step_name, protocol,
                            passed_count, failed_count, unrecovered_failures, min_latency_ms,
-                           max_latency_ms, sum_latency_ms, histogram_bytes, custom_metrics_json, vu_stats_json
+                           max_latency_ms, sum_latency_ms, histogram_bytes, custom_metrics_json,
+                           vu_stats_json, shard_epoch
                     FROM run_metric_buckets WHERE run_id = $1 ORDER BY bucket_start ASC, id ASC
                     "#,
                 )
@@ -3132,6 +3483,7 @@ impl SqlStoreInner {
                         histogram_bytes: r.get("histogram_bytes"),
                         custom_metrics_json: r.get("custom_metrics_json"),
                         vu_stats_json: r.get("vu_stats_json"),
+                        shard_epoch: u32::try_from(r.get::<i32, _>("shard_epoch")).unwrap_or(1),
                     })
                     .collect())
             }
@@ -3145,9 +3497,10 @@ impl SqlStoreInner {
                     r#"
                     INSERT INTO step_traces (
                         run_id, trace_key, vu_id, iteration, task_id, step_name,
-                        retry_attempt, status, latency_ms, executed_at, result_json
+                        retry_attempt, status, latency_ms, executed_at, result_json,
+                        shard_id, shard_epoch
                     )
-                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                     ON CONFLICT (run_id, trace_key) DO UPDATE SET
                         vu_id = excluded.vu_id,
                         iteration = excluded.iteration,
@@ -3157,7 +3510,10 @@ impl SqlStoreInner {
                         status = excluded.status,
                         latency_ms = excluded.latency_ms,
                         executed_at = excluded.executed_at,
-                        result_json = excluded.result_json
+                        result_json = excluded.result_json,
+                        shard_id = excluded.shard_id,
+                        shard_epoch = excluded.shard_epoch
+                    WHERE excluded.shard_epoch >= step_traces.shard_epoch
                     "#,
                 )
                 .bind(&t.run_id)
@@ -3171,6 +3527,8 @@ impl SqlStoreInner {
                 .bind(i64::try_from(t.latency_ms).unwrap_or(i64::MAX))
                 .bind(fmt_ts(t.executed_at))
                 .bind(&t.result_json)
+                .bind(&t.shard_id)
+                .bind(i64::from(t.shard_epoch.max(1)))
                 .execute(pool)
                 .await?;
             }
@@ -3179,9 +3537,10 @@ impl SqlStoreInner {
                     r#"
                     INSERT INTO step_traces (
                         run_id, trace_key, vu_id, iteration, task_id, step_name,
-                        retry_attempt, status, latency_ms, executed_at, result_json
+                        retry_attempt, status, latency_ms, executed_at, result_json,
+                        shard_id, shard_epoch
                     )
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
                     ON CONFLICT (run_id, trace_key) DO UPDATE SET
                         vu_id = EXCLUDED.vu_id,
                         iteration = EXCLUDED.iteration,
@@ -3191,7 +3550,10 @@ impl SqlStoreInner {
                         status = EXCLUDED.status,
                         latency_ms = EXCLUDED.latency_ms,
                         executed_at = EXCLUDED.executed_at,
-                        result_json = EXCLUDED.result_json
+                        result_json = EXCLUDED.result_json,
+                        shard_id = EXCLUDED.shard_id,
+                        shard_epoch = EXCLUDED.shard_epoch
+                    WHERE EXCLUDED.shard_epoch >= step_traces.shard_epoch
                     "#,
                 )
                 .bind(&t.run_id)
@@ -3205,6 +3567,8 @@ impl SqlStoreInner {
                 .bind(i64::try_from(t.latency_ms).unwrap_or(i64::MAX))
                 .bind(t.executed_at)
                 .bind(&t.result_json)
+                .bind(&t.shard_id)
+                .bind(i32::try_from(t.shard_epoch.max(1)).unwrap_or(1))
                 .execute(pool)
                 .await?;
             }
@@ -3218,7 +3582,8 @@ impl SqlStoreInner {
                 let rows = sqlx::query(
                     r#"
                     SELECT run_id, trace_key, vu_id, iteration, task_id, step_name,
-                           retry_attempt, status, latency_ms, executed_at, result_json
+                           retry_attempt, status, latency_ms, executed_at, result_json,
+                           shard_id, shard_epoch
                     FROM step_traces WHERE run_id = ?1 ORDER BY id ASC
                     "#,
                 )
@@ -3239,6 +3604,8 @@ impl SqlStoreInner {
                         latency_ms: u64::try_from(r.get::<i64, _>("latency_ms")).unwrap_or(0),
                         executed_at: parse_ts(&r.get::<String, _>("executed_at"))?,
                         result_json: r.get("result_json"),
+                        shard_id: r.get("shard_id"),
+                        shard_epoch: u32::try_from(r.get::<i64, _>("shard_epoch")).unwrap_or(1),
                     });
                 }
                 Ok(out)
@@ -3247,7 +3614,8 @@ impl SqlStoreInner {
                 let rows = sqlx::query(
                     r#"
                     SELECT run_id, trace_key, vu_id, iteration, task_id, step_name,
-                           retry_attempt, status, latency_ms, executed_at, result_json
+                           retry_attempt, status, latency_ms, executed_at, result_json,
+                           shard_id, shard_epoch
                     FROM step_traces WHERE run_id = $1 ORDER BY id ASC
                     "#,
                 )
@@ -3268,6 +3636,8 @@ impl SqlStoreInner {
                         latency_ms: u64::try_from(r.get::<i64, _>("latency_ms")).unwrap_or(0),
                         executed_at: r.get("executed_at"),
                         result_json: r.get("result_json"),
+                        shard_id: r.get("shard_id"),
+                        shard_epoch: u32::try_from(r.get::<i32, _>("shard_epoch")).unwrap_or(1),
                     })
                     .collect())
             }
@@ -4917,6 +5287,94 @@ impl ControlPlaneStore for SqlStore {
         .await
     }
 
+    async fn complete_shard_fenced(
+        &self,
+        shard_id: &str,
+        worker_id: &str,
+        shard_epoch: u32,
+        status: &str,
+        error_message: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<Option<RunShardRecord>> {
+        let inner = Arc::clone(&self.inner);
+        let shard_id = shard_id.to_string();
+        let worker_id = worker_id.to_string();
+        let status = status.to_string();
+        let error_message = error_message.map(str::to_string);
+        run_async(async move {
+            inner
+                .complete_shard_fenced_impl(
+                    &shard_id,
+                    &worker_id,
+                    shard_epoch,
+                    &status,
+                    error_message.as_deref(),
+                    now,
+                )
+                .await
+        })
+        .await
+    }
+
+    async fn get_shard(&self, shard_id: &str) -> Result<Option<RunShardRecord>> {
+        let inner = Arc::clone(&self.inner);
+        let shard_id = shard_id.to_string();
+        run_async(async move { inner.get_shard_impl(&shard_id).await }).await
+    }
+
+    async fn list_expired_running_shards(&self, now: DateTime<Utc>) -> Result<Vec<RunShardRecord>> {
+        let inner = Arc::clone(&self.inner);
+        run_async(async move { inner.list_expired_running_shards_impl(now).await }).await
+    }
+
+    async fn list_overdue_requeued_shards(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<RunShardRecord>> {
+        let inner = Arc::clone(&self.inner);
+        run_async(async move { inner.list_overdue_requeued_shards_impl(now).await }).await
+    }
+
+    async fn requeue_shard_for_failover(
+        &self,
+        shard_id: &str,
+        from_worker_id: Option<&str>,
+        requeue_deadline_at: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) -> Result<Option<RunShardRecord>> {
+        let inner = Arc::clone(&self.inner);
+        let shard_id = shard_id.to_string();
+        let from_worker_id = from_worker_id.map(str::to_string);
+        run_async(async move {
+            inner
+                .requeue_shard_for_failover_impl(
+                    &shard_id,
+                    from_worker_id.as_deref(),
+                    requeue_deadline_at,
+                    now,
+                )
+                .await
+        })
+        .await
+    }
+
+    async fn fail_shard(
+        &self,
+        shard_id: &str,
+        error_message: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<RunShardRecord>> {
+        let inner = Arc::clone(&self.inner);
+        let shard_id = shard_id.to_string();
+        let error_message = error_message.to_string();
+        run_async(async move { inner.fail_shard_impl(&shard_id, &error_message, now).await }).await
+    }
+
+    async fn list_running_distributed_runs(&self) -> Result<Vec<String>> {
+        let inner = Arc::clone(&self.inner);
+        run_async(async move { inner.list_running_distributed_runs_impl().await }).await
+    }
+
     async fn reap_expired_shards(&self, now: DateTime<Utc>) -> Result<Vec<RunShardRecord>> {
         let inner = Arc::clone(&self.inner);
         run_async(async move { inner.reap_expired_shards_impl(now).await }).await
@@ -5163,6 +5621,11 @@ fn shard_from_sqlite_row(r: &sqlx::sqlite::SqliteRow) -> Result<RunShardRecord> 
         started_at: parse_opt_ts(r.get("started_at")),
         completed_at: parse_opt_ts(r.get("completed_at")),
         updated_at: parse_ts(&r.get::<String, _>("updated_at"))?,
+        shard_epoch: u32::try_from(r.get::<i64, _>("shard_epoch")).unwrap_or(1),
+        reassignment_count: u32::try_from(r.get::<i64, _>("reassignment_count")).unwrap_or(0),
+        reassigned_from_worker_id: r.get("reassigned_from_worker_id"),
+        requeue_deadline_at: parse_opt_ts(r.get("requeue_deadline_at")),
+        is_elastic: r.get::<i64, _>("is_elastic") != 0,
     })
 }
 
@@ -5184,6 +5647,11 @@ fn shard_from_postgres_row(r: &sqlx::postgres::PgRow) -> RunShardRecord {
         started_at: r.get("started_at"),
         completed_at: r.get("completed_at"),
         updated_at: r.get("updated_at"),
+        shard_epoch: u32::try_from(r.get::<i32, _>("shard_epoch")).unwrap_or(1),
+        reassignment_count: u32::try_from(r.get::<i32, _>("reassignment_count")).unwrap_or(0),
+        reassigned_from_worker_id: r.get("reassigned_from_worker_id"),
+        requeue_deadline_at: r.get("requeue_deadline_at"),
+        is_elastic: r.get("is_elastic"),
     }
 }
 
@@ -5193,9 +5661,11 @@ async fn insert_shard_sqlite(conn: &mut sqlx::SqliteConnection, s: &RunShardReco
         INSERT INTO run_shards (
             shard_id, run_id, shard_index, total_shards, vu_start, vu_end,
             status, target_worker_id, worker_id, manager_id, lease_expires_at,
-            error_message, created_at, started_at, completed_at, updated_at
+            error_message, created_at, started_at, completed_at, updated_at,
+            shard_epoch, reassignment_count, reassigned_from_worker_id,
+            requeue_deadline_at, is_elastic
         )
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
         ON CONFLICT (shard_id) DO NOTHING
         "#,
     )
@@ -5215,6 +5685,11 @@ async fn insert_shard_sqlite(conn: &mut sqlx::SqliteConnection, s: &RunShardReco
     .bind(s.started_at.map(fmt_ts))
     .bind(s.completed_at.map(fmt_ts))
     .bind(fmt_ts(s.updated_at))
+    .bind(i64::from(s.shard_epoch.max(1)))
+    .bind(i64::from(s.reassignment_count))
+    .bind(&s.reassigned_from_worker_id)
+    .bind(s.requeue_deadline_at.map(fmt_ts))
+    .bind(i64::from(u8::from(s.is_elastic)))
     .execute(conn)
     .await?;
     Ok(())
@@ -5226,9 +5701,11 @@ async fn insert_shard_postgres(conn: &mut sqlx::PgConnection, s: &RunShardRecord
         INSERT INTO run_shards (
             shard_id, run_id, shard_index, total_shards, vu_start, vu_end,
             status, target_worker_id, worker_id, manager_id, lease_expires_at,
-            error_message, created_at, started_at, completed_at, updated_at
+            error_message, created_at, started_at, completed_at, updated_at,
+            shard_epoch, reassignment_count, reassigned_from_worker_id,
+            requeue_deadline_at, is_elastic
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
         ON CONFLICT (shard_id) DO NOTHING
         "#,
     )
@@ -5248,6 +5725,11 @@ async fn insert_shard_postgres(conn: &mut sqlx::PgConnection, s: &RunShardRecord
     .bind(s.started_at)
     .bind(s.completed_at)
     .bind(s.updated_at)
+    .bind(i32::try_from(s.shard_epoch.max(1)).unwrap_or(1))
+    .bind(i32::try_from(s.reassignment_count).unwrap_or(0))
+    .bind(&s.reassigned_from_worker_id)
+    .bind(s.requeue_deadline_at)
+    .bind(s.is_elastic)
     .execute(conn)
     .await?;
     Ok(())
@@ -5463,7 +5945,12 @@ async fn init_sqlite_schema(pool: &SqlitePool) -> Result<()> {
             created_at TEXT NOT NULL,
             started_at TEXT,
             completed_at TEXT,
-            updated_at TEXT NOT NULL
+            updated_at TEXT NOT NULL,
+            shard_epoch INTEGER NOT NULL DEFAULT 1,
+            reassignment_count INTEGER NOT NULL DEFAULT 0,
+            reassigned_from_worker_id TEXT,
+            requeue_deadline_at TEXT,
+            is_elastic INTEGER NOT NULL DEFAULT 0
         )
         "#,
         "CREATE INDEX IF NOT EXISTS idx_shards_status_lease ON run_shards (status, lease_expires_at)",
@@ -5486,7 +5973,8 @@ async fn init_sqlite_schema(pool: &SqlitePool) -> Result<()> {
             sum_latency_ms INTEGER NOT NULL,
             histogram_bytes BLOB NOT NULL,
             custom_metrics_json TEXT NOT NULL,
-            vu_stats_json TEXT NOT NULL
+            vu_stats_json TEXT NOT NULL,
+            shard_epoch INTEGER NOT NULL DEFAULT 1
         )
         "#,
         "CREATE INDEX IF NOT EXISTS idx_buckets_run_time ON run_metric_buckets (run_id, bucket_start)",
@@ -5504,6 +5992,8 @@ async fn init_sqlite_schema(pool: &SqlitePool) -> Result<()> {
             latency_ms INTEGER NOT NULL,
             executed_at TEXT NOT NULL,
             result_json TEXT NOT NULL,
+            shard_id TEXT NOT NULL DEFAULT '',
+            shard_epoch INTEGER NOT NULL DEFAULT 1,
             UNIQUE (run_id, trace_key)
         )
         "#,
@@ -5674,6 +6164,39 @@ async fn init_sqlite_schema(pool: &SqlitePool) -> Result<()> {
             .execute(pool)
             .await?;
     }
+    let shard_cols = sqlx::query("PRAGMA table_info(run_shards)")
+        .fetch_all(pool)
+        .await?;
+    for (col, ddl) in [
+        ("shard_epoch", "ALTER TABLE run_shards ADD COLUMN shard_epoch INTEGER NOT NULL DEFAULT 1"),
+        ("reassignment_count", "ALTER TABLE run_shards ADD COLUMN reassignment_count INTEGER NOT NULL DEFAULT 0"),
+        ("reassigned_from_worker_id", "ALTER TABLE run_shards ADD COLUMN reassigned_from_worker_id TEXT"),
+        ("requeue_deadline_at", "ALTER TABLE run_shards ADD COLUMN requeue_deadline_at TEXT"),
+        ("is_elastic", "ALTER TABLE run_shards ADD COLUMN is_elastic INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        if !shard_cols.iter().any(|r| r.get::<String, _>("name") == col) {
+            sqlx::query(ddl).execute(pool).await?;
+        }
+    }
+    let bkt_cols = sqlx::query("PRAGMA table_info(run_metric_buckets)")
+        .fetch_all(pool)
+        .await?;
+    if !bkt_cols.iter().any(|r| r.get::<String, _>("name") == "shard_epoch") {
+        sqlx::query("ALTER TABLE run_metric_buckets ADD COLUMN shard_epoch INTEGER NOT NULL DEFAULT 1")
+            .execute(pool)
+            .await?;
+    }
+    let tr_cols = sqlx::query("PRAGMA table_info(step_traces)")
+        .fetch_all(pool)
+        .await?;
+    for (col, ddl) in [
+        ("shard_id", "ALTER TABLE step_traces ADD COLUMN shard_id TEXT NOT NULL DEFAULT ''"),
+        ("shard_epoch", "ALTER TABLE step_traces ADD COLUMN shard_epoch INTEGER NOT NULL DEFAULT 1"),
+    ] {
+        if !tr_cols.iter().any(|r| r.get::<String, _>("name") == col) {
+            sqlx::query(ddl).execute(pool).await?;
+        }
+    }
     Ok(())
 }
 
@@ -5729,7 +6252,12 @@ async fn init_postgres_schema(pool: &PgPool) -> Result<()> {
             created_at TIMESTAMPTZ NOT NULL,
             started_at TIMESTAMPTZ,
             completed_at TIMESTAMPTZ,
-            updated_at TIMESTAMPTZ NOT NULL
+            updated_at TIMESTAMPTZ NOT NULL,
+            shard_epoch INTEGER NOT NULL DEFAULT 1,
+            reassignment_count INTEGER NOT NULL DEFAULT 0,
+            reassigned_from_worker_id TEXT,
+            requeue_deadline_at TIMESTAMPTZ,
+            is_elastic BOOLEAN NOT NULL DEFAULT FALSE
         )
         "#,
         "CREATE INDEX IF NOT EXISTS idx_shards_status_lease ON run_shards (status, lease_expires_at)",
@@ -5752,7 +6280,8 @@ async fn init_postgres_schema(pool: &PgPool) -> Result<()> {
             sum_latency_ms BIGINT NOT NULL,
             histogram_bytes BYTEA NOT NULL,
             custom_metrics_json TEXT NOT NULL,
-            vu_stats_json TEXT NOT NULL
+            vu_stats_json TEXT NOT NULL,
+            shard_epoch INTEGER NOT NULL DEFAULT 1
         )
         "#,
         "CREATE INDEX IF NOT EXISTS idx_buckets_run_time ON run_metric_buckets (run_id, bucket_start)",
@@ -5770,6 +6299,8 @@ async fn init_postgres_schema(pool: &PgPool) -> Result<()> {
             latency_ms BIGINT NOT NULL,
             executed_at TIMESTAMPTZ NOT NULL,
             result_json TEXT NOT NULL,
+            shard_id TEXT NOT NULL DEFAULT '',
+            shard_epoch INTEGER NOT NULL DEFAULT 1,
             UNIQUE (run_id, trace_key)
         )
         "#,
@@ -5921,6 +6452,18 @@ async fn init_postgres_schema(pool: &PgPool) -> Result<()> {
     )
     .execute(pool)
     .await?;
+    for ddl in [
+        "ALTER TABLE run_shards ADD COLUMN IF NOT EXISTS shard_epoch INTEGER NOT NULL DEFAULT 1",
+        "ALTER TABLE run_shards ADD COLUMN IF NOT EXISTS reassignment_count INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE run_shards ADD COLUMN IF NOT EXISTS reassigned_from_worker_id TEXT",
+        "ALTER TABLE run_shards ADD COLUMN IF NOT EXISTS requeue_deadline_at TIMESTAMPTZ",
+        "ALTER TABLE run_shards ADD COLUMN IF NOT EXISTS is_elastic BOOLEAN NOT NULL DEFAULT FALSE",
+        "ALTER TABLE run_metric_buckets ADD COLUMN IF NOT EXISTS shard_epoch INTEGER NOT NULL DEFAULT 1",
+        "ALTER TABLE step_traces ADD COLUMN IF NOT EXISTS shard_id TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE step_traces ADD COLUMN IF NOT EXISTS shard_epoch INTEGER NOT NULL DEFAULT 1",
+    ] {
+        sqlx::query(ddl).execute(pool).await?;
+    }
     Ok(())
 }
 
@@ -6118,6 +6661,7 @@ mod tests {
                 histogram_bytes: vec![1, 2, 3],
                 custom_metrics_json: "[]".to_string(),
                 vu_stats_json: "[]".to_string(),
+                shard_epoch: 1,
             })
             .await
             .unwrap();
@@ -6213,6 +6757,11 @@ mod tests {
                 started_at: None,
                 completed_at: None,
                 updated_at: now,
+                shard_epoch: 1,
+                reassignment_count: 0,
+                reassigned_from_worker_id: None,
+                requeue_deadline_at: None,
+                is_elastic: false,
             }])
             .await
             .unwrap();

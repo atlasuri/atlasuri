@@ -13,6 +13,10 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
+fn default_shard_epoch() -> u32 {
+    1
+}
+
 /// Leased VU-range execution shard assigned to a worker (`vu_start..vu_end`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RunShardRecord {
@@ -39,6 +43,16 @@ pub struct RunShardRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completed_at: Option<DateTime<Utc>>,
     pub updated_at: DateTime<Utc>,
+    #[serde(default = "default_shard_epoch")]
+    pub shard_epoch: u32,
+    #[serde(default)]
+    pub reassignment_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reassigned_from_worker_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requeue_deadline_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub is_elastic: bool,
 }
 
 fn default_manager_status() -> String {
@@ -105,6 +119,8 @@ pub struct MetricBucketRecord {
     pub histogram_bytes: Vec<u8>,
     pub custom_metrics_json: String,
     pub vu_stats_json: String,
+    #[serde(default = "default_shard_epoch")]
+    pub shard_epoch: u32,
 }
 
 impl MetricBucketRecord {
@@ -146,6 +162,10 @@ pub struct StepTraceRecord {
     pub latency_ms: u64,
     pub executed_at: DateTime<Utc>,
     pub result_json: String,
+    #[serde(default)]
+    pub shard_id: String,
+    #[serde(default = "default_shard_epoch")]
+    pub shard_epoch: u32,
 }
 
 /// Compressed run artifact payload (e.g., CSV/JSON data sources).
@@ -265,6 +285,32 @@ pub trait ControlPlaneStore: Send + Sync {
         error_message: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<Option<RunShardRecord>>;
+    async fn complete_shard_fenced(
+        &self,
+        shard_id: &str,
+        worker_id: &str,
+        shard_epoch: u32,
+        status: &str,
+        error_message: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<Option<RunShardRecord>>;
+    async fn get_shard(&self, shard_id: &str) -> Result<Option<RunShardRecord>>;
+    async fn list_expired_running_shards(&self, now: DateTime<Utc>) -> Result<Vec<RunShardRecord>>;
+    async fn list_overdue_requeued_shards(&self, now: DateTime<Utc>) -> Result<Vec<RunShardRecord>>;
+    async fn requeue_shard_for_failover(
+        &self,
+        shard_id: &str,
+        from_worker_id: Option<&str>,
+        requeue_deadline_at: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) -> Result<Option<RunShardRecord>>;
+    async fn fail_shard(
+        &self,
+        shard_id: &str,
+        error_message: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<RunShardRecord>>;
+    async fn list_running_distributed_runs(&self) -> Result<Vec<String>>;
     async fn reap_expired_shards(&self, now: DateTime<Utc>) -> Result<Vec<RunShardRecord>>;
     async fn mark_stale_workers_offline(&self, offline_before: DateTime<Utc>) -> Result<usize>;
     async fn mark_manager_offline(&self, manager_id: &str, now: DateTime<Utc>) -> Result<bool>;

@@ -4,8 +4,6 @@
 
 ### Open
 
-- [77. Decoupled Distributed Adaptive Control-Loop Timer & Smooth RPS Aggregation](#77-decoupled-distributed-adaptive-control-loop-timer-smooth-rps-aggregation)
-- [78. Dynamic Worker Rebalancing & Resilient Shard Failover (Functional + Load)](#78-dynamic-worker-rebalancing-resilient-shard-failover-functional-load)
 - [79. Elastic Worker Autoscaling (KEDA/Prometheus, Scale Webhook & Local Podman Provisioner)](#79-elastic-worker-autoscaling-kedaprometheus-scale-webhook-local-podman-provisioner)
 
 ### Partially completed
@@ -24,6 +22,8 @@
 
 ### Completed
 
+- [78. Dynamic Worker Rebalancing & Resilient Shard Failover (Functional + Load) — COMPLETED](#78-dynamic-worker-rebalancing--resilient-shard-failover-functional--load--completed)
+- [77. Decoupled Distributed Adaptive Control-Loop Timer & Smooth RPS Aggregation — COMPLETED](#77-decoupled-distributed-adaptive-control-loop-timer--smooth-rps-aggregation--completed)
 - [48. Add `config.grpc.preserve_proto_field_names` Option for gRPC JSON Responses — COMPLETED](#48-add-configgrpcpreserve_proto_field_names-option-for-grpc-json-responses--completed)
 - [29. MCP Dataset Upload Tool (`upload_data_source`, `update_data_source`, `delete_data_source`) — COMPLETED](#29-mcp-dataset-upload-tool-upload_data_source-update_data_source-delete_data_source-completed)
 - [59. Profiling with `hotpath-rs` + Prometheus/Grafana Dashboard — COMPLETED](#59-profiling-with-hotpath-rs--prometheusgrafana-dashboard--completed)
@@ -98,23 +98,6 @@
 - [70. OLAP Arrow Flight & FlightSQL Connector (Read, Write & Data Source) — COMPLETED](#70-olap-arrow-flight-flightsql-connector-read-write-data-source)
 
 ## Open
-
-### 77. Decoupled Distributed Adaptive Control-Loop Timer & Smooth RPS Aggregation
-- **Spec:** [`specs/ADAPTIVE_LOAD_SPEC.md`](./specs/ADAPTIVE_LOAD_SPEC.md) (Stage 3) & [`specs/ADAPTIVE_SMOOTH_SAMPLING_SPEC.md`](./specs/ADAPTIVE_SMOOTH_SAMPLING_SPEC.md)
-- **Problem:** In distributed adaptive runs (`src/cluster/manager_grpc.rs`), evaluating `AdaptiveController` inside `heartbeat_and_report` when worker `heartbeat_interval` (`5s`) matches `evaluation_interval` (`5s`) causes phase-beat aliasing between workers (for example `~2,550 RPS` valleys alternating with `~5,020 RPS` peaks on a steady `~3,350 RPS` Azure run).
-- **Goal:**
-  - Move distributed adaptive evaluation onto a dedicated per-run Manager `tokio::time::interval(evaluation_interval)` task decoupled from incoming heartbeat RPCs.
-  - Add `bucket_duration_ms` to `MetricBucketProto` and compute `achieved_rps` as the sum of per-shard `samples / bucket_duration_ms` (with backward-compatible fallback when `0`).
-  - Optionally sub-sample worker metric heartbeats (`max(1s, evaluation_interval / 2)`) during active adaptive shards.
-  - Cover with out-of-phase unit tests and staggered-heartbeat distributed integration tests verifying `±5%` steady-state RPS smoothness.
-
-### 78. Dynamic Worker Rebalancing & Resilient Shard Failover (Functional + Load)
-- **Spec:** [`specs/ADAPTIVE_LOAD_SPEC.md`](./specs/ADAPTIVE_LOAD_SPEC.md) (Stage 4) & [`specs/DYNAMIC_REBALANCE_SPEC.md`](./specs/DYNAMIC_REBALANCE_SPEC.md)
-- **Problem:** Today, shards are statically assigned once at dispatch time, and losing a worker mid-run (e.g., pod recycling during ACA `2 -> 6` scale-out or Spot eviction) fails the parent run instead of reassigning or rebalancing.
-- **Goal:**
-  - Add `config.resilience` (`failover_enabled`, `max_shard_reassignments`, `requeue_grace_timeout`, `functional_retry_policy: safe_replay | fail_fast`, `rebalance_on_worker_join`, `rebalance_cooldown`, `drain_timeout`).
-  - Add `shard_epoch` fencing to `run_shards` and gRPC RPCs so late/zombie worker reports are rejected cleanly and functional test metrics/traces are deduplicated to the winning epoch.
-  - Support instant `SIGTERM` shard handback (`DeregisterWorkerRequest.draining_shard_ids`), automatic reaper requeue, mid-run elastic shard attachment, `worker_rebalance` adaptive hold, and `RunSummary.rebalance` telemetry.
 
 ### 79. Elastic Worker Autoscaling (KEDA/Prometheus, Scale Webhook & Local Podman Provisioner)
 - **Spec:** [`specs/ADAPTIVE_LOAD_SPEC.md`](./specs/ADAPTIVE_LOAD_SPEC.md) (Stage 5)
@@ -722,3 +705,15 @@ Update the Atlasuri Admin UI page titles, refresh controls, tabs, tables, health
 - Added `preserve_proto_field_names: Option<bool>` to `GrpcDefaults` (`src/dsl/dsl_parser.rs`) with automatic `schema_check.rs` allow-listing, typed global variable resolution, and distributed `ExecutionPlan` serialization.
 - Wired `prost_reflect::SerializeOptions::new().use_proto_field_name(true)` via `dynamic_message_to_json` across unary responses, server-streaming messages, and decoded `grpc-status-details-bin` (`json.details`) in `src/engine/grpc.rs`, preserving canonical `camelCase` as the default when omitted or `false`.
 - Verified via `src/engine/grpc.rs` unit tests, `src/dsl/tests.rs` (`test_68_grpc_preserve_proto_field_names_dsl_and_validation`), live wire TCP `RunManager` integration tests (`real_grpc_preserve_proto_field_names_unary_streaming_and_details` in `tests/v02_integration_test.rs`), and full regression runs; updated `DSL_SPECIFICATION.md` (§3.6, §7.3) and `COOKBOOK.md`.
+
+### 77. Decoupled Distributed Adaptive Control-Loop Timer & Smooth RPS Aggregation — COMPLETED
+- Added `uint64 bucket_duration_ms = 15;` to `MetricBucketProto` (`proto/atlasuri_cluster.proto`, `src/cluster/proto.rs`) and `normalized_rps: Option<f64>` to `WindowSample` (`src/engine/adaptive_controller.rs`), preserving backward-compatible wall-clock fallback when `bucket_duration_ms == 0` or `normalized_rps` is `None`/invalid.
+- Updated `WorkerAgent` (`src/cluster/worker_agent.rs`) to track per-shard `last_bucket_drain_at`, populate `bucket_duration_ms` on heartbeat and final drains, and sub-sample heartbeat intervals (`min(base, max(1s, eval_interval / 2))`) while running adaptive shards with `eval_interval <= 5s`.
+- Refactored `ManagerGrpcService` (`src/cluster/manager_grpc.rs`) to run a dedicated per-run `tokio::time::interval(evaluation_interval)` ticker (`spawn_adaptive_ticker`, cancelled on `try_finalize_run` and manager `shutdown`), keeping `heartbeat_and_report` purely ingestion + command lookup, and deduplicating `bucket_duration_ms` per `(shard_id, bucket_start_ms)` via `ShardWindowAccumulator`.
+- Verified via unit tests (`engine::adaptive_controller` 10/10, `cluster::worker_agent` 1/1, `cluster::manager_grpc` 7/7), `distributed_adaptive_load_test` (4/4; staggered heartbeats `cv=0.0082`, `max/min=1.020`), and live Podman distributed test (`1` Manager + `2` staggered Workers + Postgres + `go-httpbin`: `9815/9815` passed, `mean=403.54 RPS`, `cv=0.0028`, `max/min=1.006`). Updated `specs/ADAPTIVE_LOAD_SPEC.md` and `specs/ADAPTIVE_SMOOTH_SAMPLING_SPEC.md`.
+
+### 78. Dynamic Worker Rebalancing & Resilient Shard Failover (Functional + Load) — COMPLETED
+- Added `config.resilience` (`ResilienceConfig` / `CompiledResilienceConfig` / `FunctionalRetryPolicy`) with strict schema checks and compile-time range/policy validation (`src/dsl/dsl_parser.rs`, `src/dsl/schema_check.rs`, `src/engine/state.rs`, `src/engine/compiler.rs`).
+- Added idempotent SQLite & PostgreSQL migrations for `shard_epoch`, `reassignment_count`, `reassigned_from_worker_id`, `requeue_deadline_at`, and `is_elastic` on `run_shards`, `shard_epoch` on `run_metric_buckets`, and `shard_id`/`shard_epoch` on `step_traces`, plus atomic failover/fencing queries (`src/engine/storage/mod.rs`, `src/engine/storage/sql_store.rs`).
+- Added gRPC `shard_epoch`, `drain_requested`, and `draining_shard_ids` (`proto/atlasuri_cluster.proto`, `src/cluster/proto.rs`), Coordinator `handle_lost_shard` / `rebalance_active_runs_once` (`src/cluster/coordinator.rs`), Manager stale-epoch fencing + winning-epoch aggregation + instant `SIGTERM` handoff (`src/cluster/manager_grpc.rs`), Worker epoch echo & graceful drain (`src/cluster/worker_agent.rs`), `AdaptiveController::notify_rebalance()` (`Hold("worker_rebalance")`), `RunSummary.rebalance` (also exposed in MCP `get_run_results`), and Prometheus counters (`atlasuri_shard_failovers_total`, `atlasuri_shard_rebalances_total`, `atlasuri_stale_epoch_rejections_total`).
+- Verified via `dsl::` (78/78), `engine::adaptive_controller` (11/11), `dynamic_rebalance_test` (7/7), `cluster_coordination_test` (4/4), `distributed_cluster_test` (7/7), `distributed_adaptive_load_test` (4/4), `cookbook_test` (23/23), and live Podman Chaos A (`SIGTERM` failover `10/10`, `failover_count=1`, `stale_epoch_rejections=1`) & Chaos B (elastic join `9225/9225`, `elastic_scale_events=1`, `worker_rebalance` hold). Updated `DSL_SPECIFICATION.md` §3.11, `COOKBOOK.md` (Recipe `7.12`), `docs/cookbook/07_load_metrics_and_sla.md`, `specs/ADAPTIVE_LOAD_SPEC.md`, and `specs/DYNAMIC_REBALANCE_SPEC.md`.

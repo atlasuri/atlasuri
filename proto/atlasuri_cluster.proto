@@ -111,6 +111,7 @@ message ClaimShardResponse {
   repeated ShardArtifact artifacts = 12;
   uint32 max_stored_traces = 13;
   repeated DataFeedManifest data_feeds = 14;
+  uint32 shard_epoch = 15;
 }
 
 message MetricBucketProto {
@@ -128,6 +129,8 @@ message MetricBucketProto {
   uint64 sum_latency_ms = 12;
   bytes histogram_v2_deflate = 13;
   string custom_metrics_json = 14;
+  uint64 bucket_duration_ms = 15;
+  uint32 shard_epoch = 16;
 }
 
 message StepTraceProto {
@@ -142,6 +145,8 @@ message StepTraceProto {
   uint64 latency_ms = 9;
   int64 executed_at_ms = 10;
   string result_json = 11;
+  uint32 shard_epoch = 12;
+  string shard_id = 13;
 }
 
 message ShardLiveStateProto {
@@ -153,6 +158,7 @@ message ShardLiveStateProto {
   bool step_traces_truncated = 6;
   string failure_groups_json = 7;
   uint32 active_vus = 12;
+  uint32 shard_epoch = 13;
 }
 
 message HeartbeatAndReportRequest {
@@ -177,6 +183,7 @@ message ShardCommand {
   bool should_cancel = 2;
   optional uint32 target_active_vus = 3;
   bool graceful_stop = 4;
+  bool drain_requested = 5;
 }
 
 message HeartbeatAndReportResponse {
@@ -201,6 +208,7 @@ message CompleteShardRequest {
   map<string, uint64> skip_reasons = 12;
   WorkerFeedMetricsDelta feed_metrics = 13;
   string failure_groups_json = 14;
+  uint32 shard_epoch = 15;
 }
 
 message CompleteShardResponse {
@@ -211,6 +219,7 @@ message CompleteShardResponse {
 message DeregisterWorkerRequest {
   string worker_id = 1;
   bool draining = 2;
+  repeated string draining_shard_ids = 3;
 }
 
 message DeregisterWorkerResponse {

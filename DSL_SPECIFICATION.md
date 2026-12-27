@@ -36,6 +36,7 @@ The atlasuri Domain-Specific Language (eDSL) provides a declarative, extensible,
     - [Managed test case inputs](#managed-test-case-inputs)
     - [Replay per-step request overrides](#replay-per-step-request-overrides)
   - [3.10 Live connection probes](#310-live-connection-probes)
+  - [3.11 Distributed Failover and Rebalancing (`config.resilience`)](#311-distributed-failover-and-rebalancing-configresilience) *(Implemented)*
 - [4. Data Sources and Generation](#4-data-sources-and-generation) *(Implemented)*
   - [4.1 The Faker Integration (`$faker.*`)](#41-the-faker-integration-faker)
   - [4.2 Database and External File Feeds](#42-database-and-external-file-feeds)
@@ -544,6 +545,29 @@ The report omits URL credentials, paths, queries, headers, and response bodies.
 ```json
 {"step":"orders","protocol":"http","target":"orders_api","ok":true,"latency_ms":24,"detail":"HTTP HEAD returned 200"}
 ```
+
+### 3.11 Distributed Failover and Rebalancing (`config.resilience`)
+
+Optional configuration governing worker crash failover, graceful `SIGTERM` handoff, `shard_epoch` fencing, and mid-run elastic worker rebalancing for functional (`iterations`), `duration`, and `adaptive` distributed runs:
+
+```yaml
+config:
+  virtual_users: 240
+  resilience:
+    failover_enabled: true                # Reassign lost/draining shards (default: true)
+    max_shard_reassignments: 2            # Max infra failovers per shard (0..=5, default: 2)
+    requeue_grace_timeout: 30s            # Max wait when zero healthy workers remain (5s..=300s)
+    functional_retry_policy: safe_replay  # "safe_replay" (default) | "fail_fast"
+    rebalance_on_worker_join: true        # Attach elastic shards on adaptive/duration runs (default: true)
+    rebalance_cooldown: 10s               # Minimum interval between elastic rebalances (5s..=120s)
+    drain_timeout: 15s                    # Max wait for in-flight iterations on SIGTERM (1s..=60s)
+```
+
+*   **Compile-Time Guardrails:** `max_shard_reassignments` must be `0..=5` (`failover_enabled: false` sets it to `0`); `requeue_grace_timeout` must be `5s..=300s`; `rebalance_cooldown` must be `5s..=120s`; `drain_timeout` must be `1s..=60s`; `functional_retry_policy` must be `"safe_replay"` or `"fail_fast"`.
+*   **Infra-Only Failover:** Failover triggers only on worker lease expiry or `DeregisterWorker(draining: true, draining_shard_ids)`. HTTP `4xx`/`5xx`, assertion mismatches, script errors, and `SystemFailureCircuitBreaker` trips never trigger shard failover.
+*   **Epoch Fencing & Winning-Epoch Aggregation:** Every reassignment increments `run_shards.shard_epoch`. Late/zombie worker `HeartbeatAndReport` or `CompleteShard` payloads with a stale `shard_epoch` are rejected (`should_cancel: true`, `atlasuri_stale_epoch_rejections_total`), and `try_finalize_run` aggregates only buckets and traces belonging to each shard's winning `shard_epoch`.
+*   **Elastic Rebalancing & Adaptive Hold:** When `rebalance_on_worker_join: true`, newly online workers joining an active `adaptive` or `duration` run receive elastic shards (`is_elastic: true`) after `rebalance_cooldown`. Any failover or elastic join triggers a one-window `Hold("worker_rebalance")` in `AdaptiveController`.
+*   **Telemetry:** Recorded in `RunSummary.rebalance` (`failover_count`, `elastic_scale_events`, `stale_epoch_rejections`, `events`), exposed in MCP `get_run_results`, and exported via `atlasuri_shard_failovers_total`, `atlasuri_shard_rebalances_total`, and `atlasuri_stale_epoch_rejections_total`.
 
 ## 4. Data Sources and Generation
 

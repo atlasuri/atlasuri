@@ -759,6 +759,7 @@ impl McpBackend {
                     "vu_stats": summary.vu_stats,
                     "poll_diagnostics": summary.poll_diagnostics,
                     "adaptive_load": summary.adaptive_load,
+                    "rebalance": summary.rebalance,
                     "summary": summary,
                     "results": parsed
                 }))
@@ -802,6 +803,7 @@ impl McpBackend {
                     "vu_stats": summary_val.get("vu_stats").or_else(|| run_val.get("vu_stats")).cloned().unwrap_or_else(|| Value::Array(Vec::new())),
                     "poll_diagnostics": summary_val.get("poll_diagnostics").or_else(|| run_val.get("poll_diagnostics")).cloned().unwrap_or_else(|| Value::Array(Vec::new())),
                     "adaptive_load": summary_val.get("adaptive_load").cloned().unwrap_or(Value::Null),
+                    "rebalance": summary_val.get("rebalance").cloned().unwrap_or(Value::Null),
                     "summary": summary_val,
                     "results": results_val
                 }))

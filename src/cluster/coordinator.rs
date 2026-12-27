@@ -5,10 +5,11 @@ use crate::cluster::{
     HEARTBEAT_INTERVAL_SECS, LEADER_LEASE_TTL_SECS, LEASE_DISPATCHER, LEASE_REAPER,
     NODE_OFFLINE_AFTER_SECS, WORKER_OVERLOAD_THRESHOLD_PCT,
 };
-use crate::engine::state::RunState;
+use crate::engine::state::{ExecutionPlan, FunctionalRetryPolicy, RunState};
 use crate::engine::storage::{
-    ControlPlaneStore, ManagerRecord, RunShardRecord, SqlStore, WorkerRecord,
+    ArtifactStore, ControlPlaneStore, ManagerRecord, RunShardRecord, SqlStore, WorkerRecord,
 };
+use crate::metrics::{RebalanceEvent, RebalanceSummary};
 use anyhow::Result;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use std::collections::HashSet;
@@ -204,7 +205,8 @@ impl ClusterCoordinator {
         self.store.upsert_worker(&record).await
     }
 
-    /// Executes one lease-guarded cluster reap pass marking offline workers and failing lost shards/runs.
+    /// Executes one lease-guarded cluster reap pass marking offline workers, failing over
+    /// eligible lost shards, enforcing zero-worker grace deadlines, and failing terminal runs.
     pub async fn reap_once(&self, now: DateTime<Utc>) -> Result<ReapReport> {
         let acquired = self
             .store
@@ -223,42 +225,53 @@ impl ClusterCoordinator {
             .store
             .mark_stale_workers_offline(offline_before)
             .await?;
-        let reaped_shards = self.store.reap_expired_shards(now).await?;
-        let shards_reaped = reaped_shards.len();
+
+        let mut failed_runs = HashSet::new();
+        let mut runs_failed = 0usize;
+        let mut shards_reaped = 0usize;
+
+        // 1. Fail shards whose requeue_grace_timeout deadline elapsed with zero healthy workers.
+        let overdue = self.store.list_overdue_requeued_shards(now).await?;
+        for shard in &overdue {
+            let msg = format!(
+                "Shard {} timed out waiting for a healthy worker (requeue_grace_timeout exceeded)",
+                shard.shard_id
+            );
+            let _ = self.store.fail_shard(&shard.shard_id, &msg, now).await?;
+            shards_reaped += 1;
+            if failed_runs.insert(shard.run_id.clone())
+                && self.fail_run_if_active(&shard.run_id, &msg).await?
+            {
+                runs_failed += 1;
+            }
+        }
+
+        // 2. Inspect expired Claimed/Running shards and either failover or fail loudly.
+        let expired_shards = self.store.list_expired_running_shards(now).await?;
+        for shard in &expired_shards {
+            let outcome = self
+                .handle_lost_shard(shard, "lease_expired", now)
+                .await?;
+            match outcome {
+                LostShardOutcome::Requeued { .. } => {
+                    // Shard requeued cleanly with bumped shard_epoch.
+                }
+                LostShardOutcome::Failed { reason } => {
+                    shards_reaped += 1;
+                    if failed_runs.insert(shard.run_id.clone())
+                        && self.fail_run_if_active(&shard.run_id, &reason).await?
+                    {
+                        runs_failed += 1;
+                    }
+                }
+                LostShardOutcome::Skipped => {}
+            }
+        }
+
         if shards_reaped > 0
             && let Some(prom) = &self.prometheus
         {
             prom.record_lost_shards(shards_reaped as u64);
-        }
-
-        let mut failed_runs = HashSet::new();
-        let mut runs_failed = 0usize;
-        for shard in &reaped_shards {
-            if !failed_runs.insert(shard.run_id.clone()) {
-                continue;
-            }
-            let current_state = self
-                .store
-                .get_run_state_async(&shard.run_id)
-                .await?
-                .and_then(|raw| serde_json::from_str::<RunState>(&raw).ok());
-            if matches!(
-                current_state,
-                Some(RunState::Completed | RunState::Failed(_) | RunState::Cancelled)
-            ) {
-                continue;
-            }
-
-            let worker_label = shard.worker_id.as_deref().unwrap_or("unknown");
-            let reason = format!(
-                "Shard {} on worker {} lost (lease expired)",
-                shard.shard_id, worker_label
-            );
-            let failed_json = serde_json::to_string(&RunState::Failed(reason))?;
-            self.store
-                .set_run_state_async(&shard.run_id, &failed_json)
-                .await?;
-            runs_failed += 1;
         }
 
         if workers_marked_offline > 0 || shards_reaped > 0 || runs_failed > 0 {
@@ -279,6 +292,326 @@ impl ClusterCoordinator {
         })
     }
 
+    async fn fail_run_if_active(&self, run_id: &str, reason: &str) -> Result<bool> {
+        let current_state = self
+            .store
+            .get_run_state_async(run_id)
+            .await?
+            .and_then(|raw| serde_json::from_str::<RunState>(&raw).ok());
+        if matches!(
+            current_state,
+            Some(RunState::Completed | RunState::Failed(_) | RunState::Cancelled)
+        ) {
+            return Ok(false);
+        }
+        let failed_json = serde_json::to_string(&RunState::Failed(reason.to_string()))?;
+        self.store
+            .set_run_state_async(run_id, &failed_json)
+            .await?;
+        Ok(true)
+    }
+
+    /// Evaluates failover policy for a single lost/draining shard and either atomically
+    /// requeues it (bumping `shard_epoch`) or fails it loudly.
+    pub async fn handle_lost_shard(
+        &self,
+        shard: &RunShardRecord,
+        reason: &str,
+        now: DateTime<Utc>,
+    ) -> Result<LostShardOutcome> {
+        let current_state = self
+            .store
+            .get_run_state_async(&shard.run_id)
+            .await?
+            .and_then(|raw| serde_json::from_str::<RunState>(&raw).ok());
+        if matches!(
+            current_state,
+            Some(RunState::Completed | RunState::Failed(_) | RunState::Cancelled)
+        ) {
+            return Ok(LostShardOutcome::Skipped);
+        }
+
+        let plan = self
+            .store
+            .get_run_async(&shard.run_id)
+            .await?
+            .and_then(|raw| serde_json::from_str::<ExecutionPlan>(&raw).ok());
+
+        let worker_label = shard.worker_id.as_deref().unwrap_or("unknown");
+        let reason_label = match reason {
+            "lease_expired" => "lease expired",
+            other => other,
+        };
+        let is_functional = plan
+            .as_ref()
+            .is_some_and(|p| p.config.adaptive.is_none() && p.config.run_duration_ms.is_none());
+        let explicit_resilience = plan.as_ref().and_then(|p| p.config.resilience.as_ref());
+
+        let (failover_enabled, max_reassignments, policy, grace_ms) = match explicit_resilience {
+            Some(r) => (
+                r.failover_enabled,
+                if r.failover_enabled {
+                    r.max_shard_reassignments
+                } else {
+                    0
+                },
+                r.functional_retry_policy,
+                r.requeue_grace_timeout_ms,
+            ),
+            None => (true, 2, FunctionalRetryPolicy::SafeReplay, 0),
+        };
+
+        if !failover_enabled || max_reassignments == 0 {
+            let msg = format!(
+                "Shard {} on worker {} lost ({reason_label}; failover disabled)",
+                shard.shard_id, worker_label
+            );
+            let _ = self.store.fail_shard(&shard.shard_id, &msg, now).await?;
+            return Ok(LostShardOutcome::Failed { reason: msg });
+        }
+
+        if is_functional && policy == FunctionalRetryPolicy::FailFast {
+            let msg = format!(
+                "Shard {} on worker {} lost ({reason_label}; functional_retry_policy=fail_fast)",
+                shard.shard_id, worker_label
+            );
+            let _ = self.store.fail_shard(&shard.shard_id, &msg, now).await?;
+            return Ok(LostShardOutcome::Failed { reason: msg });
+        }
+
+        if shard.reassignment_count >= max_reassignments {
+            let msg = format!(
+                "Shard {} exhausted max_shard_reassignments ({max_reassignments}) across workers (last: {worker_label}, reason: {reason_label})",
+                shard.shard_id
+            );
+            let _ = self.store.fail_shard(&shard.shard_id, &msg, now).await?;
+            let _ = append_rebalance_event(
+                &self.store,
+                &shard.run_id,
+                RebalanceEvent {
+                    timestamp: now,
+                    kind: "failover_exhausted".to_string(),
+                    shard_id: shard.shard_id.clone(),
+                    from_worker_id: shard.worker_id.clone(),
+                    to_worker_id: None,
+                    epoch: shard.shard_epoch,
+                    reason: reason.to_string(),
+                },
+                false,
+                false,
+                false,
+            )
+            .await;
+            return Ok(LostShardOutcome::Failed { reason: msg });
+        }
+
+        let online_workers: Vec<WorkerRecord> = self
+            .store
+            .list_workers()
+            .await?
+            .into_iter()
+            .filter(|w| {
+                w.status == "Online"
+                    && w.worker_id != worker_label
+                    && (now - w.last_heartbeat_at).num_seconds() <= NODE_OFFLINE_AFTER_SECS
+            })
+            .collect();
+
+        if online_workers.is_empty() && grace_ms == 0 {
+            let msg = format!(
+                "Shard {} on worker {} lost ({reason_label}; no healthy replacement workers online)",
+                shard.shard_id, worker_label
+            );
+            let _ = self.store.fail_shard(&shard.shard_id, &msg, now).await?;
+            return Ok(LostShardOutcome::Failed { reason: msg });
+        }
+
+        let requeue_deadline_at = (grace_ms > 0)
+            .then(|| now + ChronoDuration::milliseconds(i64::try_from(grace_ms).unwrap_or(i64::MAX)));
+
+        let Some(requeued) = self
+            .store
+            .requeue_shard_for_failover(&shard.shard_id, shard.worker_id.as_deref(), requeue_deadline_at, now)
+            .await?
+        else {
+            return Ok(LostShardOutcome::Skipped);
+        };
+
+        if let Some(prom) = &self.prometheus {
+            prom.record_shard_failover(reason);
+        }
+        let _ = append_rebalance_event(
+            &self.store,
+            &shard.run_id,
+            RebalanceEvent {
+                timestamp: now,
+                kind: "shard_failover".to_string(),
+                shard_id: requeued.shard_id.clone(),
+                from_worker_id: shard.worker_id.clone(),
+                to_worker_id: None,
+                epoch: requeued.shard_epoch,
+                reason: reason.to_string(),
+            },
+            true,
+            false,
+            false,
+        )
+        .await;
+
+        info!(
+            manager_id = %self.manager_id,
+            run_id = %shard.run_id,
+            shard_id = %requeued.shard_id,
+            from_worker = worker_label,
+            new_epoch = requeued.shard_epoch,
+            reassignment_count = requeued.reassignment_count,
+            reason,
+            "requeued lost/draining shard for failover"
+        );
+
+        Ok(LostShardOutcome::Requeued { shard: requeued })
+    }
+
+    /// Mints elastic shards for newly online workers joining active `adaptive` or `duration` runs.
+    pub async fn rebalance_active_runs_once(&self, now: DateTime<Utc>) -> Result<usize> {
+        let active_run_ids = self.store.list_running_distributed_runs().await?;
+        if active_run_ids.is_empty() {
+            return Ok(0);
+        }
+        let workers = self.store.list_workers().await?;
+        let online_workers: Vec<&WorkerRecord> = workers
+            .iter()
+            .filter(|w| {
+                w.status == "Online"
+                    && w.accepting_work
+                    && w.effective_available_vus > 0
+                    && (now - w.last_heartbeat_at).num_seconds() <= NODE_OFFLINE_AFTER_SECS
+            })
+            .collect();
+        if online_workers.is_empty() {
+            return Ok(0);
+        }
+
+        let mut minted_total = 0usize;
+        for run_id in active_run_ids {
+            let Some(plan_raw) = self.store.get_run_async(&run_id).await? else {
+                continue;
+            };
+            let Ok(plan) = serde_json::from_str::<ExecutionPlan>(&plan_raw) else {
+                continue;
+            };
+            if plan.config.adaptive.is_none() && plan.config.run_duration_ms.is_none() {
+                continue;
+            }
+            let (rebalance_enabled, cooldown_ms) = match &plan.config.resilience {
+                Some(r) => (r.rebalance_on_worker_join, r.rebalance_cooldown_ms),
+                None => (true, 10_000),
+            };
+            if !rebalance_enabled {
+                continue;
+            }
+
+            let shards = self.store.list_run_shards(&run_id).await?;
+            if shards.is_empty() {
+                continue;
+            }
+            let latest_created = shards.iter().map(|s| s.created_at).max().unwrap_or(now);
+            if (now - latest_created).num_milliseconds()
+                < i64::try_from(cooldown_ms).unwrap_or(i64::MAX)
+            {
+                continue;
+            }
+
+            let busy_workers: HashSet<&str> = shards
+                .iter()
+                .filter(|s| matches!(s.status.as_str(), "Queued" | "Claimed" | "Running"))
+                .filter_map(|s| s.worker_id.as_deref().or(s.target_worker_id.as_deref()))
+                .collect();
+            let candidates: Vec<&WorkerRecord> = online_workers
+                .iter()
+                .copied()
+                .filter(|w| !busy_workers.contains(w.worker_id.as_str()))
+                .collect();
+            if candidates.is_empty() {
+                continue;
+            }
+
+            let mut next_index = shards.iter().map(|s| s.shard_index).max().unwrap_or(0) + 1;
+            let mut next_vu = shards.iter().map(|s| s.vu_end).max().unwrap_or(0);
+            let new_total_shards = shards.len() as u32 + candidates.len() as u32;
+            let mut new_shards = Vec::with_capacity(candidates.len());
+
+            for w in candidates {
+                let cap = w
+                    .effective_available_vus
+                    .min(plan.config.virtual_users.max(1))
+                    .max(1);
+                let vu_start = next_vu;
+                let vu_end = vu_start.saturating_add(cap);
+                next_vu = vu_end;
+                let shard = RunShardRecord {
+                    shard_id: Uuid::new_v4().to_string(),
+                    run_id: run_id.clone(),
+                    shard_index: next_index,
+                    total_shards: new_total_shards,
+                    vu_start,
+                    vu_end,
+                    status: "Queued".to_string(),
+                    target_worker_id: Some(w.worker_id.clone()),
+                    worker_id: None,
+                    manager_id: None,
+                    lease_expires_at: None,
+                    error_message: None,
+                    created_at: now,
+                    started_at: None,
+                    completed_at: None,
+                    updated_at: now,
+                    shard_epoch: 1,
+                    reassignment_count: 0,
+                    reassigned_from_worker_id: None,
+                    requeue_deadline_at: None,
+                    is_elastic: true,
+                };
+                next_index += 1;
+                new_shards.push(shard);
+            }
+
+            if !new_shards.is_empty() {
+                self.store.create_shards(&new_shards).await?;
+                minted_total += new_shards.len();
+                for s in &new_shards {
+                    if let Some(prom) = &self.prometheus {
+                        prom.record_shard_rebalance("elastic_scale_out");
+                    }
+                    let _ = append_rebalance_event(
+                        &self.store,
+                        &run_id,
+                        RebalanceEvent {
+                            timestamp: now,
+                            kind: "elastic_scale_out".to_string(),
+                            shard_id: s.shard_id.clone(),
+                            from_worker_id: None,
+                            to_worker_id: s.target_worker_id.clone(),
+                            epoch: s.shard_epoch,
+                            reason: "new_worker_joined_active_run".to_string(),
+                        },
+                        false,
+                        true,
+                        false,
+                    )
+                    .await;
+                }
+                info!(
+                    manager_id = %self.manager_id,
+                    run_id = %run_id,
+                    elastic_shards = new_shards.len(),
+                    "minted elastic shards for newly online workers"
+                );
+            }
+        }
+        Ok(minted_total)
+    }
+
     /// Executes one lease-guarded FIFO dispatch pass planning `Queued` runs into `Pending` shards.
     pub async fn dispatch_queued_runs_once(&self, now: DateTime<Utc>) -> Result<DispatchReport> {
         let acquired = self
@@ -296,6 +629,7 @@ impl ClusterCoordinator {
 
         let queued = self.store.list_queued_runs_fifo(50).await?;
         if queued.is_empty() {
+            let _ = self.rebalance_active_runs_once(now).await;
             return Ok(DispatchReport {
                 acquired_lease: true,
                 ..Default::default()
@@ -343,6 +677,11 @@ impl ClusterCoordinator {
                             started_at: None,
                             completed_at: None,
                             updated_at: now,
+                            shard_epoch: 1,
+                            reassignment_count: 0,
+                            reassigned_from_worker_id: None,
+                            requeue_deadline_at: None,
+                            is_elastic: false,
                         })
                         .collect();
 
@@ -387,6 +726,8 @@ impl ClusterCoordinator {
                 "dispatched FIFO queued runs into worker shards"
             );
         }
+
+        let _ = self.rebalance_active_runs_once(now).await;
 
         Ok(DispatchReport {
             acquired_lease: true,
@@ -500,6 +841,68 @@ fn sanitize_pct(v: f64) -> f64 {
     } else {
         0.0
     }
+}
+
+/// Outcome of evaluating failover policy for a lost or draining shard.
+#[derive(Debug, Clone)]
+pub enum LostShardOutcome {
+    Requeued { shard: RunShardRecord },
+    Failed { reason: String },
+    Skipped,
+}
+
+/// Appends one [`RebalanceEvent`] and updates counters in the run's `rebalance_summary` artifact.
+pub async fn append_rebalance_event(
+    store: &Arc<SqlStore>,
+    run_id: &str,
+    event: RebalanceEvent,
+    inc_failover: bool,
+    inc_elastic: bool,
+    inc_stale_epoch: bool,
+) -> Result<()> {
+    let mut summary = load_rebalance_summary(store, run_id).await.unwrap_or_default();
+    if inc_failover {
+        summary.failover_count = summary.failover_count.saturating_add(1);
+    }
+    if inc_elastic {
+        summary.elastic_scale_events = summary.elastic_scale_events.saturating_add(1);
+    }
+    if inc_stale_epoch {
+        summary.stale_epoch_rejections = summary.stale_epoch_rejections.saturating_add(1);
+    }
+    summary.events.push(event);
+    let bytes = serde_json::to_vec(&summary)?;
+    store
+        .put_run_artifact(run_id, "rebalance_summary", "application/json", &bytes)
+        .await?;
+    Ok(())
+}
+
+/// Records a stale-epoch rejection counter bump in the run's `rebalance_summary` artifact.
+pub async fn record_stale_epoch_in_run_summary(
+    store: &Arc<SqlStore>,
+    run_id: &str,
+) -> Result<()> {
+    let mut summary = load_rebalance_summary(store, run_id).await.unwrap_or_default();
+    summary.stale_epoch_rejections = summary.stale_epoch_rejections.saturating_add(1);
+    let bytes = serde_json::to_vec(&summary)?;
+    store
+        .put_run_artifact(run_id, "rebalance_summary", "application/json", &bytes)
+        .await?;
+    Ok(())
+}
+
+/// Loads the persisted [`RebalanceSummary`] artifact for `run_id`, if any.
+pub async fn load_rebalance_summary(
+    store: &Arc<SqlStore>,
+    run_id: &str,
+) -> Option<RebalanceSummary> {
+    let rec = store
+        .get_run_artifact(run_id, "rebalance_summary")
+        .await
+        .ok()
+        .flatten()?;
+    serde_json::from_slice(&rec.bytes).ok()
 }
 
 fn sample_proc_cpu_and_rss_mb(sys: &mut sysinfo::System, pid: Option<sysinfo::Pid>) -> (f64, f64) {

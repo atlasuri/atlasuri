@@ -886,6 +886,7 @@ impl RunManager {
                                     p99_ms: snap.p99_ms,
                                     error_rate: snap.error_rate,
                                     max_worker_cpu,
+                                    normalized_rps: None,
                                 })
                             };
 
