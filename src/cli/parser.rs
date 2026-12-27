@@ -226,6 +226,15 @@ pub enum Commands {
         /// Bind host for worker --debug-port listener (overrides ATLASURI_WORKER_DEBUG_HOST)
         #[arg(long, default_value = "127.0.0.1", value_name = "HOST")]
         debug_host: String,
+
+        /// Worker capability/pool tags as KEY=VALUE (repeatable; overrides ATLASURI_WORKER_TAGS)
+        #[arg(long = "tags", value_name = "KEY=VALUE")]
+        tags: Vec<String>,
+    },
+    /// Run a standalone webhook-driven elastic worker provisioner (local subprocesses or Podman containers)
+    Provisioner {
+        #[command(subcommand)]
+        mode: ProvisionerCommands,
     },
     /// Manage environment-namespaced auth, TLS, and connection profiles
     Profiles {
@@ -276,6 +285,102 @@ pub enum Commands {
         auth_token: Option<String>,
         #[command(subcommand)]
         action: ScheduleCommands,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ProvisionerCommands {
+    /// Spawn and stop local `atlasuri worker` subprocesses on demand via signed scale webhooks
+    Local {
+        /// Bind address for the webhook HTTP server (e.g. 127.0.0.1:8095)
+        #[arg(long, default_value = "127.0.0.1:8095", value_name = "HOST:PORT")]
+        listen: String,
+
+        /// Manager gRPC endpoint URL passed to spawned workers
+        #[arg(long, value_name = "URL")]
+        manager: String,
+
+        /// Max VUs passed to each spawned worker
+        #[arg(long, default_value_t = 100, value_name = "N")]
+        worker_max_vus: u32,
+
+        /// Minimum number of managed workers kept running
+        #[arg(long, default_value_t = 0, value_name = "N")]
+        min_workers: u32,
+
+        /// Maximum number of managed workers allowed
+        #[arg(long, default_value_t = 4, value_name = "N")]
+        max_workers: u32,
+
+        /// Shared HMAC-SHA256 secret matching Manager's ATLASURI_SCALE_WEBHOOK_SECRET
+        #[arg(long, value_name = "SECRET")]
+        webhook_secret: Option<String>,
+
+        /// Shared bearer token passed to spawned workers
+        #[arg(long, value_name = "TOKEN")]
+        worker_token: Option<String>,
+
+        /// Optional worker pool tag (`pool=<value>`) attached to spawned workers
+        #[arg(long, value_name = "POOL")]
+        pool: Option<String>,
+
+        /// Allow evicting busy workers during scale-down when no idle workers remain
+        #[arg(long, default_value_t = false)]
+        allow_active_eviction: bool,
+    },
+    /// Spawn and stop `atlasuri worker` Podman containers on demand via signed scale webhooks
+    Podman {
+        /// Bind address for the webhook HTTP server (e.g. 127.0.0.1:8095)
+        #[arg(long, default_value = "127.0.0.1:8095", value_name = "HOST:PORT")]
+        listen: String,
+
+        /// Manager gRPC endpoint URL passed to spawned worker containers
+        #[arg(long, value_name = "URL")]
+        manager: String,
+
+        /// Container image to launch for each worker
+        #[arg(long, value_name = "IMAGE")]
+        image: String,
+
+        /// Optional Podman network name to attach spawned containers to
+        #[arg(long, value_name = "NETWORK")]
+        network: Option<String>,
+
+        /// Optional Podman `--cpus` limit per worker container
+        #[arg(long, value_name = "CPUS")]
+        cpu_limit: Option<String>,
+
+        /// Optional Podman `--memory` limit per worker container (e.g. 1g)
+        #[arg(long, value_name = "MEMORY")]
+        memory_limit: Option<String>,
+
+        /// Max VUs passed to each spawned worker container
+        #[arg(long, default_value_t = 100, value_name = "N")]
+        worker_max_vus: u32,
+
+        /// Minimum number of managed workers kept running
+        #[arg(long, default_value_t = 0, value_name = "N")]
+        min_workers: u32,
+
+        /// Maximum number of managed workers allowed
+        #[arg(long, default_value_t = 4, value_name = "N")]
+        max_workers: u32,
+
+        /// Shared HMAC-SHA256 secret matching Manager's ATLASURI_SCALE_WEBHOOK_SECRET
+        #[arg(long, value_name = "SECRET")]
+        webhook_secret: Option<String>,
+
+        /// Shared bearer token passed to spawned workers
+        #[arg(long, value_name = "TOKEN")]
+        worker_token: Option<String>,
+
+        /// Optional worker pool tag (`pool=<value>`) attached to spawned workers
+        #[arg(long, value_name = "POOL")]
+        pool: Option<String>,
+
+        /// Allow evicting busy workers during scale-down when no idle workers remain
+        #[arg(long, default_value_t = false)]
+        allow_active_eviction: bool,
     },
 }
 

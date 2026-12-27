@@ -4,7 +4,7 @@
 
 ### Open
 
-- [79. Elastic Worker Autoscaling (KEDA/Prometheus, Scale Webhook & Local Podman Provisioner)](#79-elastic-worker-autoscaling-kedaprometheus-scale-webhook-local-podman-provisioner)
+*(No open backlog items.)*
 
 ### Partially completed
 
@@ -22,6 +22,7 @@
 
 ### Completed
 
+- [79. Elastic Worker Autoscaling (KEDA/Prometheus, Scale Webhook & Local Podman Provisioner) — COMPLETED](#79-elastic-worker-autoscaling-kedaprometheus-scale-webhook-local-podman-provisioner--completed)
 - [78. Dynamic Worker Rebalancing & Resilient Shard Failover (Functional + Load) — COMPLETED](#78-dynamic-worker-rebalancing--resilient-shard-failover-functional--load--completed)
 - [77. Decoupled Distributed Adaptive Control-Loop Timer & Smooth RPS Aggregation — COMPLETED](#77-decoupled-distributed-adaptive-control-loop-timer--smooth-rps-aggregation--completed)
 - [48. Add `config.grpc.preserve_proto_field_names` Option for gRPC JSON Responses — COMPLETED](#48-add-configgrpcpreserve_proto_field_names-option-for-grpc-json-responses--completed)
@@ -99,14 +100,7 @@
 
 ## Open
 
-### 79. Elastic Worker Autoscaling (KEDA/Prometheus, Scale Webhook & Local Podman Provisioner)
-- **Spec:** [`specs/ADAPTIVE_LOAD_SPEC.md`](./specs/ADAPTIVE_LOAD_SPEC.md) (Stage 5)
-- **Problem:** Multi-tenant clusters running concurrent functional tests, recurring scheduled suites, and adaptive load tests need automatic worker scale-out on demand and idle-first scale-down without embedding cloud SDKs in `atlasuri-manager`.
-- **Goal:**
-  - Expose `atlasuri_cluster_desired_workers`, `atlasuri_cluster_adaptive_headroom_vus`, and `atlasuri_cluster_vu_demand_ratio` on Manager `/metrics` plus a KEDA `ScaledObject` template.
-  - Add leader-only signed `ATLASURI_SCALE_WEBHOOK_URL` notifications with HMAC-SHA256 signatures, cooldowns, `idle_worker_ids` hints, and `RunLimiter` caps.
-  - Build `atlasuri provisioner podman` and `atlasuri provisioner local` for end-to-end local autoscaling and chaos verification.
-  - Add worker pool affinity (`--tags pool=functional|load`) and priority scheduling so heavy load runs never starve scheduled functional suites.
+*(No open items.)*
 
 ---
 
@@ -717,3 +711,10 @@ Update the Atlasuri Admin UI page titles, refresh controls, tabs, tables, health
 - Added idempotent SQLite & PostgreSQL migrations for `shard_epoch`, `reassignment_count`, `reassigned_from_worker_id`, `requeue_deadline_at`, and `is_elastic` on `run_shards`, `shard_epoch` on `run_metric_buckets`, and `shard_id`/`shard_epoch` on `step_traces`, plus atomic failover/fencing queries (`src/engine/storage/mod.rs`, `src/engine/storage/sql_store.rs`).
 - Added gRPC `shard_epoch`, `drain_requested`, and `draining_shard_ids` (`proto/atlasuri_cluster.proto`, `src/cluster/proto.rs`), Coordinator `handle_lost_shard` / `rebalance_active_runs_once` (`src/cluster/coordinator.rs`), Manager stale-epoch fencing + winning-epoch aggregation + instant `SIGTERM` handoff (`src/cluster/manager_grpc.rs`), Worker epoch echo & graceful drain (`src/cluster/worker_agent.rs`), `AdaptiveController::notify_rebalance()` (`Hold("worker_rebalance")`), `RunSummary.rebalance` (also exposed in MCP `get_run_results`), and Prometheus counters (`atlasuri_shard_failovers_total`, `atlasuri_shard_rebalances_total`, `atlasuri_stale_epoch_rejections_total`).
 - Verified via `dsl::` (78/78), `engine::adaptive_controller` (11/11), `dynamic_rebalance_test` (7/7), `cluster_coordination_test` (4/4), `distributed_cluster_test` (7/7), `distributed_adaptive_load_test` (4/4), `cookbook_test` (23/23), and live Podman Chaos A (`SIGTERM` failover `10/10`, `failover_count=1`, `stale_epoch_rejections=1`) & Chaos B (elastic join `9225/9225`, `elastic_scale_events=1`, `worker_rebalance` hold). Updated `DSL_SPECIFICATION.md` §3.11, `COOKBOOK.md` (Recipe `7.12`), `docs/cookbook/07_load_metrics_and_sla.md`, `specs/ADAPTIVE_LOAD_SPEC.md`, and `specs/DYNAMIC_REBALANCE_SPEC.md`.
+
+### 79. Elastic Worker Autoscaling (KEDA/Prometheus, Scale Webhook & Local Podman Provisioner) — COMPLETED
+- Added `worker_pool` and `priority` (`RunPriority::High|Normal|Low`) to `config.resilience` (`src/dsl/dsl_parser.rs`, `src/engine/state.rs`, `src/engine/compiler.rs`) with automatic `High` default for single-iteration functional runs and strict validation.
+- Added `--tags KEY=VALUE` (`ATLASURI_WORKER_TAGS`) on `atlasuri worker` (`src/cli/parser.rs`, `src/main.rs`, `src/cluster/worker_agent.rs`), `worker_matches_pool` / `plan_run_shards_for_pool` (`src/cluster/placement.rs`), and `(priority DESC, fifo_idx ASC)` lane-isolated dispatching + pool-filtered rebalancing (`src/cluster/coordinator.rs`).
+- Added `src/cluster/autoscaler.rs` (pure RFC-2104 HMAC-SHA256 signing/verification, `AutoscalerConfig::from_env`, `compute_desired_workers` clamped to `RunLimiter`, `compute_cluster_demand`, cooldown-guarded `ScaleWebhookClient`), `ManagerGrpcService::compute_adaptive_headroom_vus`, Prometheus gauges/counters (`atlasuri_cluster_adaptive_headroom_vus`, `atlasuri_cluster_desired_workers{pool=...}`, `atlasuri_cluster_vu_demand_ratio`, `atlasuri_scale_webhook_requests_total{outcome=...}`), and authoritative `run_shards` overlay inside `reconcile_autoscaler_once` (preventing premature scale-down before workers send their next heartbeat).
+- Added built-in `atlasuri provisioner local|podman` (`src/cluster/provisioner.rs`) with constant-time HMAC verification, `event_id` dedup, `[min_workers, max_workers]` clamping, idle-first scale-down ignoring unmanaged workers, optional `allow_active_eviction`, and clean shutdown, plus `deploy/keda/worker-scaledobject.yaml`.
+- Verified via `worker_autoscaler_test` (9/9), `dsl::` (78/78), `cluster::` (14/14), `dynamic_rebalance_test` (7/7), `distributed_adaptive_load_test` (4/4), `cluster_coordination_test` (4/4), `distributed_cluster_test` (7/7), `cookbook_test` (23/23), and live Podman (`postgres:15-alpine` + `go-httpbin` + `atlasuri provisioner local`: unsigned `401`, baseline `1` worker, 4x15-VU burst scaled `1 -> 3`, `4/4` runs Completed, idle scale-down `-> 1`, `webhooks ok=3 error=0 throttled=0`). Updated `DSL_SPECIFICATION.md` §3.11, `README.md`, `COOKBOOK.md` (Recipe `7.13`), `docs/cookbook/07_load_metrics_and_sla.md`, `specs/ADAPTIVE_LOAD_SPEC.md`, and created `specs/AZURE_E2E_VALIDATION_PLAN.md` for validating Items #77, #78, and #79 together in Azure.

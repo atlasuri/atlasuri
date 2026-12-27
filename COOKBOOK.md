@@ -310,7 +310,7 @@ Worker availability, such as busy or saturated, describes capacity.
 The ordering uses node liveness and heartbeat time.
 The same ordering applies to associated and unassigned workers.
 
-### [Chapter 7 — Load Pacing, Custom Metrics & Business SLA Gates](./docs/cookbook/07_load_metrics_and_sla.md) *(12/12 Verified)*
+### [Chapter 7 — Load Pacing, Custom Metrics & Business SLA Gates](./docs/cookbook/07_load_metrics_and_sla.md) *(13/13 Verified)*
 
 | ID | Recipe | Features Combined | YAML Fixture | Status |
 |----|--------|-------------------|--------------|--------|
@@ -326,6 +326,7 @@ The same ordering applies to associated and unassigned workers.
 | `7.10` | Run Metadata & Think Time | VU and run metadata, typed JSON, per-step pacing override | [`10_run_metadata_and_think_time.yaml`](./cookbook/recipes/07_load_metrics_sla/10_run_metadata_and_think_time.yaml) | `Verified` |
 | `7.11` | Closed-Loop Adaptive Load & Breakpoint Finder | `config.adaptive`, AIMD + binary narrowing, `slo` ceilings, `timeline` telemetry | [`11_adaptive_load_breakpoint_finder.yaml`](./cookbook/recipes/07_load_metrics_sla/11_adaptive_load_breakpoint_finder.yaml) | `Verified` |
 | `7.12` | Resilient Distributed Failover & Rebalancing | `config.resilience`, `shard_epoch` fencing, `safe_replay` / `fail_fast`, elastic worker join | [`12_resilient_distributed_failover_and_rebalance.yaml`](./cookbook/recipes/07_load_metrics_sla/12_resilient_distributed_failover_and_rebalance.yaml) | `Verified` |
+| `7.13` | Elastic Autoscaled Pool & Priority Lanes | `worker_pool`, `priority`, KEDA `ScaledObject`, signed Scale Webhook, `atlasuri provisioner` | [`13_elastic_autoscaled_pool_and_priority.yaml`](./cookbook/recipes/07_load_metrics_sla/13_elastic_autoscaled_pool_and_priority.yaml) | `Verified` |
 
 ### [Chapter 8 — Modularity & Composition](./docs/cookbook/08_modularity_and_composition.md) *(5/5 Verified + 1 Module Fixture)*
 

@@ -773,6 +773,21 @@ pub async fn start_admin_server(
     let grpc_listener = tokio::net::TcpListener::bind((host.as_str(), cluster.grpc_port)).await?;
     let local_grpc_port = grpc_listener.local_addr()?.port();
     let grpc_addr = format!("http://{host}:{local_grpc_port}");
+    let autoscaler_cfg = crate::cluster::autoscaler::AutoscalerConfig::from_env(
+        grpc_addr.clone(),
+        cluster.embedded_worker_max_vus.max(1),
+    );
+    let webhook_client = if autoscaler_cfg.webhook_url.is_some() {
+        match crate::cluster::autoscaler::ScaleWebhookClient::new(autoscaler_cfg.clone()) {
+            Ok(c) => Some(Arc::new(c)),
+            Err(e) => {
+                warn!("failed to initialize scale webhook client: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
     let coordinator = ClusterCoordinator::new(
         sql_store.clone(),
         cluster.manager_id.clone(),
@@ -781,7 +796,9 @@ pub async fn start_admin_server(
         grpc_addr,
         cluster.manager_only,
     )
-    .with_prometheus(Arc::clone(&prometheus));
+    .with_prometheus(Arc::clone(&prometheus))
+    .with_autoscaler(autoscaler_cfg, webhook_client)
+    .with_limiter_max_vus(limiter.max_active_vus() as u64);
     let now = Utc::now();
     if let Err(e) = coordinator.heartbeat_manager_once(0.0, 0.0, now).await {
         warn!(manager_id = %cluster.manager_id, "initial manager registration heartbeat failed: {e}");
@@ -789,7 +806,6 @@ pub async fn start_admin_server(
     let coordinator_cancel = tokio_util::sync::CancellationToken::new();
     let embedded_worker_cancel = tokio_util::sync::CancellationToken::new();
     let grpc_cancel = tokio_util::sync::CancellationToken::new();
-    coordinator.spawn_background_tasks(None, coordinator_cancel.clone());
 
     let live_registry = Arc::new(LiveRunRegistry::new());
 
@@ -803,6 +819,11 @@ pub async fn start_admin_server(
     .with_feed_store(Arc::clone(&feed_store))
     .with_live_registry(Arc::clone(&live_registry))
     .with_limiter(Arc::clone(&limiter));
+    let headroom_svc = grpc_service.clone();
+    let bg_coordinator = coordinator
+        .clone()
+        .with_adaptive_headroom_fn(Arc::new(move || headroom_svc.compute_adaptive_headroom_vus()));
+    bg_coordinator.spawn_background_tasks(None, coordinator_cancel.clone());
     let grpc_cancel_task = grpc_cancel.clone();
     let grpc_handle = tokio::spawn(async move {
         if let Err(e) = serve_manager_grpc(grpc_listener, grpc_service, grpc_cancel_task).await {

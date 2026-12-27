@@ -588,6 +588,40 @@ impl ManagerGrpcService {
         }
     }
 
+    /// Estimates extra VUs needed by active adaptive runs approaching capacity or CPU limits.
+    ///
+    /// Adds `step_vus` (capped to remaining headroom under `effective_max_vus`) for each active
+    /// adaptive run whose `current_target_vus >= 80% * effective_max_vus` or whose peak worker CPU
+    /// reaches `>= 90% * slo.max_client_cpu`.
+    #[must_use]
+    pub fn compute_adaptive_headroom_vus(&self) -> u64 {
+        let guard = self
+            .adaptive_runs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut total = 0u64;
+        for run in guard.values() {
+            if run.graceful_stop {
+                continue;
+            }
+            let current = run.controller.current_target_vus();
+            let max_vus = run.effective_max_vus.max(1);
+            let near_vu_cap = f64::from(current) >= f64::from(max_vus) * 0.80;
+            let peak_cpu = run
+                .worker_cpu_fractions
+                .values()
+                .copied()
+                .filter(|v| v.is_finite())
+                .fold(0.0_f64, f64::max);
+            let near_cpu_cap = peak_cpu >= run.config.slo.max_client_cpu * 0.90;
+            if near_vu_cap || near_cpu_cap {
+                let extra = u64::from(run.config.step_vus.max(1));
+                total = total.saturating_add(extra);
+            }
+        }
+        total
+    }
+
     fn spawn_adaptive_ticker(
         &self,
         run_id: String,

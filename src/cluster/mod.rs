@@ -1,7 +1,9 @@
+pub mod autoscaler;
 pub mod coordinator;
 pub mod manager_grpc;
 pub mod placement;
 pub mod proto;
+pub mod provisioner;
 pub mod topology;
 pub mod worker_agent;
 pub mod worker_debug;
@@ -30,6 +32,7 @@ pub const LEASE_SCHEDULER: &str = "scheduler";
 pub const LEASE_REAPER: &str = "reaper";
 pub const LEASE_RETENTION: &str = "retention";
 pub const LEASE_DISPATCHER: &str = "dispatcher";
+pub const LEASE_AUTOSCALER: &str = "autoscaler";
 
 /// Runtime cluster identity and role settings for `atlasuri server`.
 #[derive(Clone)]

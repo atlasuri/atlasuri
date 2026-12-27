@@ -499,6 +499,7 @@ async fn main() -> Result<()> {
             worker_id,
             debug_port,
             debug_host,
+            tags,
         } => {
             let manager_url = manager
                 .map(|s| s.trim().to_string())
@@ -558,6 +559,28 @@ async fn main() -> Result<()> {
             } else {
                 cfg.debug_host = debug_host;
             }
+            let raw_tags: Vec<String> = if !tags.is_empty() {
+                tags
+            } else if let Ok(env_tags) = std::env::var("ATLASURI_WORKER_TAGS") {
+                env_tags
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            for pair in raw_tags {
+                let Some((k, v)) = pair.split_once('=') else {
+                    anyhow::bail!("Invalid --tags entry '{pair}': expected KEY=VALUE");
+                };
+                let key = k.trim();
+                let val = v.trim();
+                if key.is_empty() || val.is_empty() {
+                    anyhow::bail!("Invalid --tags entry '{pair}': key and value must be non-empty");
+                }
+                cfg.tags.insert(key.to_string(), val.to_string());
+            }
 
             let cancel = tokio_util::sync::CancellationToken::new();
             let cancel_sig = cancel.clone();
@@ -587,6 +610,97 @@ async fn main() -> Result<()> {
 
             let agent = cluster::worker_agent::WorkerAgent::new(cfg);
             agent.run(cancel).await?;
+        }
+        Commands::Provisioner { mode } => {
+            match mode {
+                cli::parser::ProvisionerCommands::Local {
+                    listen,
+                    manager,
+                    worker_max_vus,
+                    min_workers,
+                    max_workers,
+                    webhook_secret,
+                    worker_token,
+                    pool,
+                    allow_active_eviction,
+                } => {
+                    let cfg = cluster::provisioner::ProvisionerConfig {
+                        listen,
+                        manager_url: manager,
+                        worker_max_vus: worker_max_vus.max(1),
+                        min_workers,
+                        max_workers: max_workers.max(min_workers),
+                        webhook_secret: webhook_secret
+                            .filter(|s| !s.trim().is_empty())
+                            .or_else(|| {
+                                std::env::var("ATLASURI_SCALE_WEBHOOK_SECRET")
+                                    .ok()
+                                    .filter(|s| !s.trim().is_empty())
+                            }),
+                        worker_token: worker_token
+                            .filter(|s| !s.trim().is_empty())
+                            .or_else(|| {
+                                std::env::var("ATLASURI_WORKER_TOKEN")
+                                    .ok()
+                                    .filter(|s| !s.trim().is_empty())
+                            }),
+                        pool: pool.filter(|s| !s.trim().is_empty()),
+                        allow_active_eviction,
+                    };
+                    let backend = Arc::new(
+                        cluster::provisioner::LocalProcessBackend::from_current_exe()?,
+                    );
+                    cluster::provisioner::run_provisioner_server(cfg, backend).await?;
+                }
+                cli::parser::ProvisionerCommands::Podman {
+                    listen,
+                    manager,
+                    image,
+                    network,
+                    cpu_limit,
+                    memory_limit,
+                    worker_max_vus,
+                    min_workers,
+                    max_workers,
+                    webhook_secret,
+                    worker_token,
+                    pool,
+                    allow_active_eviction,
+                } => {
+                    let cfg = cluster::provisioner::ProvisionerConfig {
+                        listen,
+                        manager_url: manager,
+                        worker_max_vus: worker_max_vus.max(1),
+                        min_workers,
+                        max_workers: max_workers.max(min_workers),
+                        webhook_secret: webhook_secret
+                            .filter(|s| !s.trim().is_empty())
+                            .or_else(|| {
+                                std::env::var("ATLASURI_SCALE_WEBHOOK_SECRET")
+                                    .ok()
+                                    .filter(|s| !s.trim().is_empty())
+                            }),
+                        worker_token: worker_token
+                            .filter(|s| !s.trim().is_empty())
+                            .or_else(|| {
+                                std::env::var("ATLASURI_WORKER_TOKEN")
+                                    .ok()
+                                    .filter(|s| !s.trim().is_empty())
+                            }),
+                        pool: pool.filter(|s| !s.trim().is_empty()),
+                        allow_active_eviction,
+                    };
+                    let backend = Arc::new(cluster::provisioner::PodmanContainerBackend::new(
+                        cluster::provisioner::PodmanBackendConfig {
+                            image,
+                            network,
+                            cpu_limit,
+                            memory_limit,
+                        },
+                    ));
+                    cluster::provisioner::run_provisioner_server(cfg, backend).await?;
+                }
+            }
         }
         Commands::Profiles {
             server,

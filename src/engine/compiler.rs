@@ -8,7 +8,7 @@ use crate::engine::context::redact_map;
 use crate::engine::state::{
     AdaptiveStrategy, CompiledAdaptiveConfig, CompiledAdaptiveSlo, CompiledCircuitBreaker,
     CompiledIterations, CompiledRampUp, CompiledResilienceConfig, ExecutionConfig, ExecutionPlan,
-    ExecutionTask, FunctionalRetryPolicy, PlanMetadata, RampUpStrategy,
+    ExecutionTask, FunctionalRetryPolicy, PlanMetadata, RampUpStrategy, RunPriority,
 };
 use crate::profiles::{CompositeSecretResolver, ProfileRegistry, ResolvedVariables, normalize_env};
 use anyhow::{Result, bail};
@@ -374,8 +374,11 @@ impl Compiler {
         let cassandra = plan.config.as_ref().and_then(|c| c.cassandra.clone());
         let think_time = plan.config.as_ref().and_then(|c| c.think_time.clone());
         validate_think_time(think_time.as_deref(), "config.think_time")?;
+        let is_single_iter_functional = !has_adaptive
+            && run_duration_ms.is_none()
+            && matches!(iterations, None | Some(CompiledIterations::Fixed(1)));
         let resilience = match plan.config.as_ref().and_then(|c| c.resilience.as_ref()) {
-            Some(rc) => Some(compile_resilience_config(rc)?),
+            Some(rc) => Some(compile_resilience_config(rc, is_single_iter_functional)?),
             None => None,
         };
 
@@ -729,7 +732,10 @@ fn compile_adaptive_config(
     })
 }
 
-fn compile_resilience_config(cfg: &ResilienceConfig) -> Result<CompiledResilienceConfig> {
+fn compile_resilience_config(
+    cfg: &ResilienceConfig,
+    is_single_iter_functional: bool,
+) -> Result<CompiledResilienceConfig> {
     let failover_enabled = cfg.failover_enabled.unwrap_or(true);
     let raw_max = cfg.max_shard_reassignments.unwrap_or(2);
     if raw_max > 5 {
@@ -798,6 +804,42 @@ fn compile_resilience_config(cfg: &ResilienceConfig) -> Result<CompiledResilienc
         None => 15_000,
     };
 
+    let worker_pool = match cfg.worker_pool.as_deref() {
+        None => None,
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                bail!("Invalid config.resilience.worker_pool: must not be empty");
+            }
+            if trimmed.eq_ignore_ascii_case("auto") {
+                None
+            } else if trimmed.contains(char::is_whitespace) || trimmed.contains('=') {
+                bail!(
+                    "Invalid config.resilience.worker_pool '{raw}': must not contain whitespace or '='"
+                );
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+    };
+
+    let default_priority = if is_single_iter_functional {
+        RunPriority::High
+    } else {
+        RunPriority::Normal
+    };
+    let priority = match cfg.priority.as_deref() {
+        None => default_priority,
+        Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+            "high" => RunPriority::High,
+            "normal" => RunPriority::Normal,
+            "low" => RunPriority::Low,
+            other => bail!(
+                "Invalid config.resilience.priority '{other}': expected 'high', 'normal', or 'low'"
+            ),
+        },
+    };
+
     Ok(CompiledResilienceConfig {
         failover_enabled,
         max_shard_reassignments,
@@ -806,6 +848,8 @@ fn compile_resilience_config(cfg: &ResilienceConfig) -> Result<CompiledResilienc
         rebalance_on_worker_join,
         rebalance_cooldown_ms,
         drain_timeout_ms,
+        worker_pool,
+        priority,
     })
 }
 

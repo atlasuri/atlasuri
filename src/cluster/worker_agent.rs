@@ -52,6 +52,7 @@ pub struct WorkerAgentConfig {
     pub resource_override: Option<ResourceSampleHook>,
     pub debug_port: Option<u16>,
     pub debug_host: String,
+    pub tags: HashMap<String, String>,
 }
 
 impl std::fmt::Debug for WorkerAgentConfig {
@@ -72,6 +73,7 @@ impl std::fmt::Debug for WorkerAgentConfig {
             .field("resource_override", &self.resource_override.is_some())
             .field("debug_port", &self.debug_port)
             .field("debug_host", &self.debug_host)
+            .field("tags", &self.tags)
             .finish()
     }
 }
@@ -93,6 +95,7 @@ impl WorkerAgentConfig {
             resource_override: None,
             debug_port: None,
             debug_host: "127.0.0.1".to_string(),
+            tags: HashMap::new(),
         }
     }
 }
@@ -1524,7 +1527,8 @@ async fn connect_and_register(
                     cpu_pct,
                     mem_used_mb,
                     mem_total_mb,
-                    tags_json: "{}".to_string(),
+                    tags_json: serde_json::to_string(&config.tags)
+                        .unwrap_or_else(|_| "{}".to_string()),
                 };
                 match client.register_worker(req).await {
                     Ok(_) => return Ok(Some(client)),

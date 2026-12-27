@@ -146,6 +146,38 @@ atlasuri worker --manager http://atlasuri-manager:50051 --max-vus 100
 | `--worker-id <ID>` | `<host>-worker-<uuid>` | `ATLASURI_WORKER_ID` | Explicit Worker node identifier |
 | `--debug-port <PORT>` | — | `ATLASURI_WORKER_DEBUG_PORT` | Opt-in HTTP port exposing `/health`, `/metrics`, and `/debug/pprof/*` |
 | `--debug-host <HOST>` | `127.0.0.1` | `ATLASURI_WORKER_DEBUG_HOST` | Bind host for `--debug-port` listener |
+| `--tags <KEY=VALUE>` | — | `ATLASURI_WORKER_TAGS` | Repeatable worker capability/pool tags (e.g. `--tags pool=functional` or `--tags pool=load`; comma-separated in env) |
+
+#### Elastic Worker Autoscaling (`atlasuri provisioner`, KEDA & Scale Webhook)
+
+Managers expose Prometheus demand gauges (`atlasuri_cluster_desired_workers{pool="..."}`, `atlasuri_cluster_adaptive_headroom_vus`, `atlasuri_cluster_vu_demand_ratio`, `atlasuri_scale_webhook_requests_total{outcome="ok|error|throttled"}`) for KEDA ([`deploy/keda/worker-scaledobject.yaml`](./deploy/keda/worker-scaledobject.yaml)) and optionally emit HMAC-SHA256 signed scale webhooks without embedding cloud SDKs:
+
+- `ATLASURI_UNIT_WORKER_VUS` — Capacity per worker used to compute `desired_workers` (default: embedded worker max VUs).
+- `ATLASURI_MIN_WORKERS` / `ATLASURI_MAX_WORKERS` — Provisioning bounds (defaults: `1` / `10`, clamped to `RunLimiter.max_active_vus`).
+- `ATLASURI_SCALE_WEBHOOK_URL` / `ATLASURI_SCALE_WEBHOOK_SECRET` — Optional webhook endpoint and HMAC-SHA256 signing secret (`X-Atlasuri-Signature: sha256=<hex>`).
+- `ATLASURI_SCALE_UP_COOLDOWN_SECS` / `ATLASURI_SCALE_DOWN_COOLDOWN_SECS` — Webhook cooldowns (defaults: `15` / `60`).
+
+Run the built-in provisioner locally with child processes or Podman containers:
+
+```bash
+# Local subprocess provisioner
+atlasuri provisioner local \
+  --listen 127.0.0.1:8095 \
+  --manager http://127.0.0.1:50051 \
+  --worker-max-vus 40 \
+  --min-workers 1 --max-workers 6 \
+  --webhook-secret "$ATLASURI_SCALE_WEBHOOK_SECRET"
+
+# Podman container provisioner
+atlasuri provisioner podman \
+  --listen 127.0.0.1:8095 \
+  --image localhost/atlasuri/atlasuri:0.1.1 \
+  --network atlasuri-auto-net \
+  --manager http://atlasuri-manager:50051 \
+  --worker-max-vus 40 \
+  --min-workers 1 --max-workers 6 \
+  --webhook-secret "$ATLASURI_SCALE_WEBHOOK_SECRET"
+```
 
 #### Managing Server & Workers
 

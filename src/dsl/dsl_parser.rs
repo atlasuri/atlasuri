@@ -356,6 +356,15 @@ pub struct ResilienceConfig {
     /// Max wait for in-flight iterations during worker `SIGTERM` drain (`1s..=60s`, default: `15s`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drain_timeout: Option<String>,
+
+    /// Target worker pool tag value (`pool=<value>`). Omit or `"auto"` for any healthy worker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_pool: Option<String>,
+
+    /// Scheduling priority lane: `"high"`, `"normal"`, or `"low"`.
+    /// Defaults to `"high"` for single-iteration functional runs, otherwise `"normal"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
 }
 
 /// Closed-loop adaptive load configuration (`config.adaptive`, §3.2).

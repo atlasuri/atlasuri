@@ -1,0 +1,36 @@
+test: load_metrics.elastic_autoscaled_pool_and_priority
+metadata:
+  author: atlasuri-cookbook
+  tags:
+    - autoscaling
+    - keda
+    - webhook
+    - pool-affinity
+    - priority
+config:
+  virtual_users: 40
+  duration: 20s
+  mock_strategy: disabled
+  resilience:
+    failover_enabled: true
+    max_shard_reassignments: 2
+    requeue_grace_timeout: 30s
+    functional_retry_policy: safe_replay
+    rebalance_on_worker_join: true
+    rebalance_cooldown: 10s
+    drain_timeout: 15s
+    worker_pool: load
+    priority: normal
+scenario:
+  - name: health_probe
+    protocol: http
+    method: GET
+    endpoint: http://localhost:8080/get
+    validate:
+      - response.status == 200
+validation:
+  business_rules:
+    - name: all_requests_succeeded
+      actual: "metrics.unrecovered_failures"
+      operator: "=="
+      threshold: 0.0

@@ -217,6 +217,10 @@ pub struct PrometheusMetrics {
     shard_rebalances_elastic: AtomicU64,
     shard_rebalances_drain: AtomicU64,
     stale_epoch_rejections_total: AtomicU64,
+    cluster_adaptive_headroom_vus: AtomicU64,
+    cluster_vu_demand_ratio_bits: AtomicU64,
+    cluster_desired_workers: RwLock<BTreeMap<String, u64>>,
+    scale_webhook_requests_total: RwLock<BTreeMap<String, u64>>,
     circuit_breaker_trips_total: RwLock<BTreeMap<CircuitBreakerTripKey, u64>>,
     data_feed_rows_leased_total: RwLock<BTreeMap<DataFeedRowsLeasedKey, u64>>,
     data_feed_cache_requests_total: RwLock<BTreeMap<String, u64>>,
@@ -561,6 +565,41 @@ impl PrometheusMetrics {
         }
     }
 
+    /// Updates Stage 5 autoscaler demand gauges across all pools.
+    pub fn update_autoscaler_demand(
+        &self,
+        adaptive_headroom_vus: u64,
+        vu_demand_ratio: f64,
+        desired_workers_by_pool: &BTreeMap<String, u32>,
+    ) {
+        self.cluster_adaptive_headroom_vus
+            .store(adaptive_headroom_vus, Ordering::Relaxed);
+        let safe_ratio = if vu_demand_ratio.is_finite() && vu_demand_ratio >= 0.0 {
+            vu_demand_ratio
+        } else {
+            0.0
+        };
+        self.cluster_vu_demand_ratio_bits
+            .store(safe_ratio.to_bits(), Ordering::Relaxed);
+        let mut guard = self
+            .cluster_desired_workers
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.clear();
+        for (pool, desired) in desired_workers_by_pool {
+            guard.insert(pool.clone(), u64::from(*desired));
+        }
+    }
+
+    /// Increments `atlasuri_scale_webhook_requests_total{outcome}`.
+    pub fn record_scale_webhook_outcome(&self, outcome: &str) {
+        let mut guard = self
+            .scale_webhook_requests_total
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard.entry(outcome.to_string()).or_insert(0) += 1;
+    }
+
     /// Renders all metrics in Prometheus text exposition format (`0.0.4`).
     #[must_use]
     #[hotpath::measure]
@@ -864,6 +903,53 @@ impl PrometheusMetrics {
             "Total requested VUs across runs waiting in the FIFO cluster queue",
             self.cluster_queued_vus.load(Ordering::Relaxed),
         );
+        write_gauge(
+            &mut out,
+            "atlasuri_cluster_adaptive_headroom_vus",
+            "Additional VUs needed by active adaptive runs approaching worker or CPU capacity",
+            self.cluster_adaptive_headroom_vus.load(Ordering::Relaxed),
+        );
+        let demand_ratio =
+            f64::from_bits(self.cluster_vu_demand_ratio_bits.load(Ordering::Relaxed));
+        let _ = writeln!(
+            out,
+            "# HELP atlasuri_cluster_vu_demand_ratio Ratio of total VU demand (active + queued + adaptive headroom) to cluster capacity"
+        );
+        let _ = writeln!(out, "# TYPE atlasuri_cluster_vu_demand_ratio gauge");
+        let _ = writeln!(out, "atlasuri_cluster_vu_demand_ratio {demand_ratio:.4}");
+        {
+            let desired = self
+                .cluster_desired_workers
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
+            let _ = writeln!(
+                out,
+                "# HELP atlasuri_cluster_desired_workers Desired number of worker replicas per pool for KEDA/HPA scaling"
+            );
+            let _ = writeln!(out, "# TYPE atlasuri_cluster_desired_workers gauge");
+            for (pool, val) in desired.iter() {
+                let esc = escape_label_value(pool);
+                let _ = writeln!(out, "atlasuri_cluster_desired_workers{{pool=\"{esc}\"}} {val}");
+            }
+        }
+        {
+            let outcomes = self
+                .scale_webhook_requests_total
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
+            let _ = writeln!(
+                out,
+                "# HELP atlasuri_scale_webhook_requests_total Total scale webhook notifications by outcome"
+            );
+            let _ = writeln!(out, "# TYPE atlasuri_scale_webhook_requests_total counter");
+            for key in ["ok", "error", "throttled"] {
+                let val = outcomes.get(key).copied().unwrap_or(0);
+                let _ = writeln!(
+                    out,
+                    "atlasuri_scale_webhook_requests_total{{outcome=\"{key}\"}} {val}"
+                );
+            }
+        }
         let _ = writeln!(
             out,
             "# HELP atlasuri_lost_shards_total Total shards failed due to expired worker leases"

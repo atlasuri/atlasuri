@@ -145,11 +145,42 @@ struct EligibleWorker<'a> {
     eff_vus: u32,
 }
 
+/// Returns `true` if a worker's JSON tags match the requested `pool` affinity.
+///
+/// - When `pool` is `None` or `"auto"` (case-insensitive), every worker matches.
+/// - Otherwise, the worker's `tags_json` must be a JSON object with `"pool"` equal to `pool`.
+#[must_use]
+pub fn worker_matches_pool(tags_json: &str, pool: Option<&str>) -> bool {
+    let Some(raw_pool) = pool.map(str::trim).filter(|p| !p.is_empty()) else {
+        return true;
+    };
+    if raw_pool.eq_ignore_ascii_case("auto") {
+        return true;
+    }
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(tags_json) else {
+        return false;
+    };
+    val.get("pool")
+        .and_then(|v| v.as_str())
+        .is_some_and(|worker_pool| worker_pool.trim() == raw_pool)
+}
+
 /// Plans shard slices `[vu_start, vu_end)` across eligible online workers using resource headroom.
 #[must_use]
 pub fn plan_run_shards(
     requested_vus: u32,
     workers: &[WorkerRecord],
+    now: DateTime<Utc>,
+) -> PlacementDecision {
+    plan_run_shards_for_pool(requested_vus, workers, None, now)
+}
+
+/// Plans shard slices `[vu_start, vu_end)` across eligible online workers matching `pool`.
+#[must_use]
+pub fn plan_run_shards_for_pool(
+    requested_vus: u32,
+    workers: &[WorkerRecord],
+    pool: Option<&str>,
     now: DateTime<Utc>,
 ) -> PlacementDecision {
     if requested_vus == 0 {
@@ -164,6 +195,7 @@ pub fn plan_run_shards(
                 && !w.status.eq_ignore_ascii_case("draining")
                 && w.accepting_work
                 && w.available_vus > 0
+                && worker_matches_pool(&w.tags_json, pool)
         })
         .filter_map(|w| {
             let eff = compute_effective_available_vus(

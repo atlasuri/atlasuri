@@ -190,6 +190,16 @@ atlasuri run --plan cookbook/recipes/07_load_metrics_sla/11_adaptive_load_breakp
 
 Adds `config.resilience` alongside `config.adaptive` (also works on functional `iterations:` and `duration:` runs). When a distributed worker crashes or drains on `SIGTERM`, the Manager bumps `run_shards.shard_epoch`, fences stale payloads (`atlasuri_stale_epoch_rejections_total`), requeues the shard onto a healthy worker up to `max_shard_reassignments`, and deduplicates metrics/traces to each shard's winning `shard_epoch`. Newly online workers receive elastic shards (`is_elastic: true`) after `rebalance_cooldown`, triggering a single-window `Hold("worker_rebalance")` in `AdaptiveController`.
 
+---
+
+## Layer 13 — Elastic Autoscaled Pools & Priority Lanes
+
+### Recipe 7.13: Worker Pool Affinity, Priority Lanes & Scale Webhooks
+- **Status:** `Verified`
+- **Recipe File:** [`13_elastic_autoscaled_pool_and_priority.yaml`](../../cookbook/recipes/07_load_metrics_sla/13_elastic_autoscaled_pool_and_priority.yaml)
+
+Routes load runs exclusively onto workers registered with `--tags pool=load` while allowing high-priority functional runs (`priority: high`, `worker_pool: functional`) to bypass blocked load queues. Leader Managers emit `atlasuri_cluster_desired_workers{pool="..."}` for [`deploy/keda/worker-scaledobject.yaml`](../../deploy/keda/worker-scaledobject.yaml) and optional HMAC-SHA256 signed webhooks consumed by `atlasuri provisioner local|podman` with idle-first scale-down.
+
 ## Compile & Runtime Guardrails
 
 Verified by `cookbook_chapter_07_load_and_sla_guardrails` in [`tests/cookbook_test.rs`](../../tests/cookbook_test.rs):

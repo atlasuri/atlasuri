@@ -1,18 +1,24 @@
+use crate::cluster::autoscaler::{
+    AutoscalerConfig, ClusterDemandReport, ScaleWebhookClient, compute_cluster_demand,
+};
 use crate::cluster::placement::{
-    PlacementDecision, compute_effective_available_vus, plan_run_shards,
+    PlacementDecision, compute_effective_available_vus, plan_run_shards_for_pool,
+    worker_matches_pool,
 };
 use crate::cluster::{
-    HEARTBEAT_INTERVAL_SECS, LEADER_LEASE_TTL_SECS, LEASE_DISPATCHER, LEASE_REAPER,
-    NODE_OFFLINE_AFTER_SECS, WORKER_OVERLOAD_THRESHOLD_PCT,
+    HEARTBEAT_INTERVAL_SECS, LEADER_LEASE_TTL_SECS, LEASE_AUTOSCALER, LEASE_DISPATCHER,
+    LEASE_REAPER, NODE_OFFLINE_AFTER_SECS, WORKER_OVERLOAD_THRESHOLD_PCT,
 };
-use crate::engine::state::{ExecutionPlan, FunctionalRetryPolicy, RunState};
+use crate::engine::state::{
+    CompiledIterations, ExecutionPlan, FunctionalRetryPolicy, RunPriority, RunState,
+};
 use crate::engine::storage::{
     ArtifactStore, ControlPlaneStore, ManagerRecord, RunShardRecord, SqlStore, WorkerRecord,
 };
 use crate::metrics::{RebalanceEvent, RebalanceSummary};
 use anyhow::Result;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use tokio::time::Duration;
@@ -52,6 +58,10 @@ pub struct ClusterCoordinator {
     pub is_scheduler_leader: Arc<AtomicBool>,
     pub started_at: DateTime<Utc>,
     pub prometheus: Option<Arc<crate::admin::metrics::PrometheusMetrics>>,
+    pub autoscaler: Option<Arc<ScaleWebhookClient>>,
+    pub autoscaler_config: Option<AutoscalerConfig>,
+    pub adaptive_headroom_fn: Option<Arc<dyn Fn() -> u64 + Send + Sync>>,
+    pub limiter_max_vus: Option<u64>,
 }
 
 impl ClusterCoordinator {
@@ -79,6 +89,10 @@ impl ClusterCoordinator {
             is_scheduler_leader: Arc::new(AtomicBool::new(false)),
             started_at: Utc::now(),
             prometheus: None,
+            autoscaler: None,
+            autoscaler_config: None,
+            adaptive_headroom_fn: None,
+            limiter_max_vus: None,
         }
     }
 
@@ -89,6 +103,35 @@ impl ClusterCoordinator {
         prometheus: Arc<crate::admin::metrics::PrometheusMetrics>,
     ) -> Self {
         self.prometheus = Some(prometheus);
+        self
+    }
+
+    /// Attaches autoscaler demand calculation settings and optional signed webhook client.
+    #[must_use]
+    pub fn with_autoscaler(
+        mut self,
+        config: AutoscalerConfig,
+        client: Option<Arc<ScaleWebhookClient>>,
+    ) -> Self {
+        self.autoscaler_config = Some(config);
+        self.autoscaler = client;
+        self
+    }
+
+    /// Attaches a callback reporting extra VUs needed by active adaptive runs.
+    #[must_use]
+    pub fn with_adaptive_headroom_fn(
+        mut self,
+        f: Arc<dyn Fn() -> u64 + Send + Sync>,
+    ) -> Self {
+        self.adaptive_headroom_fn = Some(f);
+        self
+    }
+
+    /// Attaches the server's `RunLimiter.max_active_vus()` cap to clamp `desired_workers`.
+    #[must_use]
+    pub fn with_limiter_max_vus(mut self, max_vus: u64) -> Self {
+        self.limiter_max_vus = Some(max_vus);
         self
     }
 
@@ -503,9 +546,13 @@ impl ClusterCoordinator {
             if plan.config.adaptive.is_none() && plan.config.run_duration_ms.is_none() {
                 continue;
             }
-            let (rebalance_enabled, cooldown_ms) = match &plan.config.resilience {
-                Some(r) => (r.rebalance_on_worker_join, r.rebalance_cooldown_ms),
-                None => (true, 10_000),
+            let (rebalance_enabled, cooldown_ms, target_pool) = match &plan.config.resilience {
+                Some(r) => (
+                    r.rebalance_on_worker_join,
+                    r.rebalance_cooldown_ms,
+                    r.worker_pool.as_deref(),
+                ),
+                None => (true, 10_000, None),
             };
             if !rebalance_enabled {
                 continue;
@@ -530,7 +577,10 @@ impl ClusterCoordinator {
             let candidates: Vec<&WorkerRecord> = online_workers
                 .iter()
                 .copied()
-                .filter(|w| !busy_workers.contains(w.worker_id.as_str()))
+                .filter(|w| {
+                    !busy_workers.contains(w.worker_id.as_str())
+                        && worker_matches_pool(&w.tags_json, target_pool)
+                })
                 .collect();
             if candidates.is_empty() {
                 continue;
@@ -636,28 +686,70 @@ impl ClusterCoordinator {
             });
         }
 
+        // Resolve priority lanes and pool affinity, then sort by `(priority DESC, fifo_idx ASC)`.
+        struct QueuedItem {
+            fifo_idx: usize,
+            run_id: String,
+            vus: u32,
+            priority: RunPriority,
+            pool: Option<String>,
+        }
+        let mut items: Vec<QueuedItem> = Vec::with_capacity(queued.len());
+        for (fifo_idx, (run_id, vus)) in queued.into_iter().enumerate() {
+            let (priority, pool) = match self.store.get_run_async(&run_id).await? {
+                Some(raw) => match serde_json::from_str::<ExecutionPlan>(&raw) {
+                    Ok(plan) => {
+                        let is_single_iter_functional = plan.config.adaptive.is_none()
+                            && plan.config.run_duration_ms.is_none()
+                            && matches!(
+                                plan.config.iterations,
+                                None | Some(CompiledIterations::Fixed(1))
+                            );
+                        match plan.config.resilience {
+                            Some(r) => (r.priority, r.worker_pool),
+                            None if is_single_iter_functional => (RunPriority::High, None),
+                            None => (RunPriority::Normal, None),
+                        }
+                    }
+                    Err(_) => (RunPriority::Normal, None),
+                },
+                None => (RunPriority::Normal, None),
+            };
+            items.push(QueuedItem {
+                fifo_idx,
+                run_id,
+                vus,
+                priority,
+                pool,
+            });
+        }
+        items.sort_by(|a, b| b.priority.cmp(&a.priority).then_with(|| a.fifo_idx.cmp(&b.fifo_idx)));
+
         let mut workers = self.store.list_workers().await?;
         let mut runs_dispatched = 0usize;
         let mut shards_created = 0usize;
         let mut remaining_queued_runs = 0usize;
         let mut remaining_queued_vus = 0u64;
 
-        let mut head_blocked = false;
-        for (run_id, vus) in queued {
-            if head_blocked {
+        // Track blocked `(priority, pool)` lanes so a blocked normal/load run never starves
+        // high-priority functional runs or runs targeting a different worker pool.
+        let mut blocked_lanes: HashSet<(RunPriority, Option<String>)> = HashSet::new();
+        for item in items {
+            let lane = (item.priority, item.pool.clone());
+            if blocked_lanes.contains(&lane) {
                 remaining_queued_runs += 1;
-                remaining_queued_vus += u64::from(vus);
+                remaining_queued_vus += u64::from(item.vus);
                 continue;
             }
 
-            match plan_run_shards(vus, &workers, now) {
+            match plan_run_shards_for_pool(item.vus, &workers, item.pool.as_deref(), now) {
                 PlacementDecision::InsufficientCapacity { .. } => {
-                    // Strict FIFO head-of-line: hold subsequent queued runs until headroom opens.
-                    head_blocked = true;
+                    blocked_lanes.insert(lane);
                     remaining_queued_runs += 1;
-                    remaining_queued_vus += u64::from(vus);
+                    remaining_queued_vus += u64::from(item.vus);
                 }
                 PlacementDecision::Assigned(planned) => {
+                    let run_id = item.run_id;
                     let shard_records: Vec<RunShardRecord> = planned
                         .iter()
                         .map(|p| RunShardRecord {
@@ -711,7 +803,7 @@ impl ClusterCoordinator {
                         }
                     } else {
                         remaining_queued_runs += 1;
-                        remaining_queued_vus += u64::from(vus);
+                        remaining_queued_vus += u64::from(item.vus);
                     }
                 }
             }
@@ -738,7 +830,109 @@ impl ClusterCoordinator {
         })
     }
 
-    /// Spawns periodic heartbeat, reaper, and FIFO dispatcher tasks until `cancel` is triggered.
+    /// Executes one lease-guarded autoscaler reconciliation pass updating Prometheus gauges
+    /// and emitting a signed scale webhook when `desired_workers != current_workers`.
+    pub async fn reconcile_autoscaler_once(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<Option<ClusterDemandReport>> {
+        let Some(ref cfg) = self.autoscaler_config else {
+            return Ok(None);
+        };
+        let acquired = self
+            .store
+            .try_acquire_lease(
+                LEASE_AUTOSCALER,
+                &self.manager_id,
+                LEADER_LEASE_TTL_SECS,
+                now,
+            )
+            .await?;
+        if !acquired {
+            return Ok(None);
+        }
+
+        let mut workers = self.store.list_workers().await?;
+        let active_shards = self.store.list_active_shards().await?;
+        let queued = self.store.list_queued_runs_fifo(200).await?;
+        let queued_runs = u64::try_from(queued.len()).unwrap_or(u64::MAX);
+        let mut queued_vus_total = 0u64;
+        let mut queued_vus_by_pool: BTreeMap<String, u64> = BTreeMap::new();
+        for (run_id, vus) in queued {
+            queued_vus_total = queued_vus_total.saturating_add(u64::from(vus));
+            if let Ok(Some(raw)) = self.store.get_run_async(&run_id).await
+                && let Ok(plan) = serde_json::from_str::<ExecutionPlan>(&raw)
+                && let Some(pool) = plan
+                    .config
+                    .resilience
+                    .and_then(|r| r.worker_pool)
+                    .filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case("auto"))
+            {
+                *queued_vus_by_pool.entry(pool).or_insert(0) += u64::from(vus);
+            }
+        }
+
+        // Overlay authoritative `run_shards` counts/VUs onto worker heartbeat snapshots so
+        // freshly dispatched shards (before the worker's next heartbeat) are never miscounted
+        // as idle or allowed into `idle_worker_ids`.
+        let mut shard_counts: BTreeMap<String, u32> = BTreeMap::new();
+        let mut shard_vus: BTreeMap<String, u32> = BTreeMap::new();
+        let worker_ids: HashSet<String> = workers.iter().map(|w| w.worker_id.clone()).collect();
+        for s in &active_shards {
+            let vus = s.vu_end.saturating_sub(s.vu_start);
+            let owner = s.worker_id.as_deref().or(s.target_worker_id.as_deref());
+            if let Some(id) = owner
+                && worker_ids.contains(id)
+            {
+                *shard_counts.entry(id.to_string()).or_insert(0) += 1;
+                *shard_vus.entry(id.to_string()).or_insert(0) += vus;
+            } else {
+                queued_vus_total = queued_vus_total.saturating_add(u64::from(vus));
+            }
+        }
+        for w in &mut workers {
+            if let Some(&cnt) = shard_counts.get(&w.worker_id) {
+                w.active_shards = w.active_shards.max(cnt);
+            }
+            if let Some(&vus) = shard_vus.get(&w.worker_id) {
+                w.active_vus = w.active_vus.max(vus);
+            }
+        }
+
+        let adaptive_headroom_vus = self
+            .adaptive_headroom_fn
+            .as_ref()
+            .map_or(0, |f| f());
+        let report = compute_cluster_demand(
+            &workers,
+            queued_runs,
+            queued_vus_total,
+            &queued_vus_by_pool,
+            adaptive_headroom_vus,
+            cfg,
+            self.limiter_max_vus,
+            now,
+        );
+
+        if let Some(prom) = &self.prometheus {
+            prom.update_autoscaler_demand(
+                report.adaptive_headroom_vus,
+                report.vu_demand_ratio,
+                &report.desired_workers_by_pool,
+            );
+        }
+
+        if let Some(client) = &self.autoscaler {
+            let outcome = client.maybe_send(&self.manager_id, &report, now).await;
+            if let (Some(prom), Some(label)) = (&self.prometheus, outcome.metric_label()) {
+                prom.record_scale_webhook_outcome(label);
+            }
+        }
+
+        Ok(Some(report))
+    }
+
+    /// Spawns periodic heartbeat, reaper, FIFO dispatcher, and autoscaler tasks until `cancel` is triggered.
     pub fn spawn_background_tasks(
         &self,
         embedded_worker: Option<(String, u32, Arc<AtomicU32>, Arc<AtomicU32>)>,
@@ -817,15 +1011,36 @@ impl ClusterCoordinator {
         // 3. 1s FIFO dispatcher loop (lease-guarded)
         {
             let coord = self.clone();
+            let cancel_disp = cancel.clone();
             tokio::spawn(async move {
                 let mut ticker = tokio::time::interval(Duration::from_secs(1));
                 ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 loop {
                     tokio::select! {
-                        _ = cancel.cancelled() => break,
+                        _ = cancel_disp.cancelled() => break,
                         _ = ticker.tick() => {
                             if let Err(e) = coord.dispatch_queued_runs_once(Utc::now()).await {
                                 warn!(manager_id = %coord.manager_id, "cluster FIFO dispatcher tick failed: {e}");
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
+        // 4. 5s Autoscaler demand & signed webhook reconcile loop (lease-guarded)
+        if self.autoscaler_config.is_some() {
+            let coord = self.clone();
+            tokio::spawn(async move {
+                let mut ticker =
+                    tokio::time::interval(Duration::from_secs(HEARTBEAT_INTERVAL_SECS));
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    tokio::select! {
+                        _ = cancel.cancelled() => break,
+                        _ = ticker.tick() => {
+                            if let Err(e) = coord.reconcile_autoscaler_once(Utc::now()).await {
+                                warn!(manager_id = %coord.manager_id, "cluster autoscaler tick failed: {e}");
                             }
                         }
                     }

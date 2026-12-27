@@ -1140,7 +1140,7 @@ fn cookbook_doc_index_consistency() {
 
     // Every recipe YAML under cookbook/recipes/07_load_metrics_sla must be linked in both COOKBOOK.md and ch7_md
     let ch7_recipes = collect_yaml_files(&root.join("cookbook/recipes/07_load_metrics_sla"));
-    assert_eq!(ch7_recipes.len(), 12, "Expected 12 Chapter 7 recipe files");
+    assert_eq!(ch7_recipes.len(), 13, "Expected 13 Chapter 7 recipe files");
 
     for recipe_path in &ch7_recipes {
         let fname = recipe_path.file_name().unwrap().to_str().unwrap();

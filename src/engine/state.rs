@@ -83,6 +83,28 @@ pub enum FunctionalRetryPolicy {
     FailFast,
 }
 
+/// Queue scheduling priority lane under `config.resilience.priority`.
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RunPriority {
+    Low = 0,
+    #[default]
+    Normal = 1,
+    High = 2,
+}
+
+impl RunPriority {
+    /// Returns the canonical wire string for this priority lane.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Normal => "normal",
+            Self::High => "high",
+        }
+    }
+}
+
 /// Compiled distributed failover and elastic rebalancing configuration from `config.resilience`.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct CompiledResilienceConfig {
@@ -93,6 +115,10 @@ pub struct CompiledResilienceConfig {
     pub rebalance_on_worker_join: bool,
     pub rebalance_cooldown_ms: u64,
     pub drain_timeout_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_pool: Option<String>,
+    #[serde(default)]
+    pub priority: RunPriority,
 }
 
 impl Default for CompiledResilienceConfig {
@@ -105,6 +131,8 @@ impl Default for CompiledResilienceConfig {
             rebalance_on_worker_join: true,
             rebalance_cooldown_ms: 10_000,
             drain_timeout_ms: 15_000,
+            worker_pool: None,
+            priority: RunPriority::Normal,
         }
     }
 }
