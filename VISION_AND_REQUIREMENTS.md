@@ -1,6 +1,6 @@
 # <img src="./atlasuri-asset-library/assets/icons/adaptive/atlasuri-mark.svg" width="26" height="26" alt="atlasuri" /> atlasuri: Vision and Requirements
 
-## Date: July 27, 2026 (Updated)
+## Date: December 27, 2026 (Updated for v0.1.2)
 ### Original: July 18, 2026
 
 ---
@@ -31,7 +31,7 @@ atlasuri's core thesis is simple: **the testing tool and the code-generation age
 
 1. **AI-First, Human-Friendly.** Every input and output is designed for machine consumption — YAML in, structured JSON out, programmatic API access — while remaining readable and authorable by humans. The DSL is simple enough for a developer to write a test in 10 minutes, and structured enough for an agent to generate one in 10 seconds.
 
-2. **Protocol-Agnostic Orchestration.** A single test can span HTTP, Kafka, PostgreSQL, Cassandra, EventHub, gRPC, and embedded scripts. The DSL abstracts away protocol differences; the engine handles the wiring. A step is a step, whether it sends an HTTP POST or inserts a row into a database.
+2. **Protocol-Agnostic Orchestration.** A single test can span HTTP, gRPC, Kafka/Event Hubs, PostgreSQL, Cassandra, LDAP/LDAPS, SolrCloud, Azure Cosmos DB NoSQL, Arrow Flight / FlightSQL, and embedded Rhai scripts. The DSL abstracts away protocol differences; the engine handles the wiring. A step is a step, whether it sends an HTTP POST or inserts a row into a database.
 
 3. **Temporal and Causal Awareness.** atlasuri doesn't just check that things happened — it checks that things happened *in the right order, within the right time window, and with the right causal relationships.* Temporal assertions like `within: 5s`, async observation patterns, and CDC tracking are first-class DSL constructs, not afterthoughts.
 
@@ -39,7 +39,7 @@ atlasuri's core thesis is simple: **the testing tool and the code-generation age
 
 5. **Failure as a First-Class Concept.** Tests don't just pass or fail. Every step records its context before and after execution, latency, retry attempts, and the exact failure reason. The control flow graph supports `on_success` / `on_failure` branching, so recovery logic is part of the test definition, not an external concern.
 
-6. **Rust-Native Performance.** The engine is written entirely in Rust. No GC pauses, no interpreter overhead, no JVM warmup. Protocol executors run as async Tokio tasks. The embedded Sled database provides sub-millisecond telemetry writes. The Rhai scripting engine compiles to native AST without a VM. This is not a wrapper around a scripting language — it is a systems-level tool.
+6. **Rust-Native Performance.** The engine is written entirely in Rust. No GC pauses, no interpreter overhead, no JVM warmup. Protocol executors run as async Tokio tasks. Unified SQLite (local) / PostgreSQL (distributed) storage via `sqlx` provides reliable persistence and telemetry (with Sled used for lightweight profiles/config). The Rhai scripting engine compiles to native AST without a VM. This is not a wrapper around a scripting language — it is a systems-level tool.
 
 ---
 
@@ -63,73 +63,61 @@ atlasuri's core thesis is simple: **the testing tool and the code-generation age
 - **VuContext & Interpolation** — Thread-local context with `${variable}` interpolation, variable extraction from protocol responses, and boolean rule evaluation for `validate:` blocks.
 
 #### Protocol Executors
-- **HTTP** — Full `reqwest`-based executor with method support (GET, POST, PUT, DELETE), JSON body serialization, header injection, response body/header extraction, and cookie support.
-- **PostgreSQL** — `sqlx`-based executor with parameterized queries, row extraction, and connection pooling.
-- **Cassandra** — `scylla`-based executor with CQL query execution, keyspace management, and eventual consistency patterns.
-- **Kafka / EventHub** — `rskafka`-based executor with topic publish, partition awareness, and message serialization.
-- **Rhai Scripting** — Embedded `rhai` engine that injects `VuContext.variables` as a Rhai `Map`, executes user-defined scripts, and extracts mutations back into the context. Supports math, conditionals, string operations, and custom logic.
+- **HTTP** — Full `reqwest`-based executor with method support (`GET`, `POST`, `PUT`, `DELETE`, etc.), JSON/form/raw body serialization, header injection, extraction, TLS/mTLS profiles, and optional per-VU isolated clients.
+- **gRPC** — Generic `tonic` + `prost-reflect` + `protox` executor supporting unary and server-streaming calls, Server Reflection, `config.grpc` defaults (including `preserve_proto_field_names`), TLS/mTLS, and `grpc-status-details-bin` decoding.
+- **PostgreSQL** — `sqlx`-based executor with parameterized queries, write/mutation support, row extraction, and connection pooling.
+- **Cassandra** — `scylla`-based executor with CQL read/write execution, keyspace management, and eventual consistency patterns.
+- **Kafka / Event Hubs** — `rskafka`-based publish and `mode: observe` temporal assertions with `PLAIN`, `SCRAM-SHA-256`, `SCRAM-SHA-512`, SSL/mTLS, and `OAUTHBEARER` auth.
+- **LDAP / LDAPS, SolrCloud, Cosmos DB NoSQL & Arrow Flight / FlightSQL** — First-class enterprise directory, search, document, and OLAP/data-source connectors with pooling and profile support.
+- **Rhai Scripting** — Embedded `rhai` engine that injects `VuContext.variables` as a Rhai `Map`, executes user-defined scripts, and extracts mutations back into the context.
 
-#### Control Flow Graph
-- **Sequential Execution** — Implicit step-by-step ordering with dependency tracking.
-- **`on_success` / `on_failure` Branching** — Steps can route to named recovery or skip steps based on execution outcome.
-- **`within` Temporal Polling** — Steps can poll with a deadline (e.g., `within: 5s`), retrying until a condition is met or the duration expires.
-- **`loop` Semantics** — Numeric count loops (`count: 5`), collection iteration (`over: item, from: ${list}`), and dynamic count resolution from context variables.
-- **`async` / `wait_for` Synchronization** — Steps can declare `async: true` to execute in the background, with downstream steps using `wait_for: [step_name]` to synchronize.
-- **Step-Level Timeouts** — Each step can declare a `timeout:` that wraps the protocol execution in a `tokio::time::timeout`, failing the step if exceeded.
-- **Run-Level Timeout** — Global `timeout:` in config that caps the entire run duration.
+#### Load Testing, Observability & Closed-Loop Adaptive Control
+- **Ramp-Up & Pacing** — Linear, step, and normal-distribution `ramp_up`, fixed `iterations` / `until_eof`, `duration`, `think_time`, and jittered `delay`.
+- **Closed-Loop Adaptive Load (`config.adaptive`)** — AIMD + binary-search breakpoint finder (`AdaptiveController`) with `slo.max_p99_ms`, `slo.max_error_rate`, `max_client_cpu` self-bottleneck guardrail, `settle_window`, `min_window_samples`, `confirm_breaches`, and graceful `watch<usize>` VU parking.
+- **Smooth Distributed Sampling** — Decoupled Manager evaluation ticker and per-shard `bucket_duration_ms` RPS normalization eliminating heartbeat-aliasing sawtooth artifacts.
+- **Custom Metrics & Business Rules** — `track_metric` (numeric, boolean, multi-dimensional `by_dimension`), `HDRHistogram` latency percentiles (`p50`/`p90`/`p95`/`p99`), `validation.business_rules` SLA gates, and `RunComparisonReport`.
+- **Observability** — Prometheus `/metrics` exposition, optional OpenTelemetry OTLP export, Grafana dashboards/alerts, and opt-in `hotpath-rs` profiling.
 
-#### Mock and Chaos Simulation
-- **Mock Strategy** (`auto` / `disabled` / `required`) — Global config that controls whether steps use mock responses, real protocol calls, or require mocks. Script-only steps bypass mock requirements.
-- **Mock Responses** — Steps can define `mock.response` with `status`, `latency`, and `body` to simulate external services without network calls.
-- **Chaos Injection** — `mock.behavior` supports `error_rate` (probabilistic failure injection), `error_response` (custom error codes), and simulated latency.
+#### Distributed Cluster, Resilience & Elastic Autoscaling
+- **Manager / Worker Architecture** — Stateless gRPC workers (`atlasuri worker --tags KEY=VALUE`) coordinated by `atlasuri server --manager-only` with leader leases, resource-aware FIFO placement, bearer token auth, and dead-man switch cancellation.
+- **Dynamic Rebalancing & Resilient Shard Failover (`config.resilience`)** — Worker crash and graceful `SIGTERM` handoff, `shard_epoch` fencing, winning-epoch aggregation, `safe_replay` / `fail_fast` functional policies, and mid-run elastic shard attachment with `Hold("worker_rebalance")`.
+- **Elastic Worker Autoscaling** — Prometheus demand gauges (`atlasuri_cluster_desired_workers`, `atlasuri_cluster_adaptive_headroom_vus`, `atlasuri_cluster_vu_demand_ratio`), KEDA `ScaledObject` manifest (`deploy/keda/worker-scaledobject.yaml`), HMAC-SHA256 signed Scale Webhook (`ATLASURI_SCALE_WEBHOOK_URL`), built-in `atlasuri provisioner local|podman`, worker pool affinity (`--tags pool=functional|load`), and priority scheduling (`high` / `normal` / `low`).
 
-#### Infrastructure
-- **Admin REST API** — Actix-web server on port 8080 with endpoints for submitting runs (`POST /api/v1/tests/run`), listing runs, querying status, fetching step-level results, system metrics history, and an async audit demo.
-- **Admin Dashboard UI** — Single-page HTML dashboard with real-time run monitoring, step-level telemetry inspection, namespace filtering, system metrics visualization, and execution history.
-- **CLI Client** (`atlasuri-client`) — Command-line tool for submitting YAML test plans, querying run status, and listing runs.
-- **Sled Embedded Storage** — All run plans, execution states, step-level telemetry (context_before, context_after, latency, status), and VU context are persisted to an embedded Sled key-value store.
-- **Docker Support** — Dockerfile and `docker-compose.yaml` for containerized deployment with PostgreSQL, Cassandra, and Kafka infrastructure.
-- **Simulator Server** — Built-in mock HTTP server on port 8081 for testing without external dependencies.
+#### Data Generation, Feeds & Scheduling
+- **Built-in Faker (`$faker.*`)** — Synthetic data generation (UUIDs, names, addresses, internet, commerce).
+- **External & HA Data Sources** — CSV (including headerless), JSON, PostgreSQL, Arrow Flight, Cosmos, Solr, and LDAP feeds with streaming/mmap, Elias-Fano sidecars, content-addressed gRPC distribution, and distributed HA batch leasing.
+- **Scheduled & Suite Execution** — Persistent test cases, versions, named test suites, and cron/one-time schedules.
+
+#### AI / MCP & Infrastructure
+- **MCP Server (`atlasuri mcp`)** — Streamable HTTP, SSE, and stdio transports exposing spec lookup (`get_dsl_specification`), run execution, `get_run_results` (including `adaptive_load` & `rebalance`), cluster status, and dataset management (`upload_data_source`, `update_data_source`, `delete_data_source`).
+- **Admin REST API & Dashboard UI** — Actix-web server on port `8080` (with optional Bearer token / OIDC auth) and single-page React/Vite dashboard.
+- **CLI Binaries** — `atlasuri` (alias `atl`) and `atlasuri-client`, packaged via Homebrew (`Formula/atlasuri.rb`) and multi-arch Docker images (`linux/amd64` + `linux/arm64`).
+- **Unified SQL Storage (`src/engine/storage/sql_store/`)** — Modular 12-file directory module supporting SQLite (local) and PostgreSQL (distributed/HA) with idempotent schema migrations, run retention pruning, and gzip-compressed artifacts.
+- **Docker Support** — Multi-arch `Dockerfile`, `docker-compose.yaml`, and GitHub Actions release/Docker Hub workflows.
+- **Simulator Server** — Built-in mock HTTP server on port `8081` for testing without external dependencies.
 
 #### Documentation
-- **DSL Specification** (`DSL_SPECIFICATION.md`) — 2,500-line RFC-style specification covering all eDSL syntax, semantics, and execution model.
-- **Architecture Document** (`ARCHITECTURE.md`) — Detailed system architecture documentation.
-- **Competitive Analysis** (`COMPETITIVE_ANALYSIS.md`) — Comparative analysis against JMeter, Gatling, k6, Locust, and other tools.
+- **DSL Specification** (`DSL_SPECIFICATION.md`) — Authoritative RFC-style specification served directly by `atlasuri mcp`.
+- **Cookbook** (`COOKBOOK.md`, `docs/cookbook/`, `cookbook/recipes/`) — Verified end-to-end recipes across 12 chapters (including Chapter 7 load/adaptive/failover/autoscaling recipes `7.1`–`7.13`).
+- **Architecture & Validation Specs** (`ARCHITECTURE.md`, `TESTING_GUIDELINES.md`, `specs/`).
 
 ### 🔲 Planned (Future Phases)
 
-#### Phase: Load Testing & Observability
-- **Ramp-up Configuration** — Gradual virtual user scaling with configurable ramp-up patterns.
-- **Prometheus / Grafana Integration** — Real-time metric export to external observability platforms.
-- **`track_metric`** — Custom business metric collection and aggregation within test runs.
-- **Built-in Visualization** — Embedded time-series charts for latency distributions, error rates, and throughput.
+#### Phase: Advanced Protocols & Streaming
+- **gRPC Client/Bidirectional Streaming** — Extend unary and server-streaming gRPC support to client and bidi streams.
+- **JMS / AMQP Executors** — Additional enterprise message-broker connectors.
 
-#### Phase: Data Generation & External Feeds
-- **Faker Integration** — Synthetic data generation (UUIDs, names, addresses, commerce data) via built-in faker functions.
-- **External Data Sources** — Pull test data from databases, CSV files, or API endpoints.
-- **Template Engine** — JSON/XML body templates with data binding.
+#### Phase: Adaptive Load Strategies
+- **Additional Adaptive Targets** — Extend `config.adaptive.strategy` beyond `breakpoint` to `target_p99` and `target_rps`.
 
-#### Phase: Execution Modes
-- **Replay Mode** — Replay captured production traffic at configurable speed.
-- **Scheduled Mode** — CRON-based recurring test execution.
-- **Parallel Execution** — True parallel step execution within a single run (current model is sequential with async background tasks).
+#### Phase: Modularity, Plugins & Multi-Runtime Scripting
+- **Reusable `use_module` Runtime** — Execute standalone `ModuleDefinition` subflows with typed inputs/outputs.
+- **Plugin System** — Rust trait-based / WASM plugin interface for custom protocols, validators, and data generators.
+- **Multi-Runtime Scripting** — Optional Python and WebAssembly script runtimes alongside Rhai.
 
-#### Phase: Modularity & Extensibility
-- **Subflow Modules** — Reusable test fragments with typed inputs/outputs.
-- **Inheritance** — Base test configurations that can be extended and overridden.
-- **Plugin System** — Rust trait-based plugin interface for custom protocols, validators, and data generators.
-- **Step-Level Mocking** — Per-step mock override independent of global strategy.
-
-#### Phase: Advanced Scripting
-- **Multi-Runtime Support** — Python and WebAssembly script runtimes alongside Rhai.
-- **Custom Function Libraries** — Reusable script function registries.
-- **Script File References** — External `.rhai` script files referenced from YAML.
-
-#### Phase: Enterprise Features
-- **Distributed Workers** — Manager-worker architecture for multi-machine load generation.
-- **Team Collaboration** — Shared test libraries, RBAC, and audit trails.
-- **CI/CD Integration** — Native integration with GitHub Actions, GitLab CI, Jenkins.
-- **Global Validation Rules** — End-of-run business rule assertions across all collected metrics.
+#### Phase: Enterprise Governance & UI
+- **Admin UI SSO Login & RBAC** — Team collaboration, shared test libraries, and role-based access control.
+- **Embedded Time-Series Graphs** — Rich in-UI latency/RPS/adaptive charts alongside Prometheus/Grafana.
 
 ---
 
@@ -467,11 +455,14 @@ Every step execution records:
 
 ## Open Questions
 
-1. **Distributed Workers:** What is the right coordination protocol for multi-machine load generation? (gRPC, NATS, or custom binary?)
-2. **Data Generation:** Should faker integration be built-in or provided via Rhai script libraries?
-3. **Insight Engine:** How deep should automated failure analysis go? (Pattern matching? Statistical? ML-based?)
-4. **Plugin Distribution:** Package manager, Git-based registry, or WASM module store?
-5. **MCP Integration:** How should atlasuri expose itself to AI agents via Model Context Protocol tooling?
+### Resolved
+- **Distributed Workers:** Resolved — uses **gRPC** (`tonic`, `proto/atlasuri_cluster.proto`) with PostgreSQL-backed control plane leases, `shard_epoch` fencing, and bearer token authentication.
+- **Data Generation:** Resolved — **built-in** via `$faker.*` interpolation alongside streaming/HA external data sources (CSV, JSON, PostgreSQL, Arrow Flight, Cosmos, Solr, LDAP).
+- **MCP Integration:** Resolved — built-in `atlasuri mcp` server supporting Streamable HTTP, SSE, and stdio transports.
+
+### Remaining
+1. **Insight Engine:** How deep should automated failure analysis go? (Pattern matching? Statistical? ML-based?)
+2. **Plugin Distribution:** Package manager, Git-based registry, or WASM module store?
 
 ---
 
@@ -492,4 +483,4 @@ Every step execution records:
 
 ---
 
-*This document reflects the state of atlasuri as of July 27, 2026. It is a living document that will be updated as new capabilities are implemented and validated.*
+*This document reflects the state of atlasuri v0.1.2 as of December 27, 2026. It is a living document that will be updated as new capabilities are implemented and validated.*
