@@ -10,8 +10,7 @@
 **[Cookbook](./COOKBOOK.md) &nbsp;&nbsp;&bull;&nbsp;&nbsp;**
 **[eDSL Spec](./DSL_SPECIFICATION.md) &nbsp;&nbsp;&bull;&nbsp;&nbsp;**
 **[Architecture](./ARCHITECTURE.md) &nbsp;&nbsp;&bull;&nbsp;&nbsp;**
-**[Wiki](./wiki/Home.md) &nbsp;&nbsp;&bull;&nbsp;&nbsp;**
-**[Website](https://atlasuri.dev)**
+
 
 </div>
 
