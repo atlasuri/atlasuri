@@ -1,20 +1,20 @@
 class Atlasuri < Formula
   desc "AI-first multi-protocol integration, chaos, and load testing platform"
   homepage "https://atlasuri.dev"
-  version "0.1.3"
+  version "0.1.4"
   license "Apache-2.0"
 
   on_macos do
     on_arm do
-      url "https://github.com/atlasuri/atlasuri/releases/download/v0.1.3/atlasuri-v0.1.3-aarch64-apple-darwin.tar.gz"
-      sha256 "127b79423ce5817c9ecdea1f094becc1df7616d610af7e29e0df51c1fdaa624a"
+      url "https://github.com/atlasuri/atlasuri/releases/download/v0.1.4/atlasuri-v0.1.4-aarch64-apple-darwin.tar.gz"
+      sha256 "df257a2d518a3b4e872f38f18b70dfad66419807318f95d49143c56cd3ebcddd"
     end
   end
 
   on_linux do
     on_intel do
-      url "https://github.com/atlasuri/atlasuri/releases/download/v0.1.3/atlasuri-v0.1.3-x86_64-unknown-linux-gnu.tar.gz"
-      sha256 "ac781ab5838a7f0853162b9630540ffc30cfa76e0897ca95723965c44c9b2bb1"
+      url "https://github.com/atlasuri/atlasuri/releases/download/v0.1.4/atlasuri-v0.1.4-x86_64-unknown-linux-gnu.tar.gz"
+      sha256 "dc67517eaec11e900219bf9a446db6805bd56f36a07c35a844cfbf4de6a86292"
     end
   end
 
