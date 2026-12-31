@@ -1,6 +1,6 @@
 [package]
 name = "atlasuri"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
 default-run = "atlasuri"
 description = "AI-first, multi-protocol integration, chaos, and load testing platform with an embedded MCP server"

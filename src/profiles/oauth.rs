@@ -616,6 +616,144 @@ pub async fn build_azure_entra_credential(
     }
 }
 
+/// Builds an Azure Entra `TokenCredential` for Azure Key Vault based on `auth_mode`.
+///
+/// Supported modes: `default`, `managed_identity`, `workload_identity`, `client_secret`,
+/// `client_certificate`, `azure_cli`, and `developer_tools`.
+///
+/// # Errors
+/// Returns a redacted error when required credential configuration is missing or invalid.
+pub fn build_azure_keyvault_credential(
+    auth_mode: &str,
+) -> anyhow::Result<Arc<dyn TokenCredential>> {
+    let mode = auth_mode.trim().to_ascii_lowercase();
+    let env_opt = |k: &str| {
+        std::env::var(k)
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+
+    match mode.as_str() {
+        "" | "default" => {
+            if let (Some(tenant), Some(client), Some(secret)) = (
+                env_opt("AZURE_TENANT_ID"),
+                env_opt("AZURE_CLIENT_ID"),
+                env_opt("AZURE_CLIENT_SECRET"),
+            ) {
+                return Ok(
+                    ClientSecretCredential::new(&tenant, client, Secret::new(secret), None)
+                        .map_err(|_| {
+                            anyhow!("invalid AZURE_CLIENT_SECRET credential configuration")
+                        })?,
+                );
+            }
+            if let (Some(tenant), Some(client), Some(cert_path)) = (
+                env_opt("AZURE_TENANT_ID"),
+                env_opt("AZURE_CLIENT_ID"),
+                env_opt("AZURE_CLIENT_CERTIFICATE_PATH"),
+            ) {
+                let bytes = std::fs::read(&cert_path).map_err(|_| {
+                    anyhow!("failed to read AZURE_CLIENT_CERTIFICATE_PATH '{cert_path}'")
+                })?;
+                let options = ClientCertificateCredentialOptions {
+                    password: env_opt("AZURE_CLIENT_CERTIFICATE_PASSWORD").map(Secret::new),
+                    ..Default::default()
+                };
+                return Ok(ClientCertificateCredential::new(
+                    tenant,
+                    client,
+                    SecretBytes::new(bytes),
+                    Some(options),
+                )
+                .map_err(|_| {
+                    anyhow!("invalid AZURE_CLIENT_CERTIFICATE_PATH credential configuration")
+                })?);
+            }
+            if env_opt("AZURE_FEDERATED_TOKEN_FILE").is_some() {
+                let provider = TokenProvider {
+                    kind: "azure_entra".to_string(),
+                    credential: Some("workload_identity".to_string()),
+                    tenant_id: env_opt("AZURE_TENANT_ID"),
+                    client_id: env_opt("AZURE_CLIENT_ID"),
+                    token_file_path: env_opt("AZURE_FEDERATED_TOKEN_FILE"),
+                    ..Default::default()
+                };
+                return Ok(make_workload_credential(&provider, Default::default())?);
+            }
+            if env_opt("IDENTITY_ENDPOINT").is_some() && env_opt("IDENTITY_HEADER").is_some() {
+                let options = ManagedIdentityCredentialOptions {
+                    user_assigned_id: env_opt("AZURE_CLIENT_ID").map(UserAssignedId::ClientId),
+                    ..Default::default()
+                };
+                return Ok(ManagedIdentityCredential::new(Some(options))
+                    .map_err(|_| anyhow!("invalid Azure managed_identity configuration"))?);
+            }
+            Ok(DeveloperToolsCredential::new(None)
+                .map_err(|_| anyhow!("Azure developer tools credential initialization failed"))?)
+        }
+        "managed_identity" => {
+            let options = ManagedIdentityCredentialOptions {
+                user_assigned_id: env_opt("AZURE_CLIENT_ID").map(UserAssignedId::ClientId),
+                ..Default::default()
+            };
+            Ok(ManagedIdentityCredential::new(Some(options))
+                .map_err(|_| anyhow!("invalid Azure managed_identity configuration"))?)
+        }
+        "workload_identity" => {
+            let provider = TokenProvider {
+                kind: "azure_entra".to_string(),
+                credential: Some("workload_identity".to_string()),
+                tenant_id: env_opt("AZURE_TENANT_ID"),
+                client_id: env_opt("AZURE_CLIENT_ID"),
+                token_file_path: env_opt("AZURE_FEDERATED_TOKEN_FILE"),
+                ..Default::default()
+            };
+            Ok(make_workload_credential(&provider, Default::default())?)
+        }
+        "client_secret" => {
+            let tenant = env_opt("AZURE_TENANT_ID")
+                .ok_or_else(|| anyhow!("client_secret mode requires AZURE_TENANT_ID"))?;
+            let client = env_opt("AZURE_CLIENT_ID")
+                .ok_or_else(|| anyhow!("client_secret mode requires AZURE_CLIENT_ID"))?;
+            let secret = env_opt("AZURE_CLIENT_SECRET")
+                .ok_or_else(|| anyhow!("client_secret mode requires AZURE_CLIENT_SECRET"))?;
+            Ok(
+                ClientSecretCredential::new(&tenant, client, Secret::new(secret), None)
+                    .map_err(|_| anyhow!("invalid Azure client_secret configuration"))?,
+            )
+        }
+        "client_certificate" => {
+            let tenant = env_opt("AZURE_TENANT_ID")
+                .ok_or_else(|| anyhow!("client_certificate mode requires AZURE_TENANT_ID"))?;
+            let client = env_opt("AZURE_CLIENT_ID")
+                .ok_or_else(|| anyhow!("client_certificate mode requires AZURE_CLIENT_ID"))?;
+            let cert_path = env_opt("AZURE_CLIENT_CERTIFICATE_PATH").ok_or_else(|| {
+                anyhow!("client_certificate mode requires AZURE_CLIENT_CERTIFICATE_PATH")
+            })?;
+            let bytes = std::fs::read(&cert_path).map_err(|_| {
+                anyhow!("failed to read AZURE_CLIENT_CERTIFICATE_PATH '{cert_path}'")
+            })?;
+            let options = ClientCertificateCredentialOptions {
+                password: env_opt("AZURE_CLIENT_CERTIFICATE_PASSWORD").map(Secret::new),
+                ..Default::default()
+            };
+            Ok(ClientCertificateCredential::new(
+                tenant,
+                client,
+                SecretBytes::new(bytes),
+                Some(options),
+            )
+            .map_err(|_| anyhow!("invalid Azure client_certificate configuration"))?)
+        }
+        "azure_cli" => Ok(AzureCliCredential::new(None)
+            .map_err(|_| anyhow!("Azure CLI credential initialization failed"))?),
+        "developer_tools" => Ok(DeveloperToolsCredential::new(None)
+            .map_err(|_| anyhow!("Azure developer tools credential initialization failed"))?),
+        other => bail!("unsupported ATLASURI_AZURE_KV_AUTH_MODE '{other}'"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

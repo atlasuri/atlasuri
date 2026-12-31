@@ -302,7 +302,8 @@ pub async fn resolve_variable_graph(
         if let VariableValue::String(raw_str) = &stored.spec.value
             && (stored.spec.secret
                 || raw_str.contains("${")
-                || raw_str.trim_start().starts_with("env://"))
+                || raw_str.trim_start().starts_with("env://")
+                || raw_str.trim_start().starts_with("azure-kv://"))
         {
             let resolved_str = resolver.resolve_str(raw_str).await?;
             stored.spec.value = VariableValue::String(resolved_str);
@@ -323,7 +324,8 @@ pub fn resolve_variable_graph_sync(
         if let VariableValue::String(raw_str) = &stored.spec.value
             && (stored.spec.secret
                 || raw_str.contains("${")
-                || raw_str.trim_start().starts_with("env://"))
+                || raw_str.trim_start().starts_with("env://")
+                || raw_str.trim_start().starts_with("azure-kv://"))
         {
             let resolved_str = resolver.resolve_str_sync(raw_str)?;
             stored.spec.value = VariableValue::String(resolved_str);

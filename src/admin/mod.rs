@@ -4,5 +4,6 @@ pub mod cluster_api;
 pub mod data_sources_api;
 pub mod metrics;
 pub mod pprof;
+pub mod secrets_api;
 pub mod server;
 pub mod testcases_api;

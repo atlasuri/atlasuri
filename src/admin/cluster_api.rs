@@ -29,4 +29,5 @@ async fn run_shards(data: web::Data<AppState>, path: web::Path<String>) -> impl 
 
 pub fn configure_cluster_routes(cfg: &mut web::ServiceConfig) {
     cfg.service(cluster_topology).service(run_shards);
+    crate::admin::secrets_api::configure_secret_routes(cfg);
 }

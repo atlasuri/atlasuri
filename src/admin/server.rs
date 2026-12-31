@@ -629,7 +629,7 @@ async fn prometheus_metrics(data: web::Data<AppState>) -> impl Responder {
         false,
     )
     .await;
-    let body = data.prometheus.render(&data.limiter);
+    let body = crate::admin::secrets_api::render_metrics(&data.prometheus, &data.limiter);
     HttpResponse::Ok()
         .content_type("text/plain; version=0.0.4; charset=utf-8")
         .body(body)

@@ -51,6 +51,7 @@ pub fn is_secret_reference(value: &str) -> bool {
     let trimmed = value.trim();
     trimmed.starts_with("env:")
         || trimmed.starts_with("enc:")
+        || trimmed.starts_with("azure-kv://")
         || trimmed.starts_with("${")
         || trimmed.starts_with("{{")
 }

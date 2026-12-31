@@ -472,14 +472,24 @@ fn transform_json_secrets(
     Ok(())
 }
 
-/// Pluggable secret URI resolver (supports `env://`, `${VAR}`, and future cloud key vaults).
+/// Pluggable secret URI resolver (supports `env://`, `${VAR}`, `azure-kv://`, and future cloud key vaults).
 #[async_trait]
 pub trait SecretResolver: Send + Sync {
-    /// URI scheme handled by this resolver (for example `"env"` or `"aws-sm"`).
+    /// URI scheme handled by this resolver (for example `"env"` or `"azure-kv"`).
     fn scheme(&self) -> &str;
 
     /// Resolves `reference` (stripped or full URI depending on caller) into plaintext secret value.
     async fn resolve(&self, reference: &str) -> Result<String, ProfileError>;
+
+    /// Optional non-blocking synchronous resolution / validation hook for compile-time checks.
+    fn resolve_sync(&self, _reference: &str) -> Result<Option<String>, ProfileError> {
+        Ok(None)
+    }
+
+    /// Optional cache invalidation hook (`None` flushes all entries).
+    fn invalidate(&self, _reference: Option<&str>) -> Result<usize, ProfileError> {
+        Ok(0)
+    }
 }
 
 /// Resolves `env://VAR_NAME` and `${VAR_NAME}` from process environment variables.
@@ -522,11 +532,20 @@ impl std::fmt::Debug for CompositeSecretResolver {
 }
 
 impl CompositeSecretResolver {
-    /// Creates a resolver pre-registered with [`EnvSecretResolver`].
+    /// Creates a resolver pre-registered with [`EnvSecretResolver`] and the global [`AzureKeyVaultSecretResolver`].
     #[must_use]
     pub fn with_defaults() -> Self {
         let mut registry = Self::default();
         registry.register(Arc::new(EnvSecretResolver));
+        registry.register(crate::profiles::keyvault::AzureKeyVaultSecretResolver::global());
+        registry
+    }
+
+    /// Creates a default resolver with a custom override registered for its scheme (useful for tests).
+    #[must_use]
+    pub fn with_defaults_and_override(override_resolver: Arc<dyn SecretResolver>) -> Self {
+        let mut registry = Self::with_defaults();
+        registry.register(override_resolver);
         registry
     }
 
@@ -536,58 +555,74 @@ impl CompositeSecretResolver {
             .insert(resolver.scheme().to_ascii_lowercase(), resolver);
     }
 
-    /// Synchronous secret resolution for `env://VAR`, `${VAR}`, and embedded `${VAR}` in sync validators.
+    /// Invalidates cached secret(s) matching `raw` (or all entries if `raw` is `None`).
+    pub fn invalidate_secret(&self, raw: Option<&str>) -> Result<usize, ProfileError> {
+        match raw {
+            Some(uri) => {
+                if let Some((scheme, rest)) = split_secret_scheme(uri.trim())
+                    && let Some(resolver) = self.resolvers.get(&scheme)
+                {
+                    return resolver.invalidate(Some(rest));
+                }
+                Ok(0)
+            }
+            None => {
+                let mut total = 0usize;
+                for resolver in self.resolvers.values() {
+                    total += resolver.invalidate(None)?;
+                }
+                Ok(total)
+            }
+        }
+    }
+
+    /// Invalidates any cached value for `raw` and resolves it fresh (used for reactive rotation).
+    pub async fn invalidate_and_resolve(&self, raw: &str) -> Result<String, ProfileError> {
+        let _ = self.invalidate_secret(Some(raw))?;
+        self.resolve_str(raw).await
+    }
+
+    /// Synchronous secret resolution for `env://VAR`, `${VAR}`, and embedded `${VAR}` / `${azure-kv://...}` in sync validators.
     pub fn resolve_str_sync(&self, raw: &str) -> Result<String, ProfileError> {
         let trimmed = raw.trim();
         if let Some(inner) = trimmed.strip_prefix("${").and_then(|s| s.strip_suffix('}'))
             && !inner.contains("${")
         {
-            let var_name = inner.trim();
-            if var_name.is_empty() {
-                return Err(ProfileError::SecretResolution(
-                    "empty environment variable reference in secret URI".to_string(),
-                ));
-            }
-            return std::env::var(var_name).map_err(|_| {
-                ProfileError::SecretResolution(format!(
-                    "environment variable '{var_name}' is not set"
-                ))
-            });
+            return self.resolve_token_sync(inner.trim());
         }
 
-        if let Some((scheme, rest)) = trimmed.split_once("://")
-            && !scheme.is_empty()
-            && scheme
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '+' | '.'))
-        {
-            let lower = scheme.to_ascii_lowercase();
-            if !matches!(
+        if let Some((lower, rest)) = split_secret_scheme(trimmed)
+            && !matches!(
                 lower.as_str(),
                 "http" | "https" | "postgres" | "postgresql" | "ldap" | "ldaps"
-            ) {
-                if lower == "env" {
-                    let var_name = rest.trim();
-                    if var_name.is_empty() {
-                        return Err(ProfileError::SecretResolution(
-                            "empty environment variable reference in secret URI".to_string(),
-                        ));
-                    }
-                    return std::env::var(var_name).map_err(|_| {
-                        ProfileError::SecretResolution(format!(
-                            "environment variable '{var_name}' is not set"
-                        ))
-                    });
+            )
+        {
+            if lower == "env" {
+                let var_name = rest.trim();
+                if var_name.is_empty() {
+                    return Err(ProfileError::SecretResolution(
+                        "empty environment variable reference in secret URI".to_string(),
+                    ));
                 }
-                if matches!(lower.as_str(), "aws-sm" | "gcp-sm" | "azure-kv" | "vault") {
-                    return Err(ProfileError::SecretResolution(format!(
-                        "secret vault scheme '{lower}://' is not configured in this build/runtime"
-                    )));
-                }
+                return std::env::var(var_name).map_err(|_| {
+                    ProfileError::SecretResolution(format!(
+                        "environment variable '{var_name}' is not set"
+                    ))
+                });
+            }
+            if let Some(resolver) = self.resolvers.get(&lower)
+                && let Some(val) = resolver.resolve_sync(rest)?
+            {
+                return Ok(val);
+            }
+            if matches!(lower.as_str(), "aws-sm" | "gcp-sm" | "azure-kv" | "vault") {
                 return Err(ProfileError::SecretResolution(format!(
-                    "unsupported secret URI scheme '{lower}://'"
+                    "secret vault scheme '{lower}://' is not configured in this build/runtime"
                 )));
             }
+            return Err(ProfileError::SecretResolution(format!(
+                "unsupported secret URI scheme '{lower}://'"
+            )));
         }
 
         if raw.contains("${") {
@@ -597,17 +632,8 @@ impl CompositeSecretResolver {
                 out.push_str(&rest[..idx]);
                 let after = &rest[idx + 2..];
                 if let Some(end_idx) = after.find('}') {
-                    let var_name = after[..end_idx].trim();
-                    if var_name.is_empty() {
-                        return Err(ProfileError::SecretResolution(
-                            "empty environment variable reference in secret URI".to_string(),
-                        ));
-                    }
-                    let val = std::env::var(var_name).map_err(|_| {
-                        ProfileError::SecretResolution(format!(
-                            "environment variable '{var_name}' is not set"
-                        ))
-                    })?;
+                    let token = after[..end_idx].trim();
+                    let val = self.resolve_token_sync(token)?;
                     out.push_str(&val);
                     rest = &after[end_idx + 1..];
                 } else {
@@ -622,57 +648,78 @@ impl CompositeSecretResolver {
         Ok(raw.to_string())
     }
 
-    /// Resolves a secret string (`env://VAR`, `${VAR}`, embedded `${VAR}`, registered `<scheme>://...`, or literal).
+    fn resolve_token_sync(&self, token: &str) -> Result<String, ProfileError> {
+        if token.is_empty() {
+            return Err(ProfileError::SecretResolution(
+                "empty environment variable reference in secret URI".to_string(),
+            ));
+        }
+        if let Some((lower, rest)) = split_secret_scheme(token)
+            && !matches!(
+                lower.as_str(),
+                "http" | "https" | "postgres" | "postgresql" | "ldap" | "ldaps"
+            )
+        {
+            if lower != "env" {
+                if let Some(resolver) = self.resolvers.get(&lower)
+                    && let Some(val) = resolver.resolve_sync(rest)?
+                {
+                    return Ok(val);
+                }
+                return Err(ProfileError::SecretResolution(format!(
+                    "secret vault scheme '{lower}://' is not configured in this build/runtime"
+                )));
+            }
+            let var_name = rest.trim();
+            return std::env::var(var_name).map_err(|_| {
+                ProfileError::SecretResolution(format!(
+                    "environment variable '{var_name}' is not set"
+                ))
+            });
+        }
+        std::env::var(token).map_err(|_| {
+            ProfileError::SecretResolution(format!("environment variable '{token}' is not set"))
+        })
+    }
+
+    /// Resolves a secret string (`env://VAR`, `${VAR}`, embedded `${azure-kv://...}`, registered `<scheme>://...`, or literal).
     #[hotpath::measure]
     pub async fn resolve_str(&self, raw: &str) -> Result<String, ProfileError> {
         let trimmed = raw.trim();
         if let Some(inner) = trimmed.strip_prefix("${").and_then(|s| s.strip_suffix('}'))
             && !inner.contains("${")
         {
-            let env_resolver = self.resolvers.get("env").ok_or_else(|| {
-                ProfileError::SecretResolution("env secret resolver not registered".to_string())
-            })?;
-            return env_resolver.resolve(inner.trim()).await;
+            return self.resolve_token(inner.trim()).await;
         }
 
-        if let Some((scheme, rest)) = trimmed.split_once("://")
-            && !scheme.is_empty()
-            && scheme
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '+' | '.'))
-        {
-            let lower = scheme.to_ascii_lowercase();
-            // Do not treat URLs like http:// or postgres:// as secret URIs unless explicitly registered
-            if !matches!(
+        if let Some((lower, rest)) = split_secret_scheme(trimmed)
+            && !matches!(
                 lower.as_str(),
                 "http" | "https" | "postgres" | "postgresql" | "ldap" | "ldaps"
-            ) {
-                if let Some(resolver) = self.resolvers.get(&lower) {
-                    return resolver.resolve(rest).await;
-                }
-                if matches!(lower.as_str(), "aws-sm" | "gcp-sm" | "azure-kv" | "vault") {
-                    return Err(ProfileError::SecretResolution(format!(
-                        "secret vault scheme '{lower}://' is not configured in this build/runtime"
-                    )));
-                }
+            )
+        {
+            if let Some(resolver) = self.resolvers.get(&lower) {
+                return resolver.resolve(rest).await;
+            }
+            if matches!(lower.as_str(), "aws-sm" | "gcp-sm" | "azure-kv" | "vault") {
                 return Err(ProfileError::SecretResolution(format!(
-                    "unsupported secret URI scheme '{lower}://'"
+                    "secret vault scheme '{lower}://' is not configured in this build/runtime"
                 )));
             }
+            return Err(ProfileError::SecretResolution(format!(
+                "unsupported secret URI scheme '{lower}://'"
+            )));
         }
 
         if raw.contains("${") {
-            let env_resolver = self.resolvers.get("env").ok_or_else(|| {
-                ProfileError::SecretResolution("env secret resolver not registered".to_string())
-            })?;
             let mut out = String::with_capacity(raw.len());
             let mut rest = raw;
             while let Some(idx) = rest.find("${") {
                 out.push_str(&rest[..idx]);
                 let after = &rest[idx + 2..];
                 if let Some(end_idx) = after.find('}') {
-                    let var_name = after[..end_idx].trim();
-                    let val = env_resolver.resolve(var_name).await?;
+                    let token = after[..end_idx].trim();
+                    let val = self.resolve_token(token).await?;
                     out.push_str(&val);
                     rest = &after[end_idx + 1..];
                 } else {
@@ -685,6 +732,31 @@ impl CompositeSecretResolver {
         }
 
         Ok(raw.to_string())
+    }
+
+    async fn resolve_token(&self, token: &str) -> Result<String, ProfileError> {
+        if let Some((lower, rest)) = split_secret_scheme(token)
+            && !matches!(
+                lower.as_str(),
+                "http" | "https" | "postgres" | "postgresql" | "ldap" | "ldaps"
+            )
+        {
+            if let Some(resolver) = self.resolvers.get(&lower) {
+                return resolver.resolve(rest).await;
+            }
+            if matches!(lower.as_str(), "aws-sm" | "gcp-sm" | "azure-kv" | "vault") {
+                return Err(ProfileError::SecretResolution(format!(
+                    "secret vault scheme '{lower}://' is not configured in this build/runtime"
+                )));
+            }
+            return Err(ProfileError::SecretResolution(format!(
+                "unsupported secret URI scheme '{lower}://'"
+            )));
+        }
+        let env_resolver = self.resolvers.get("env").ok_or_else(|| {
+            ProfileError::SecretResolution("env secret resolver not registered".to_string())
+        })?;
+        env_resolver.resolve(token).await
     }
 
     /// Resolves all secrets inside an [`AuthProfile`] for runtime request execution.
@@ -770,6 +842,19 @@ impl CompositeSecretResolver {
             }
         }
         Ok(out)
+    }
+}
+
+fn split_secret_scheme(s: &str) -> Option<(String, &str)> {
+    let (scheme, rest) = s.split_once("://")?;
+    if !scheme.is_empty()
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '+' | '.'))
+    {
+        Some((scheme.to_ascii_lowercase(), rest))
+    } else {
+        None
     }
 }
 

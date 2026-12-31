@@ -467,6 +467,33 @@ Global variables MAY be stored per environment and dotted test namespace scope (
     *   Type mismatches (for example supplying a string variable to `config.virtual_users`) fail compilation with field diagnostics.
     *   `RunOperationalStats` and `RunSummary` record non-secret `resolved_global_variables` alongside `secret_variable_names` (never secret values), while `run:<id>:yaml` keeps raw `{{var}}` placeholders intact for cross-environment Replay.
 
+### 3.10 Azure Key Vault Dynamic Secret & Configuration Resolution
+
+Profile fields (`auth_profiles`, `connections`, `tls_profiles`, headers, URLs) and global `VariableProfile` entries (both `secret: true` and `secret: false`) MAY fetch values dynamically from Azure Key Vault via the `azure-kv://` scheme using Azure Key Vault REST API URLs (`?api-version=7.4`).
+
+*   **Supported Formats:**
+    *   **Shorthand (latest):** `azure-kv://<vault-name>/<secret-name>`
+    *   **Shorthand (version-pinned):** `azure-kv://<vault-name>/<secret-name>/<version>`
+    *   **Explicit Key Vault API URL:** `azure-kv://https://<vault-name>.vault.azure.net/secrets/<secret-name>[/<version>]` (also allows `.vault.usgovcloudapi.net`, `.vault.azure.cn`, and `.vault.microsoftazure.de`; all other hosts are rejected for SSRF protection).
+    *   **Embedded Interpolation:** `AccountEndpoint=https://acct.documents.azure.com:443/;AccountKey=${azure-kv://<vault-name>/cosmos-master-key};`
+*   **Entra ID Authentication (`ATLASURI_AZURE_KV_AUTH_MODE`):**
+    *   `default` (tries `client_secret`/`client_certificate` env vars -> AKS `workload_identity` -> ACA/VM `managed_identity` -> local `developer_tools` / `az login`).
+    *   Explicit modes: `managed_identity` (supports System-Assigned MI when `AZURE_CLIENT_ID` is unset, or User-Assigned MI when `AZURE_CLIENT_ID` is set), `workload_identity`, `client_secret`, `client_certificate`, `azure_cli`, `developer_tools`.
+    *   Grant the runtime identity the **`Key Vault Secrets User`** RBAC role on the vault.
+*   **Hybrid Caching, Revalidation & Stale-on-Outage:**
+    *   `ATLASURI_AZURE_KV_CACHE_TTL_SECS` (default `900` = 15m; set to `0` to disable caching or `infinite` for process-lifetime caching).
+    *   `ATLASURI_AZURE_KV_IMMUTABLE_TTL_SECS` (default `3600` = 1h for version-pinned immutable secrets).
+    *   `ATLASURI_AZURE_KV_CACHE_MAX_ENTRIES` (default `1024`, LRU eviction with `SecretString` zeroization).
+    *   `ATLASURI_AZURE_KV_REFRESH_COOLDOWN_SECS` (default `15` for reactive rotation refreshes).
+    *   `ATLASURI_AZURE_KV_API_VERSION` (default `7.4`), `ATLASURI_AZURE_KV_TIMEOUT_SECS` (default `10`), `ATLASURI_AZURE_KV_MAX_RETRIES` (default `3`).
+    *   Concurrent cold lookups coalesce via singleflight so high-VU runs issue **1** Key Vault HTTP request per secret.
+    *   During transient Key Vault outages (`5xx`, `429`, DNS/connect/timeout), Atlasuri keeps serving the last known good cached value indefinitely and logs a `WARN`. Cold-cache errors and explicit revocations (`401`, `403`, `404`, disabled secrets) fail loudly and evict revoked entries.
+*   **Redaction Policy:** `AuthProfile` credentials and bearer tokens are always redacted via `SecretString`. For `VariableProfile`, values fetched from Key Vault are redacted as `[REDACTED]` only when `secret: true`.
+*   **Admin & Metrics:**
+    *   `GET /api/v1/secrets/cache/stats` returns non-sensitive cache counters and key names.
+    *   `POST /api/v1/secrets/cache/invalidate` flushes all cached entries or a single `{"ref": "azure-kv://..."}` key.
+    *   Prometheus `/metrics` exposes `atlasuri_secret_cache_hits_total`, `atlasuri_secret_cache_misses_total`, `atlasuri_secret_revalidations_total`, `atlasuri_secret_fetch_errors_total`, and `atlasuri_secret_cache_entries`.
+
 #### Managed test case inputs
 
 The Admin UI prompts for HTTP template values and configured request parameters.

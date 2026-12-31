@@ -1,4 +1,6 @@
 pub mod kafka;
+pub mod keyvault;
+pub mod keyvault_uri;
 pub mod models;
 pub mod oauth;
 pub mod secret_value;
@@ -7,6 +9,9 @@ pub mod store;
 pub mod tls_validate;
 pub mod variables;
 
+pub use keyvault::{
+    AzureKeyVaultConfig, AzureKeyVaultSecretResolver, KeyVaultSecretRef, SecretCacheStats,
+};
 pub use models::{
     AuthProfile, ConnectionProfile, ConnectionProtocol, DEFAULT_ENV, EnvironmentSummary,
     GLOBAL_SCOPE_STORAGE_KEY, GLOBAL_VARIABLE_SCOPE, HttpCookieMode, OAuth2AuthMethod, PoolConfig,
@@ -1119,28 +1124,13 @@ environments:
 
         let registry = ProfileRegistry::new(Some(store), None);
         let resolver = CompositeSecretResolver::with_defaults();
-        let vars = registry
-            .resolve_variables("prod", Some("payments.smoke"), &resolver)
-            .await
-            .unwrap();
-
+        let vars = registry.resolve_variables("prod", Some("payments.smoke"), &resolver).await.unwrap();
         assert!(!vars.non_secret_snapshot.contains_key("stripe_key"));
         assert!(vars.secret_names.contains(&"stripe_key".to_string()));
         assert!(vars.secret_values.contains(&secret_plaintext.to_string()));
-
-        let resolved_conn = registry
-            .resolve_connection_with_vars("prod", "payments_api", Some(&vars), true)
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            resolved_conn.spec.base_url.as_deref(),
-            Some("https://api.prod.internal:8443/v3")
-        );
-
-        let resolved_auth = registry
-            .resolve_auth_with_vars("prod", "tenant_key_auth", Some(&vars), true)
-            .unwrap()
-            .unwrap();
+        let resolved_conn = registry.resolve_connection_with_vars("prod", "payments_api", Some(&vars), true).unwrap().unwrap();
+        assert_eq!(resolved_conn.spec.base_url.as_deref(), Some("https://api.prod.internal:8443/v3"));
+        let resolved_auth = registry.resolve_auth_with_vars("prod", "tenant_key_auth", Some(&vars), true).unwrap().unwrap();
         match resolved_auth.spec {
             AuthProfile::ApiKey { key, header, .. } => {
                 assert_eq!(key, "api-key-plaintext");
